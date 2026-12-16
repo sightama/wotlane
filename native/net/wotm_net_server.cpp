@@ -773,8 +773,8 @@ namespace wotm_net
         for (const Lobby::Ghost &g : l.ghosts)   // a member whose page is reloading keeps its name
             if (g.name == name)
                 return void(c.link->sendLine("ERROR name already taken in the lobby"));
-        const bool midFightDropIn = l.world && l.match && !l.match->botsOff;   // a mid-fight drop-in joiner plays the species of the bot whose seat it takes
-        const bool restartBotsOff = l.world && l.match && l.match->botsOff;    // a bots-off fight restarts on the same city with the new player
+        const bool midFightDropIn = l.world && l.match && !l.match->restartsOnJoin();   // a mid-fight drop-in joiner plays the species of the bot whose seat it takes
+        const bool restartBotsOff = l.world && l.match && l.match->restartsOnJoin();   // a bots-off fight (not parked) restarts on the same city with the new player
         // a watcher keeps its name, and so does a bots-off fighter whose lobby link went while its game plays on; a seat whose game
         // never connected (its page reloaded first) holds no name, so the reloaded page's JOIN restarts the fight with it
         const auto playsInMatch = [&] {
@@ -929,7 +929,7 @@ namespace wotm_net
     int Server::takeableSeat(const Match &m, int monster)
     {
         int lowest = -1;
-        for (size_t k = kFirstTakeableSeat; k < m.slots.size(); ++k)
+        for (size_t k = firstTakeableSeat(m); k < m.slots.size(); ++k)
         {
             if (!m.slots[k].bot || m.slots[k].joiner)
                 continue;
@@ -1837,8 +1837,10 @@ namespace wotm_net
                            static_cast<int>(l.worldQueuedJoiners.size());
             if (fighters >= cfg_.maxPlayers)
                 return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
-            if (!(l.match && l.match->botsOff))
+            if (!(l.match && l.match->restartsOnJoin()))
             {
+                if (l.match && l.match->parked && c.wire < proto::kWirePark)
+                    return "ERROR world-busy the fight parks its free seats, which this page does not know; reload the page";
                 if (l.match && l.match->clock.on && c.wire < proto::kWireClock)
                     return "ERROR world-busy the fight on runs on the server's clock, which this page does not know; reload the page";
                 if (l.match && (!l.match->dropIn || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
@@ -2038,7 +2040,7 @@ namespace wotm_net
                 continue;
             if (l.match)
             {
-                if (l.match->botsOff && !l.worldQueuedJoiners.empty())
+                if (l.match->restartsOnJoin() && !l.worldQueuedJoiners.empty())
                 {
                     if (restartCooldownLeftMs(l, now) == 0)
                     {
@@ -2140,7 +2142,7 @@ namespace wotm_net
             line += " bots=0";
         if (!l.match && l.worldRestarted)
             line += " locked=1";
-        if (l.match && l.match->botsOff && !l.worldQueuedJoiners.empty())
+        if (l.match && l.match->restartsOnJoin() && !l.worldQueuedJoiners.empty())
             line += " restart_in=" + std::to_string((restartCooldownLeftMs(l, l.worldLastLine) + 999) / 1000);
         const std::string watching = " watching=" + std::to_string(watcherCount(l));   // level 5 clients also hear how many watch
         for (int m : l.members)
@@ -3176,10 +3178,19 @@ namespace wotm_net
         const int humans = static_cast<int>(seated.size());
         m->botsOff = l.world && l.worldBotsOff;
         l.worldStarter = -1;
+        // a bots-off fight parks its free seats (--world-park-seats) when every member knows parked seats (proto::kWirePark)
+        const bool parkWanted = m->botsOff && cfg_.worldParkSeats;
+        m->parked = parkWanted && std::all_of(seated.begin(), seated.end(),
+                                              [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWirePark; });
+        if (m->parked)
+            m->gamePlayers = proto::parkedGamePlayers(humans, cfg_.maxPlayers);
+        if (parkWanted && !m->parked)
+            log("lobby %s: a member's build does not know parked seats: this bots-off fight seats only the humans", l.code.c_str());
         // a world fight whose members all know drop-in (proto::kWireDropIn) seats every place so that a late joiner has a bot's seat
-        // to take, unless the countdown starter turned bots off (humans only; a mid-fight joiner restarts the fight on the same city)
-        m->dropIn = l.world && !m->botsOff && std::all_of(seated.begin(), seated.end(),
-                                                          [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
+        // to take, unless the countdown starter turned bots off (humans only; a mid-fight joiner restarts the fight on the same city) and
+        // the free seats are not parked
+        m->dropIn = l.world && (!m->botsOff || m->parked) &&
+                    std::all_of(seated.begin(), seated.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
         const int players = m->dropIn ? cfg_.maxPlayers : humans;
         // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight whose members all know it, with or without the
         // server's copy (its host may be asleep or still booting: docs/investigacoes/2026-12-15/global-lag); sealing needs no copy
@@ -3230,7 +3241,7 @@ namespace wotm_net
             botSeats.push_back(std::to_string(k));
         }
         m->bots = join(botSeats, ",");
-        if (m->dropIn)   // --world-monsters past the seats: the game's own AIs after them, on no seat
+        if (m->dropIn && !m->parked)   // --world-monsters past the seats: the game's own AIs after them, on no seat (none when parked)
             for (int k = players; k < worldFightMonsters(players, cfg_.worldMonsters); ++k)
                 if (const int species = leastUsedSpecies(m->monsters))
                     m->monsters.push_back(std::to_string(species));
@@ -3295,6 +3306,8 @@ namespace wotm_net
         };
         if (m.dropIn)
             env.push_back("WOTM_NETBOTS=" + m.bots);
+        if (m.parked)
+            env.push_back("WOTM_NETPARK=" + std::to_string(m.gamePlayers));
         if (copy.lateCopy)   // the fight runs already: it takes a member's state first, as a watcher joining mid-fight does
             env.push_back("WOTM_NETJOIN=1");
         if (cfg_.thinStream && cfg_.spectateDelayMs == 0)   // it records its drawing for the thin spectators (none with a spectate delay)
@@ -4079,7 +4092,7 @@ namespace wotm_net
             names.push_back(s.name);
         return "MATCH lobby=" + l.code + " players=" + std::to_string(m.slots.size()) + " stage=" + l.stage + " wins=" + std::to_string(l.wins) +
                " mods=" + l.mods + " monsters=" + join(m.monsters, ",") + " names=" + join(names, ",") + " seed=" + std::to_string(m.seed) +
-               " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") +
+               " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") + (m.parked ? " park=" + std::to_string(m.gamePlayers) : "") +
                (m.clock.on ? " clock=1 rbk=" + std::to_string(cfg_.rollbackDefer) : "") +
                // a big-map stage: the page loads its 128 MB build and the game arms the big-map gate (WOTM_BIGMAP)
                (wotm::worldstages::isBigMap(bigMapList_, l.stage) ? " bigmap=1" : "") +
@@ -4368,7 +4381,7 @@ namespace wotm_net
             else if (t == proto::Type::SceneSeat && r->thin)   // the seat a thin spectator follows (sendScenes tells the copy)
             {
                 proto::SceneSeat s;
-                if (proto::decode(data, s) && s.seat < m->slots.size())   // a seat the fight has
+                if (proto::decode(data, s) && s.seat < m->slots.size() && !(m->parked && m->slots[s.seat].bot))   // a seat the fight has, not parked
                     r->sceneSeat = s.seat;
             }
             return;
@@ -4796,12 +4809,22 @@ namespace wotm_net
         s.endedAt = Clock::now();
         const uint32_t frame = m.started ? m.inputs.nextMissing(si) : 0u;
         // in a world fight with drop-in a seat of 5 to 8 goes back to its bot: the server's bot inputs carry on from the first frame the server
-        // lacks, so every member sees the same hand-back frame; a seat of 1 to 4 stays the player's and is neutral from there
-        const bool handBack = world && m.dropIn && m.started && static_cast<size_t>(si) >= kFirstTakeableSeat;
+        // lacks, so every member sees the same hand-back frame; a seat of 1 to 4 stays the player's and is neutral from there, except in a
+        // parked fight, where it goes back to the bot mark too so that it parks (a seat of the game's players never becomes takeable:
+        // takeableSeat starts after them)
+        const bool handBack = world && m.dropIn && m.started && (static_cast<size_t>(si) >= kFirstTakeableSeat || m.parked);
         if (handBack)
         {
             writeSummary(m, lobbies_[static_cast<size_t>(m.lobby)], static_cast<size_t>(si), frame);   // the seat's next holder starts its own
             s.bot = true;
+            if (m.parked)   // the seat parks: a thin spectator following it follows the first seat a player holds instead
+            {
+                const auto held = std::find_if(m.slots.begin(), m.slots.end(), [](const Slot &o) { return !o.gone && !o.bot; });
+                const uint8_t to = held == m.slots.end() ? 0u : static_cast<uint8_t>(held - m.slots.begin());
+                for (Slot &w : m.watchers)
+                    if (w.thin && !w.gone && w.sceneSeat == si)
+                        w.sceneSeat = to;
+            }
             s.peer = {};
             releaseSeat(m, s);
         }

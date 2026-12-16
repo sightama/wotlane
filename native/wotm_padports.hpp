@@ -18,8 +18,8 @@ constexpr uint32_t kRepeatCount = 0x779EE0u;  // word a port: key-repeat counter
 constexpr uint32_t kLatch = 0x779F00u;        // word a port: one-shot latch
 constexpr uint32_t kPort = 7u, kPadPort = 1u, kPadSlot = 3u;   // the borrowed library port, and its scePadRead port and slot
 
-// pad AI k (seat 5 + k) reads library port 4 + k; past port 7 it borrows port 7
-inline bool borrows(int padAI) { return padAI >= 4; }
+// a pad seat (from 0) reads the library port of its number; past port 7 it borrows port 7
+inline bool borrows(int seat) { return seat >= 8; }
 
 // A seat's own words of the library, kept between its borrowings
 struct Seat

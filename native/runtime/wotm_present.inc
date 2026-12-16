@@ -944,7 +944,7 @@ static bool wotmDrawNative(const uint8_t *rdram)
             // a spectator: whose view it follows and how far behind the fight it runs, and the keys (watchKeys): 1 to 8 a seat (Shift: 9 to
             // 16), 0 every view
             wotm_live::watchKeys();
-            const int v = wotm_live::localView();
+            const int v = wotm_live::localSeat();
             const uint32_t lag = wotm_netstatus::g_lag.load();
             const std::string who = v < 0 ? "every view" : wotm_netstatus::nameOf(v) + " (" + std::to_string(v + 1) + ")";
             const bool past8 = [] { std::lock_guard<std::mutex> lk(wotm_netstatus::g_mx); return wotm_netstatus::g_names.size() > 8u; }();

@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "wotm_seats.hpp"
+
 namespace wotm_netstatus
 {
     inline std::atomic<bool> g_active{false};    // network match (WOTM_NET)
@@ -28,6 +30,8 @@ namespace wotm_netstatus
         return n >= 1 && n <= 16 ? n - 1 : -1;
     }
     inline std::atomic<int> g_localView{localViewOf(std::getenv("WOTM_LOCALPLAYER"))};
+    // the game slot of that seat (wotm::seats::slotOfSeat: 0 to 3 a game player's view, 4 + k pad AI k's chase camera), -1 for every view
+    inline int localSlot() { return wotm::seats::slotOfSeat(g_localView.load(std::memory_order_relaxed), wotm::seats::envGamePlayers()); }
     inline std::mutex g_mx;
     inline std::string g_message;                // line in the center of the screen; empty means nothing
     inline std::vector<std::string> g_names;     // the seats' names (Start), for the spectator's line

@@ -105,3 +105,182 @@ If seamless zero-reload drop-in during multi-human fights is more important than
 ### Questions for coordinator before Phase 2
 1. Confirm option: proceed with **(a2)** (humans-only + restart on mid-fight join), or prefer **(b2)** (engine-parked drop-in seats) or **(b1)** (server-only neutral statues)?
 2. If **(a2)**: should we keep `kWire=10` (avoid touching `wotm_net_proto.hpp` so the simulation id stays unchanged, sending `bots=`/`starter=` on `WORLD` to wire >= 2 like `SETTINGS voice=0`), or bump `kWire=11` in `wotm_net_proto.hpp`?
+
+## 4. Option (b2) in detail: parked seats (2026-12-16)
+
+Lane delegated the choice on 2026-12-16: build (b2) behind a server flag while prod keeps (a2), and he confirms before it ships (it
+needs a simulation id release). This section is the design the code follows.
+
+### 4.1 Seating
+
+- A server flag, `wotm_server --world-park-seats`, turns it on. Without it a bots-off fight is (a2) as today, byte for byte.
+- With it, a bots-off world fight whose members all know parked seats (wire level 13, see 4.6) is a drop-in fight
+  (`Match::dropIn`), seated like a bots-on one: `players = maxPlayers`, humans in seats 1 to h, every other seat a bot seat
+  (`Slot::bot`, the server's bot inputs with `PadState::kBotMark`), no `--world-monsters` extras. `Match::parked` marks it and the
+  `MATCH` line says `park=1` (the page and `tools/net_lobby.py` turn it into `WOTM_NETPARK=1`, which is in the config hash).
+- A joiner takes a free seat 5 to N with the drop-in path (state from the copy or a member, the donor rules of #492, the late copy of
+  #485 included, since the fight is `dropIn`): no restart. `restartBotsOff` applies only to a bots-off fight that is not parked.
+- If any member is below wire 13 when the fight starts, the fight is (a2) as today (logged), as a member without the server clock
+  gets lockstep.
+
+### 4.2 Park and unpark
+
+A seat is parked on a frame when its input for that frame carries the bot mark and the fight is parked (`WOTM_NETPARK=1`). Every PC
+reads the same inputs, so every PC parks and unparks a seat on the same frame, as `wotm_multi` already switches seats 5 to 16 between
+the AI and a pad (`wotm::seats::update`).
+
+- Seats 5 to N: parked while the seat's input has the bot mark (nobody holds it); a joiner's takeover frame clears the mark and the
+  seat unparks; a member who leaves gives the seat back to the bot mark and it parks again.
+- Seats 2 to 4: game players under the AI (`g_aiVsAiMask`), never takeable (`Server::kFirstTakeableSeat` = 4). In a parked fight
+  they are parked for the whole fight. A seat 1 to 4 whose holder leaves goes back to the bot mark in a parked fight (`Server::dropSlot`;
+  without parking it stays the player's, neutral) and parks; it never becomes takeable.
+- Park (on the frame the seat becomes parked): the monster is hidden (`hierSetCsDrawMe` 0, `setShadowOnOff` 0, as
+  `wotm_coop::eliminate` and the Last Monster Standing's out CPUs), its `m_playerNum` becomes 0 (retail target selection,
+  `Monster::getClosestMonster*`, skips a monster whose `m_playerNum` is 0; the HUD's counts too, as `wotm_lms` relies on), it is moved
+  to a fixed point far below the stage (out of every collision, lock-on range, camera frame and radar), and from then on its
+  `Monster::update` and `Monster::takeDamage` are skipped (no AI, no physics, no fall, no hit).
+- Unpark (on the frame a player takes the seat): `Monster::aiInit` respawns it at full health at a start point (the path a Last
+  Monster Standing CPU respawns through), `m_playerNum` goes back to 2 (an AI seat driven by its pad, `wotm_multi`), it is shown, and
+  the pad drives it from that frame as for any taken seat.
+- `m_unkF6` (`ranDeathSequence`) is not used to park: `TheGame::gameResolveLifeAndDeath` reads it to end a round.
+- The parked flags are host state in the rollback snapshot (a `parkPiece` next to `seatsPiece`), so a rollback, a joiner's state and
+  the copy all hold them.
+
+### 4.3 What touches a parked monster, and why it is safe
+
+| Subsystem | How a parked monster stays out of it |
+|---|---|
+| Its own update (AI, physics, animation, falling) | `Monster::update` skipped while parked |
+| Damage (punches, weapons, debris, buildings) | `Monster::takeDamage` skipped; it is also far from everything |
+| Grabs and pickups (`m_target`, `m_grappler`, `m_pickup`) | on the park frame its grabs end through the game's own `StateGrapple::release(false)` (the monster it holds and the one holding it; a holder that stays goes to idle) and it drops what it carries (`dropPickup`, `dropPickupImpaler`): a holder that left would freeze its victim, a victim that left would be carried invisible |
+| Homing weapons (`HomingBug` keeps its own target) | a bug homing on a seat that parks flies to the far point until its own drop conditions end it: harmless |
+| Target selection and lock-on (`getClosestMonster*`, AI seek) | `m_playerNum` 0 is skipped by retail target selection |
+| Monster against monster collision (`collisResolveCsToCsCollisions`) | far below the stage, no contact |
+| Cameras (each PC follows its own seat; close combat framing) | no local seat is ever parked; far away for framing |
+| HUD (enemy bars, counts), radar | `m_playerNum` 0, hidden |
+| World rules (kills, grow, glass) | never dies, never hits; `wotm_world::standing` sees it as down-free, counted nowhere |
+| Thin stream and the copy's drawing | hidden (`hierSetCsDrawMe` 0); a thin spectator never follows a parked seat: the server refuses one it asks for, and moves its followers to the first held seat when a seat parks |
+| Rollback, drop-in state, repair | the parked flags are a snapshot piece; the monster's own memory is RAM like the rest |
+
+The items in this table are verified by the tests in 4.5 (synctest finds any nondeterminism they leave), not by reading every
+caller. The far point and the skipped update are what make the audit small: anything that looks for monsters by distance, by
+`m_playerNum` or by update finds nothing.
+
+### 4.4 Why a solo start caps at 5 humans, and lifting it
+
+Seats 1 to 4 are the game's players (`m_numPlayers` is at most 4; their cameras, HUD and `PlayerDat` tables are sized for 4); seats 5
+to 16 are AIs that a pad drives (`wotm_multi`). Only seats 5 to N change hands mid-fight. A fight started by one human seats them in
+seat 1 and leaves seats 2 to 4 under the AI for the whole fight (parked here), so with 8 seats at most 1 + 4 = 5 humans play.
+
+- Lift 1 (no new code): the existing `--players 16` (seats 5 to 16, `wotm_multi` kPadSeats 12): a solo start then takes up to 1 + 12 =
+  13 humans. Cost: the stage loads 16 monster models, as a 16-seat world fight does today (memory on 32 MB games: #498), and parked
+  seats are not cheaper than bots: measured headless on the M1 Max (2026-12-16, 30 Hz, unpaced), a 16-seat fight with 15 seats parked
+  took 11.4 to 11.9 ms of process CPU per frame and the same fight with 15 bots 11.1 to 11.9 (the other monsters still look at every
+  slot each frame: EnemyInfo, the collision and target loops).
+- Lift 2 (not in this change): letting a player seat (2 to 4) change hands mid-fight needs the player-seat side of
+  `wotm::seats` (the AI-vs-AI mask per frame, the player's camera and HUD on every PC). It would let a solo start reach the full
+  seat count; it is a separate step.
+
+### 4.5 Tests
+
+- Synctest (`tools/synctest.sh`, rollback every frame): a parked fight with 2, 5 and 8 humans that join and leave mid-fight. Offline
+  there is no server, so a test-only plan (`WOTM_SEATPLAN=<seat>:<from>-<to>,...`, offline only) gives each seat the bot mark outside
+  its windows and a moving pad inside them.
+- Net tests (`wotm_net_test`): a parked bots-off fight seats a joiner with no restart and everyone's frames go on; the late copy starts
+  in a parked fight; a member below wire 13 keeps (a2).
+- Native (`tools/copy_selftest.sh --park`): a joiner and a late copy in a parked fight, every member's state frame by frame equal to the
+  copy's.
+- Flag off byte-identical: the same fight (seed, inputs) with and without this change, `WOTM_STATEHASH` per frame identical
+  (`tools/statediff.py`).
+
+### 4.6 Wire and simulation id
+
+`kWire` is 12 today (11 is the wide seats, 12 stream-first joins), so parked seats are wire 13 (`proto::kWirePark`). Raising `kWire`
+and adding `WOTM_NETPARK` to the config hash fork the simulation id: native, wasm and the copy are rebuilt and deployed together, and
+the server flag stays off in prod until Lane says yes.
+
+## 5. Lifting the solo-start cap (2026-12-16, design only)
+
+A parked fight started by one human takes at most 5 humans on 8 seats (13 on 16). This section weighs two ways to lift it, for Lane to
+decide together with section 4.
+
+### 5.1 Why the cap
+
+- The game has at most 4 players: `userintMainDirect` (`wotm_overrides.cpp`) sets `m_numPlayers = min(WOTM_PLAYERS, 4)`, and every seat
+  past 4 is an AI (`m_numAIs`). The game's per-player tables are sized for 4: cameras, HUD, `PlayerDat`, tokens, sound events.
+- Seats 5 to 16 change hands at a frame: they are AIs that a pad drives (`wotm_multi`: `padAI`, `initSeats`, `aiUpdateInputsFromPad`,
+  `wotm::seats`), and the code fixes that base at 4 (`m_monsters[4 + k]`, controller `4 + k`, `seats[4 + k]`, the chase HUD for
+  "players 5..16").
+- A player seat with no human at the start runs under the AI for the whole fight (`g_aiVsAiMask`, decided at load, which hooks
+  `setAIMonster` and `aiInit`). It never changes hands, so in a parked fight it is parked for good (`Server::kFirstTakeableSeat` = 4).
+
+### 5.2 Option A: player seats change hands mid-fight
+
+A joiner takes seat 2, 3 or 4 as a game player.
+
+- **What it needs:**
+  - the AI-vs-AI mask per frame, from the seat's bot mark (as `wotm::seats` does for pad seats);
+  - the player's Ai object, made at load by `setAIMonster`, handed back and forth, with its damage factor;
+  - on the taking PC, the game's view of that player (its camera, HUD and the modern orbit camera, which is for seats 1 to 4 only:
+    `wotm_orbit enabled()`);
+  - the per-player tables (scores, tokens, `PlayerDat`) following the new holder;
+  - on the server, `kFirstTakeableSeat` from 4 to 1 in parked fights.
+- **Cost:** 300 to 500 lines in the runtime, about 30 in the server, plus tests (estimate).
+- **Risk:** high. Attaching and detaching the AI on a game player mid-fight is new; every per-player table and the camera and HUD swap
+  must stay identical on every PC and through rollback.
+- **Simulation id and wire:** a simulation id fork, the same one #507 needs if done together; no new wire level inside `park=1`.
+- **Gain:** the full cap (8 of 8, 16 of 16), and joiners in seats 2 to 4 get the orbit camera.
+
+### 5.3 Option B (simpler): the starters are the game's only players
+
+In a parked fight the game's player count is the number of humans at the start (1 to 4) instead of always 4. Every other seat is a pad
+seat, takeable mid-fight. A solo start is 1 player and 7 pad seats on 8 seats (1 and 15 on 16).
+
+- **What it needs:**
+  - `wotm_multi`'s base from 4 to `m_numPlayers`: `padAI`, `initSeats`, AI k's controller `m_numPlayers + k`, the chase HUD;
+  - `wotm_padports` keeps borrowing port 7 for controllers past 8 (unchanged);
+  - the player count in the game's environment: the server sends the humans at the start, which `park=1` can carry without a new wire
+    level;
+  - on the server, the takeable seats start at the humans at the start in a parked fight.
+- **Game modes:** a solo start is the game's "1 player against CPUs" (`m_mode` 2, which also picks the AIs' costume) instead of mode 3.
+  The game's 30 Hz mode (`Shell::Use30HzMode`, 3 or more players) only sets the timer ceiling, which the runtime already raises
+  (`timerInit60`), and the VRAM layout. Under the fixed step, fewer players changes no timing.
+- **Trade-offs:**
+  - A joiner always plays a pad seat, with the classic chase camera and the runtime's chase HUD, as joiners do today. Seats 1 to 4
+    keep the orbit camera, and only starters have them.
+  - A starter who leaves still parks its seat for good, so after that the fight takes N - 1.
+  - Friends who start together still get player seats 1 to 4.
+- **Cost:** 100 to 200 lines in the runtime, about 30 in the server, plus tests (estimate): synctest plans with joins in seats 2 to 8,
+  `park_selftest.sh`, native and browser joiners.
+- **Risk:** lower than A. It reuses the pad-seat path that seats 5 to 16 run today. The care is in changing every "4" together; the
+  audit greps are `4 + k`, `kPadSeats`, "seats 5", `kFirstTakeableSeat`, and `wotm_bigfight`'s use of the player count.
+- **Simulation id and wire:** a fork (fold it into #507's release); no wire bump inside `park=1`.
+- **Gain:** most of it. A solo start takes 8 of 8 humans (1 + 7) instead of 5, and 16 of 16 instead of 13.
+
+### 5.4 Recommendation
+
+Option B, folded into #507 before its release: it lifts the cap fully for the common case (one starter, friends arriving), reuses the
+pad-seat machinery that the synctests and the native and browser runs already prove, and costs no extra simulation id release.
+
+Option A is worth it only if joiners must get the modern orbit camera. Letting pad seats use the orbit camera may be smaller than
+switching player seats (`wotm_orbit enabled()` limits it to slots 0 to 3; not verified).
+
+### 5.5 Decision and what was built (2026-12-16)
+
+Lane chose option B, folded into #507's release; option A is not done.
+
+Section 5.3 was wrong about 16 seats. The game keeps its AIs in `TheGame::m_monsters[4..15]`, 12 of them, so a fight holds at most
+(game players) + 12 monsters (`wotm_monsters::maxInFight`). A solo start on 16 seats with 1 game player would need 15 AIs; slots past
+15 exist only with `WOTM_PAST16` in a 128 MB runtime (the server's copy), never in a 64 MB member. So the game's players are
+`max(starters, seats - 12)`, 1 to 4 (`proto::parkedGamePlayers`): 8 of 8 humans on 8 seats after a solo start, and still 13 of 16 on
+16 seats. Lane accepted that limit for this release.
+
+What changed:
+- **Server:** `Match::gamePlayers`, sent as `MATCH park=<n>` and the copy's `WOTM_NETPARK=<n>`; `takeableSeat` starts at seat n + 1
+  in a parked fight (`Server::firstTakeableSeat`).
+- **Runtime:** `WOTM_NETPARK=<n>` sets the game's players (`g_matchPlayers`), so a solo start is `m_mode` 2. Pad AI k is driven by
+  seat n + 1 + k (`wotm_multi::padSeat`) and stays on the game's slot 4 + k. Every place that turned a seat into a monster or a
+  view goes through `wotm::seats::slotOfSeat`: parking (`wotm_world.inc`), the chase HUD, the local view (`wotm_netstatus::localSlot`;
+  `g_localView` stays the seat), the copy's thin seat frames (`wotm_thin.inc`), the result card and the voice positions. With 4 game
+  players the mapping is the identity, so every other fight is unchanged.
+- **Page and tools:** `lobby.js` `matchEnv` and `net_lobby.py` pass `park=1` to `4` through.

@@ -306,7 +306,7 @@ static void watchKeys()
     if (IsKeyPressed(KEY_ZERO))
         setLocalView(-1);
     if (IsKeyPressed(KEY_TAB) && seats > 0)
-        setLocalView((localView() + 1) % seats);
+        setLocalView((localSeat() + 1) % seats);
 }
 static void startSpeedup(bool haveStreamG, uint32_t lastG);   // wotm_framecapture.inc: 20% presentation speed-up after promotion
 static void clearSpeedup();

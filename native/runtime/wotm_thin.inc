@@ -148,12 +148,21 @@ WOTM_THIN_FIELDS(ShadowBlocker, 72);
 namespace wotm_thin
 {
 // Seats thin spectators follow (bit n: seat n), as the copy draws them: the server says which (wotmNetSceneSeats), or WOTM_THIN_SEATS in
-// the round trip. Seat 0 is the copy's own view, always drawn; seats 1 to 3 are its game views 1 to 3, whose HUD the capture keeps apart
-// for them (seatHud: wotm_framecapture.inc; only in a game with a local view, as the copy is)
+// the round trip. Seat 0 is the copy's own view, always drawn; the other seats of the game's players are its game views 1 to 3, whose HUD
+// the capture keeps apart for them (seatHud: wotm_framecapture.inc; only in a game with a local view, as the copy is). A seat's view is
+// its game slot (wotm::seats::slotOfSeat)
 static uint32_t g_seats = 0;
-inline bool seatHud(int view) { return view >= 1 && view < 4 && ((g_seats >> view) & 1u) && wotm_live::localView() >= 0; }
-// Seats 5 to 16 (k 0 to 11) have no game view: a followed one's frame is the chase camera's, which the capture draws for it into g_chase
-inline bool chaseWanted(int k) { return k >= 0 && k < wotm::chasecam::kSeats && ((g_seats >> (4 + k)) & 1u); }
+inline bool seatHud(int view)
+{
+    const int seat = wotm::seats::seatOfSlot(view, wotm::seats::envGamePlayers());
+    return view >= 1 && view < 4 && seat >= 0 && ((g_seats >> seat) & 1u) && wotm_live::localView() >= 0;
+}
+// The pad seats (AI k 0 to 11, the game's slot 4 + k) have no game view: a followed one's frame is the chase camera's, which the capture
+// draws for it into g_chase
+inline bool chaseWanted(int k)
+{
+    return k >= 0 && k < wotm::chasecam::kSeats && ((g_seats >> wotm::seats::seatOfSlot(4 + k, wotm::seats::envGamePlayers())) & 1u);
+}
 static std::shared_ptr<wotm::Snapshot> g_chase[wotm::chasecam::kSeats];
 static double g_chaseMs = 0;   // the capture's time drawing them (the round trip's report), and how many
 static unsigned g_chaseFrames = 0;
@@ -423,9 +432,10 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     return o.take();
 }
 
-// Seat `seat`'s frame: 1 to 3, the copy's game view of that number, with its HUD (the capture keeps it for a followed seat); 4 to 15, the
-// chase camera's scene (g_chase, moved out when nothing else holds it), with its particles turned to it (fxCam) and, in a frame whose
-// view is whole (a grapple, the victory pose), the frame-wide fades, as a player of that seat sees them. And the frame's enemy bars of
+// The frame of the seat whose game slot is `seat` (wotm::seats::slotOfSeat): 1 to 3, the copy's game view of that number, with its HUD
+// (the capture keeps it for a followed seat); 4 to 15, the chase camera's scene (g_chase, moved out when nothing else holds it), with
+// its particles turned to it (fxCam) and, in a frame whose view is whole (a grapple, the victory pose), the frame-wide fades, as a
+// player of that seat sees them. And the frame's enemy bars of
 // that seat, its anchors and particle RAM
 static bool seatSnapshot(const wotm::Snapshot &s, int seat, wotm::Snapshot &out)
 {
@@ -877,7 +887,7 @@ static std::vector<uint8_t> streamSeat(uint32_t sent, int seat, int view, wotm::
     return {};
 }
 
-// Seat `seat`'s monster (TheGame::m_monsters[seat]: seats 1 to 4 the game's players, 5 to 16 its AIs)
+// The monster of game slot `seat` (TheGame::m_monsters[seat]: 0 to 3 the game's players, 4 to 15 its AIs; wotm::seats::slotOfSeat)
 static uint32_t seatMonster(const wotm::Ram &ram, int seat) { return ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(seat)); }
 // The area of interest's radius (WOTM_THIN_AOI, world units; 0: none): each seat's frame is cut to it around its own camera
 static float aoiRadius()
@@ -989,24 +999,25 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
     for (int seat = 1; seat < 4 + wotm::chasecam::kSeats; ++seat)
     {
         wotm::Snapshot seatSnap;
+        const int slot = wotm::seats::slotOfSeat(seat, wotm::seats::envGamePlayers());   // the seat's view and monster
         // a seat followed since the frame before: its HUD is kept from now (g_seats), so its first frame is the next one
-        if (!(((seatsWanted & g_seats) >> seat) & 1u) || !seatSnapshot(s, seat, seatSnap))
+        if (!(((seatsWanted & g_seats) >> seat) & 1u) || !seatSnapshot(s, slot, seatSnap))
             continue;
         const auto ts = std::chrono::steady_clock::now();
-        addCut(cutToArea(seatSnap, ram, seat));
+        addCut(cutToArea(seatSnap, ram, slot));
         TextAndSound seatMore;
-        if (seat >= 4 && !s.vctx.shared())   // a chase seat in a whole view: the frame's text (seats 5 to 16 have none of their own)
+        if (slot >= 4 && !s.vctx.shared())   // a chase seat in a whole view: the frame's text (the pad seats have none of their own)
             seatMore.text = more.text;
         else
-            wotm_live::viewText(seat, seatMore.text);
-        seatMore.sound = wotm::soundstream::placedFor(copySound, seatListener(ram, seatSnap.cam, seat));
-        seatMore.turn = seatTurn(seat);
+            wotm_live::viewText(slot, seatMore.text);
+        seatMore.sound = wotm::soundstream::placedFor(copySound, seatListener(ram, seatSnap.cam, slot));
+        seatMore.turn = seatTurn(slot);
         if (recordThreaded())
         {
-            streamSeat(sent, seat, seat, std::move(seatSnap), std::move(seatMore));
+            streamSeat(sent, seat, slot, std::move(seatSnap), std::move(seatMore));
             continue;
         }
-        const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, seat);
+        const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, slot);
         seatMs += msSince(ts), seatBytes += static_cast<double>(seatBytes1.size()), ++seatFrames;
         if (streaming())
             wotmNetSendScene(sent, seatBytes1, static_cast<uint8_t>(seat));
@@ -1222,7 +1233,7 @@ struct Watcher
     bool step(uint8_t *rdram, bool driveSound)
     {
         // a spectator's keys (wotm_live::watchKeys): 1-8 a seat, Shift + 1-8 seats 9 to 16, 0 all (a thin player's frames are its own seat's)
-        if (const int follow = std::clamp(wotm_live::localView(), 0, 4 + wotm::chasecam::kSeats - 1); follow != seat && !wotmThinPlaying())
+        if (const int follow = std::clamp(wotm_live::localSeat(), 0, 4 + wotm::chasecam::kSeats - 1); follow != seat && !wotmThinPlaying())
             wotmNetSendSceneSeat(static_cast<uint8_t>(seat = follow));
         while (wotmThinSample())   // a thin player: its samples, one per frame the server seals (docs/ONLINE.md "Thin players")
         {
@@ -1274,10 +1285,10 @@ struct Watcher
         uint32_t through = 0;
         if (!more.turn.on)
             lastTurn.on = 0;
-        // its own mouse turns its orbit camera (seats 1 to 4, the modern camera): the window captures the cursor while asked, as the
-        // orbit asks on every frame of a fight in a game that runs (here the game is stopped), and its motion goes into the samples
-        // (wotm_sync::sampleMouse). Not at the pause
-        if (wotmThinPlaying() && drawnSeat < 4 && drawnSeat == wotm_live::localView() && !s.paused &&
+        // its own mouse turns its orbit camera (the seats of the game's players, the modern camera): the window captures the cursor while
+        // asked, as the orbit asks on every frame of a fight in a game that runs (here the game is stopped), and its motion goes into the
+        // samples (wotm_sync::sampleMouse). Not at the pause
+        if (wotmThinPlaying() && drawnSeat < wotm::seats::envGamePlayers() && drawnSeat == wotm_live::localSeat() && !s.paused &&
             wotm::settings::on(wotm::settings::Camera))
             wotm::mouse::want();
         if (more.turn.on && s.cam.ok && !s.paused && wotmThinAhead(drawnSeat, more.turn, ahead, through))

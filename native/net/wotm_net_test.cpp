@@ -12562,6 +12562,43 @@ namespace
         CHECK(wes.sceneStats().refused == 0u && !ana->failed && !copy->failed);
     }
 
+    // in a parked fight a thin spectator never follows a parked seat (the copy would draw the far point): one it asks for is refused and it
+    // keeps its own, and when the seat it follows parks (its holder leaves) it follows the first seat a player holds
+    TEST(thin_spectator_never_follows_a_parked_seat)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        cfg.worldBots = false;
+        cfg.worldParkSeats = true;
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        SeatSceneSender sender(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30 && bia->frame > 30; }, 10000));
+        LineSocket w;
+        const auto match = watchThin(cfg, w, "Wes");
+        CHECK(match.count("thin"));
+        MatchClient wes;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        std::string err;
+        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        const uint32_t bias = 1u << static_cast<uint32_t>(bia->client.localPlayer());
+        wes.sendSceneSeat(5);   // nobody holds seat 6: parked
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        CHECK(copy->client.sceneSeats() == 0x1u);
+        wes.sendSceneSeat(static_cast<uint8_t>(bia->client.localPlayer()));
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == bias; }, 5000));
+        bia->halt();
+        bia->client.stop();
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x1u; }, 8000));   // back on Ana's seat
+        CHECK(!ana->failed && !copy->failed);
+    }
+
     // two thin spectators on different seats each get their own seat's frames, and the copy is told both; a seat the copy stops drawing
     // (its last frame going stale) gives seat 0's frames again; a spectator that leaves takes its seat out of what the copy is told
     TEST(thin_spectators_on_different_seats_each_get_their_own)
@@ -14735,6 +14772,189 @@ namespace
         CHECK(joinWorld(c, cfg.port, "Cy", 7) == "JOINED WRLD");
         CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
     }
+
+    // ---- Global world: parked seats (--world-park-seats, docs/investigacoes/2026-12-07/world-bots-off/README.md section 4) ----
+
+    ServerConfig parkedWorldConfig()
+    {
+        ServerConfig c = worldConfig();
+        c.worldBots = false;   // bots off: the fight parks its free seats
+        c.worldParkSeats = true;
+        c.serverClock = true;
+        return c;
+    }
+
+    // a bots-off fight with parked seats is a drop-in fight: every seat, the free ones parked (park=1, the server's bot inputs on them),
+    // and a joiner takes one mid-fight with no restart while the others play on
+    TEST(world_parked_bots_off_fight_takes_a_joiner_without_restart)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("park") && fight.at("park") == "1" && fight.at("players") == std::to_string(cfg.maxPlayers) && fight.count("bots"));
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30; }));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !bia->failed);
+    }
+
+    // in a parked fight a member of seats 1 to 4 who leaves gives the seat back to the bot mark, so it parks as seats 5 to N do (without
+    // parking such a seat stays the player's, neutral: a monster standing still on the stage)
+    TEST(world_parked_seat_of_a_starter_who_leaves_parks)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        const size_t seat = static_cast<size_t>(bia->client.localPlayer());
+        CHECK(seat < 4u);
+        bia->halt();
+        bia->client.stop();
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 90; }, 10000));
+        const auto in = ana->inputsOf(ana->frame - 10u);
+        CHECK(in.size() > seat && in.at(seat).bot());
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // parked seats need every member to know them (wire level kWirePark): with one below it the bots-off fight seats only the humans and
+    // a joiner restarts it, as without the flag
+    TEST(world_parked_needs_every_member_to_know_parked_seats)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        hello(b, cfg.port, "b1", "wire=" + std::to_string(p::kWirePark - 1));
+        b.sendLine("JOIN WRLD Bia 2");
+        CHECK(readUntil(b, "") == "JOINED WRLD");
+        const auto m = worldMatch(a);
+        CHECK(!m.count("park") && m.at("players") == "2" && !m.count("bots"));
+    }
+
+    // without --world-park-seats a bots-off fight is as before: the humans only, no park
+    TEST(world_parked_seats_off_by_default)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldBots = false;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto m = worldMatch(a);
+        CHECK(!m.count("park") && m.at("players") == "1" && !m.count("bots"));
+    }
+
+    // the game's players in a parked fight are its starters, at least the seats past the twelve AIs the game holds (TheGame::m_monsters
+    // has the players in [0..3] and the AIs in [4..15]): 8 of 8 humans on 8 seats after a solo start, 13 of 16 on 16
+    TEST(world_parked_game_players_are_the_starters_and_the_seats_past_twelve)
+    {
+        CHECK(p::parkedGamePlayers(1, 8) == 1 && p::parkedGamePlayers(2, 8) == 2 && p::parkedGamePlayers(4, 8) == 4);
+        CHECK(p::parkedGamePlayers(6, 8) == 4);   // starters past 4 hold pad seats
+        CHECK(p::parkedGamePlayers(1, 16) == 4 && p::parkedGamePlayers(3, 16) == 4 && p::parkedGamePlayers(9, 16) == 4);
+        CHECK(p::parkedGamePlayers(1, 13) == 1 && p::parkedGamePlayers(1, 14) == 2);
+        CHECK(p::parkedGamePlayers(0, 8) == 1);
+    }
+
+    // a solo start of a parked fight is the game's one player (park=1) and seven pad seats, so a joiner takes seat 2
+    TEST(world_parked_solo_start_lets_a_joiner_take_seat_2)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("park") && fight.at("park") == "1");
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(bia->client.localPlayer() == 1);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !bia->failed);
+    }
+
+    // two starters are the game's two players (park=2): a joiner takes seat 3
+    TEST(world_parked_two_starters_are_the_games_two_players)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        CHECK(waitFor([&] { return ms[0]->frame > 30 && ms[1]->frame > 30; }, 10000));
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(cy->client.localPlayer() == 2);
+    }
+
+    // on 16 seats the game needs 4 players for its 12 AIs, so a solo start parks seats 2 to 4 for good and a joiner takes a seat from 5 up
+    TEST(world_parked_solo_start_on_sixteen_seats_keeps_four_game_players)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        cfg.maxPlayers = 16, cfg.worldBuild = "b1";
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("park") && fight.at("park") == "4" && fight.at("players") == "16");
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(bia->client.localPlayer() >= 4);
+    }
+
+    // a joiner who leaves a pad seat of a solo start gives it back: it parks and the next joiner takes it again
+    TEST(world_parked_pad_seat_left_by_a_joiner_is_taken_again)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(bia->client.localPlayer() == 1);
+        bia->halt();
+        bia->client.stop();
+        CHECK(waitFor([&] { const auto in = ana->inputsOf(ana->frame - 5u); return in.size() > 1u && in[1].bot(); }, 10000));
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(cy->client.localPlayer() == 1);
+    }
+
+#ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)
+    // a parked bots-off fight is a drop-in fight, so a copy host that connects mid-fight starts its copy (#485), with WOTM_NETPARK
+    TEST(world_parked_bots_off_fight_gets_a_late_copy)
+    {
+        const fs::path dir = tempDir("parkedcopy");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldBots = false;
+        cfg.worldParkSeats = true;
+        cfg.serverClock = true;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("park") && fight.at("park") == "1");
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1" && env.count("WOTM_NETPARK") && env.at("WOTM_NETPARK") == "1");
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(dir / "diag", "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        CHECK(!ana->failed && !copy->failed);
+    }
+#endif
 
     // ---- Global world: no bots unless the countdown starter turns them on (the server's default; --world-bots seats them) ----
 
