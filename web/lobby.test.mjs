@@ -87,10 +87,11 @@ test('a thin spectator (?thin=1) says so in its HELLO, and its MATCH thin=1 puts
   assert.ok(WIRE >= 7);   // thin spectators are wire level 7 (proto::kWireThin)
 });
 
-test('a stream-first joiner (?WOTM_STREAMFIRST=1) says promote=1 demote=1 in its HELLO, and matchEnv sets WOTM_STREAMFIRST=1 for joins and clock members', () => {
+test('a stream-first joiner (the default; ?WOTM_STREAMFIRST=0 turns it off) says promote=1 demote=1 in its HELLO, and matchEnv sets WOTM_STREAMFIRST=1 for joins and clock members', () => {
   assert.equal(streamFirst('?WOTM_STREAMFIRST=1'), true);
   assert.equal(streamFirst('?WOTM_STREAMFIRST=0'), false);
-  assert.equal(streamFirst(''), false);
+  assert.equal(streamFirst(''), true);
+  assert.equal(streamFirst('?world=1'), true);
   const ws = new FakeSocket();
   new LobbyClient(ws, 'wl-1', { promote: true });
   ws.open();
@@ -118,10 +119,11 @@ test('a stream-first joiner (?WOTM_STREAMFIRST=1) says promote=1 demote=1 in its
   assert.ok(WIRE >= 12);   // stream-first joins and demotion are wire level 12 (proto::kWireStreamFirst)
 });
 
-test('a repair-capable member (?WOTM_REPAIR=1) says repair=1 in its HELLO, and matchEnv sets WOTM_REPAIR=1 for non-thin non-watch members only', () => {
+test('a repair-capable member (the default; ?WOTM_REPAIR=0 turns it off) says repair=1 in its HELLO, and matchEnv sets WOTM_REPAIR=1 for non-thin non-watch members only', () => {
   assert.equal(repairCapable('?WOTM_REPAIR=1'), true);
   assert.equal(repairCapable('?WOTM_REPAIR=0'), false);
-  assert.equal(repairCapable(''), false);
+  assert.equal(repairCapable(''), true);
+  assert.equal(repairCapable('?world=1'), true);
   const ws = new FakeSocket();
   new LobbyClient(ws, 'wl-1', { repair: true });
   ws.open();
