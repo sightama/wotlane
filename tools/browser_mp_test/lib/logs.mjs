@@ -75,6 +75,18 @@ export function dropInSeat(log) {
   return { restored, seat: seat || null, how: seat ? (classic ? 'classic' : 'stream-first') : null };
 }
 
+// What took a seated drop-in joiner out of its seat afterwards, as its page log says: the match stopped for it ("[net] stopped: ..."),
+// it stayed on (or went back to) the copy's stream ("staying on the stream", "server demoted seat"); null while none of that happened
+export function dropInLost(log) {
+  return /\[net\] stopped:[^\n]*|\[dropin\][^\n]*staying on the stream[^\n]*|\[dropin\] demotion: server demoted seat[^\n]*/.exec(log)?.[0] ?? null;
+}
+
+// whether wotm_server's log says it checked `name`'s state after its takeover ("<name>'s state matches the fight's"): the proof a
+// joiner plays its seat with the room's state, which only the server can give
+export function joinerChecked(serverLog, name) {
+  return serverLog.includes(` ${name}'s state matches the fight's`);
+}
+
 // every "[match] round N ended" line counts one round
 export function roundsEnded(log) {
   return [...log.matchAll(/\[match\] round \d+ ended/g)].length;

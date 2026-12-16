@@ -122,3 +122,26 @@ test('dropInSeat reads a joiner taking its seat over, the classic way or after t
   assert.deepEqual(dropInSeat(restored), { restored: restored.slice(7, -1), seat: null, how: null });
   assert.deepEqual(dropInSeat(''), { restored: null, seat: null, how: null });
 });
+
+test('dropInLost names what took a seated joiner out of its seat afterwards, or null while it plays on', async () => {
+  const { dropInLost } = await import('../lib/logs.mjs');
+  const seated = "20.10s [dropin] seat 5 is this player's from frame 1203 (7.8 s after the restore)\n";
+  assert.equal(dropInLost(`${seated}40.00s [net] pace: frame 1800, delay 2, ping 30 ms\n`), null);
+  assert.equal(dropInLost(`${seated}50.00s [net] stopped: you were taken out of the match: your device could not keep up\n`),
+    '[net] stopped: you were taken out of the match: your device could not keep up');
+  assert.equal(dropInLost('30.00s [dropin] stream-first: the server kept this seat on the stream after promote retries; staying on the stream\n'),
+    '[dropin] stream-first: the server kept this seat on the stream after promote retries; staying on the stream');
+  assert.equal(dropInLost('45.00s [dropin] demotion: server demoted seat at frame 2100 (local frame 2080, 20 behind); drawing stream while catching up hidden\n'),
+    '[dropin] demotion: server demoted seat at frame 2100 (local frame 2080, 20 behind); drawing stream while catching up hidden');
+  assert.equal(dropInLost(''), null);
+});
+
+test('joinerChecked finds the server confirming a joiner\'s state after its takeover, for that name only', async () => {
+  const { joinerChecked } = await import('../lib/logs.mjs');
+  const server = '[server] lobby WRLD: J4198 takes seat 5 over from frame 249 (3314 ms after joining)\n' +
+    "[server] lobby WRLD: J9249's state matches the fight's: a member like the others\n";
+  assert.equal(joinerChecked(server, 'J9249'), true);
+  assert.equal(joinerChecked(server, 'J4198'), false);
+  assert.equal(joinerChecked(server, 'J92'), false);   // a name is matched whole
+  assert.equal(joinerChecked('', 'J9249'), false);
+});

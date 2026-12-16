@@ -1,17 +1,19 @@
 // ABOUTME: Drop-in on a live site: two headless, muted members join the global world (?world=1), and once their fight runs a third page
 // ABOUTME: joins it; passes only when the joiner restored a donor's state and its log says it took its seat over, with no desync.
 // Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser chrome|firefox|chromium]
-//                                                   [--out <folder>]
+//                                                   [--out <folder>] [--server-log <file>]
 //   --browser: chrome (default, the installed one) and firefox (Playwright's) draw on the real GPU, so a joiner can catch up; chromium
 //   (Playwright's) draws with SwiftShader
 //   The joiner takes its seat over the classic way ("[dropin] seat N is this player's") or, with stream-first joins (the page's default),
 //   by promoting from the copy's stream ("[dropin] stream-first: promoted"); the server's journal says "takes seat N over" and "runs the
-//   game from frame" for the same events. Every page's log is saved in --out (default a new temporary folder), pass or fail.
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+//   game from frame" for the same events. It must then keep the seat to the end: no "[net] stopped", no going back to the stream, no
+//   reload of its page. --server-log (a local server's log, or a copy of the journal) also requires the server's own check of the
+//   joiner's state ("J<tag>'s state matches the fight's"). Every page's log is saved in --out (default a new temporary folder), pass or fail.
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve } from 'node:path';
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
-import { dropInSeat } from './lib/logs.mjs';
+import { dropInLost, dropInSeat, joinerChecked } from './lib/logs.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
 const site = new URL(arg('--url', 'https://playwotm.com/'));
@@ -24,9 +26,17 @@ mkdirSync(out, { recursive: true });
 const pw = await loadPlaywright();
 const [browser] = await launchBrowsers(pw, { n: 3, browser: arg('--browser', 'chrome'), unlockFrames: true });   // headless, muted; chrome: the GPU, so a joiner can catch up
 const pages = [];
+const serverLog = arg('--server-log', '');
 const logOf = (p) => p.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '');
+// how many times the tab's page loaded (counted in its own sessionStorage, which a reload keeps): wotmLog starts over on a reload, so
+// a page that reloaded after its join (wotmWorldFellBehind does that) would otherwise look like one that never stopped
+const loadsOf = (p) => p.evaluate(() => Number(sessionStorage.getItem('dropinLiveLoads') || 0)).catch(() => -1);
 async function join(name, monster) {
-  const page = await (await browser.newContext({ viewport: { width: 640, height: 400 } })).newPage();
+  const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
+  await context.addInitScript(() => {
+    try { sessionStorage.setItem('dropinLiveLoads', String(Number(sessionStorage.getItem('dropinLiveLoads') || 0) + 1)); } catch { /* none */ }
+  });
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(`page error: ${e.stack || e.message}`));
   pages.push({ name, page, errors });   // listed at once: a page that fails to join still has its log saved
@@ -65,11 +75,23 @@ try {
   const { restored, seat, how } = dropInSeat(text);
   console.log(restored ? `J${tag} ${restored}` : `J${tag} never restored a state`);
   console.log(seat ? `J${tag} took its seat over (${how}): ${seat}` : `J${tag} never took its seat over`);
+  const loadsAtSeat = await loadsOf(joiner);
+  // the server's own check of the joiner's state after its takeover (it compares the hashes from there on); only with --server-log
+  let checked = true;
+  if (serverLog) {
+    const checkBy = Date.now() + 60000;
+    while (seat && Date.now() < checkBy && !(checked = joinerChecked(readFileSync(serverLog, 'utf8'), `J${tag}`))) await sleep(1000);
+    console.log(checked ? `the server checked J${tag}'s state: it matches the fight's` : `the server never said J${tag}'s state matches the fight's`);
+  } else console.log("the server's check of the joiner's state is not read (no --server-log)");
   await sleep(runAfter * 1000);
   const texts = await Promise.all(pages.map((p) => logOf(p.page)));
   const desync = texts.some((t) => /state differs|desync/i.test(t));
   console.log(desync ? 'a page reported a desync' : 'no page reported a desync');
-  ok = joined && !!restored && !!seat && !desync;
+  // the joiner kept its seat to the end: no stop, no return to the stream, no reload of its page since it was seated
+  const lost = dropInLost(await logOf(joiner));
+  const reloaded = (await loadsOf(joiner)) !== loadsAtSeat;
+  console.log(lost ? `J${tag} lost its seat: ${lost}` : reloaded ? `J${tag}'s page loaded again after its seat` : `J${tag} kept its seat`);
+  ok = joined && !!restored && !!seat && checked && !desync && !lost && !reloaded;
   console.log(`names: M1-${tag} M2-${tag} J${tag} (the server's journal shows the same takeover as "J${tag} takes seat N over")`);
 } finally {
   // every page's log, pass or fail: a run that fails on a live site can't be run again the same way
