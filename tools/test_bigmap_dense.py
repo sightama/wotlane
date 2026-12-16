@@ -3,6 +3,8 @@
 """Test: tools/bigmap_dense.py without a disc, and its output in the repo.
 Run: python tools/test_bigmap_dense.py
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -32,6 +34,23 @@ def main():
         net = bigmap_dense.lanes("disc", "CENTRAL")
     assert sorted(net) == [((0, 0), (0, 100)), ((0, 0), (100, 0))], net    # each link once, both ways merged
 
+    # respawn points (PTS/<STAGE>.SPT): a copy keeps the stock cars' distance from them
+    spawns = [(0.0, 0.0), (500.0, 0.0)]
+    assert not bigmap_dense.clear_of(spawns, (30.0, 40.0), 61.0)           # 50 from the first
+    assert bigmap_dense.clear_of(spawns, (0.0, 61.0), 61.0)
+    assert bigmap_dense.clear_of([], (0.0, 0.0), 61.0)
+    # driving cars past the 16-monster limit are refused before the disc is read (the global memory stack overflows at 45)
+    for bad in ("45", "100", "-1"):
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                bigmap_dense.main(["--disc", "/nonexistent", "--driving", bad])
+        except SystemExit as e:
+            assert e.code == 2, (bad, e.code)
+        else:
+            raise AssertionError("--driving %s was taken" % bad)
+        assert "--driving takes 0 to 44" in err.getvalue(), err.getvalue()
+
     # the shipped dense CENTRAL: disabled, a big map once enabled, and enough copies to pass a 64 MB game's 1024 Interactives
     mods = os.path.join(os.path.dirname(HERE), "mods")
     dense = os.path.join(mods, "_bigmap_dense")
@@ -47,6 +66,12 @@ def main():
     with tempfile.TemporaryDirectory() as root:
         shutil.copytree(dense, os.path.join(root, "bigmap_dense"))
         assert bigmap_stages.big_map_stages(root) == [1]
+    # with the user's disc: no shipped copy within 61 units of a respawn point
+    disc = os.path.join(os.path.dirname(HERE), "disc")
+    if os.path.isfile(os.path.join(disc, "PTS", "CENTRAL.SPT")):
+        spts = [p["pos"][:2] for p in bigmap_dense.lvl.stage_points(disc, "CENTRAL")["SPT"]]
+        near = [c["pos"] for c in copies if not bigmap_dense.clear_of(spts, c["pos"][:2], bigmap_dense.SPAWN_GAP)]
+        assert not near, near[:3]
     print("test_bigmap_dense: ok")
 
 

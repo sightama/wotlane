@@ -41,11 +41,11 @@ Checked with the folder enabled (copied as `bigmap_trial`), on this Mac:
 
 `mods/_bigmap_dense/levels/CENTRAL.json` (disabled, like `_bigmap_trial`; a trial enables one of the two) comes from
 `python tools/bigmap_dense.py --out mods/_bigmap_dense/levels/CENTRAL.json` on the user's disc.
-- Contents: 732 copies of CENTRAL's own objects:
+- Contents: 702 copies of CENTRAL's own objects, each at least 61 units from a respawn point (`PTS/CENTRAL.SPT`, what the stage's own cars keep):
   - 20 ground buildings;
   - 40 driving cars along the traffic net (`PTS/CENTRAL.FOP`);
-  - 672 parked cars, off the lanes.
-- It reaches 1080 Interactives: more than a 64 MB game's 1024, within the big map's 2048.
+  - 642 parked cars, off the lanes.
+- It reaches 1050 Interactives: more than a 64 MB game's 1024, within the big map's 2048. The measurements below are of its first version (732 copies, 1080 Interactives, before the respawn gap).
 - It holds handles and coordinates only, and `lvl.py` applies it with collision ok.
 
 Building copies alone cannot pass 1024 on CENTRAL:
@@ -55,11 +55,13 @@ Building copies alone cannot pass 1024 on CENTRAL:
 - Cars (one slot each, no static collision) fill the rest. Free spots are tested against each collision path's convex hull, not
   its box, which would close the streets beside every rotated building.
 
-The number of driving cars is a parameter (`--driving`). The default is 40 because of a limit found here:
+The number of driving cars is a parameter (`--driving`, default 40), refused past 44 because of a limit found here:
 - With 16 monsters, 45 or more extra driving cars crash the fight at its start. That is 80 traffic cars with the stage's own 35.
   The game calls a null pointer from `AiActionGroup::update` (0x1034D0), and the EE's main thread stops.
 - 44 run. With 8 monsters, 100 extra (135 in all) run.
-- So some table scales with the monsters as well as the traffic. The cause is not found yet: it is open, like the shadow packets were.
+- The cause: the fight's setup allocates from the global memory stack (`MemoryStack::global`, a 512 KB pool at 0x800E90..0x880E90)
+  for every monster and traffic car, and nothing checks its end. At fight frame 0, `low` stands at 0x880E60 with 44 extra cars (48
+  bytes left) and at 0x880F60 with 45 (0xD0 past the end), over the data that follows. The fix is its own change.
 
 Copy CPU, offline and headless (`tools/headless_cost.sh`, the 128 MB `build_server`, every seat under the AI, 30 Hz; process CPU per
 fight frame, median):

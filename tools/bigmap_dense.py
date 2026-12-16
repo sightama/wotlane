@@ -3,7 +3,7 @@
 # ABOUTME: Interactives pass the 64 MB table (1024), so only the 128 MB big-map gate can load it. Needs the user's disc.
 """A stage made dense with copies of its own buildings and cars, as a big map.
 
-  python tools/bigmap_dense.py [--disc DIR] [--stage CENTRAL] [--target 1080] [--driving 40] [--out FILE]
+  python tools/bigmap_dense.py [--disc DIR] [--stage CENTRAL] [--target 1050] [--driving 40] [--out FILE]
                                [--buildings 20] [--step 40] [--margin 24] [--car-step 30] [--lane-gap 35] [--drive-gap 50]
 
 The patch holds only handles and coordinates ("copies", docs/passos/MODS.md "Level patches") and "bigMap": true. Three phases:
@@ -19,6 +19,8 @@ the streets beside a rotated building), and against the building copies' boxes.
 3. Parked cars: copies of the car pickups with "traffic": false on a lattice of --car-step units, at least --lane-gap units from
    every lane and clear of every collision path, until the Interactives (lvl.LevelPatch.interactives: slots at load, debris pickups
    at most, the spare) reach --target.
+Every copy keeps 61 units (SPAWN_GAP, what the stage's own cars keep) from the respawn points (PTS/<STAGE>.SPT), and --driving is at
+most 44 (MAX_DRIVING: more overflow the global memory stack at a 16-monster fight's start).
 The target must pass 1024 (a 64 MB game's table) and stay within 2048 (the big-map gate's). The result is checked by applying it with
 lvl.py on the big arena: every copy placed, the counts, the collision. Prints the counts; exit 1 when the target is not reached or the
 check fails. Deterministic: the same disc and options give the same file.
@@ -35,6 +37,10 @@ import lvl  # noqa: E402
 
 GROUND_Z = 10.0
 CAR_HALF = 30.0   # half the side of the square a car is kept in (the car pickups have no static collision of their own)
+SPAWN_GAP = 61.0  # the least distance from a respawn point (PTS/<STAGE>.SPT) to a copy: CENTRAL's own cars keep 61 or more
+# Extra driving cars a 16-monster fight takes: at 45 the fight's setup runs MemoryStack::global (512 KB) past its end, and a corrupted
+# AiActionGroup calls a null pointer (docs/investigacoes/2026-12-16/bigmap-trial-stage/README.md)
+MAX_DRIVING = 44
 
 
 def box_of(st, paths):
@@ -43,6 +49,16 @@ def box_of(st, paths):
     if not pts:
         return None
     return (min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts))
+
+
+def clear_of(points, pos, gap):
+    """Whether pos (XY) is at least `gap` from every point."""
+    return all(math.dist(pos, q) >= gap for q in points)
+
+
+def box_clear_of(points, b, gap):
+    """Whether the box (x0, y0, x1, y1) is at least `gap` from every point."""
+    return all(math.hypot(max(b[0] - q[0], 0, q[0] - b[2]), max(b[1] - q[1], 0, q[1] - b[3])) >= gap for q in points)
 
 
 def meets(a, b, margin):
@@ -99,6 +115,7 @@ def plan(st, disc, o):
     def inside(b):
         return b[0] >= gx0 and b[1] >= gy0 and b[2] <= gx1 and b[3] <= gy1
 
+    spawns = [q["pos"][:2] for q in lvl.stage_points(disc, st.name).get("SPT", [])]
     xs = [x["pos"][0] for x in objs]
     ys = [x["pos"][1] for x in objs]
     counts = {"buildings": 0, "driving": 0, "parked": 0}
@@ -129,7 +146,7 @@ def plan(st, disc, o):
                 cost = sum(w[t["handle"]])
                 if not inside(b) or total + cost > lvl.INTERACTIVES_BIG or any(meets(b, q, o.margin) for q, _ in taken):
                     continue
-                if not off_lanes(b, o.lane_gap):
+                if not off_lanes(b, o.lane_gap) or not box_clear_of(spawns, b, SPAWN_GAP):
                     continue
                 taken.append((b, None))
                 total = add(t, (x0, y), t["heading"], cost)
@@ -146,7 +163,7 @@ def plan(st, disc, o):
 
     def car_free(pos, margin, gap):
         b = (pos[0] - CAR_HALF, pos[1] - CAR_HALF, pos[0] + CAR_HALF, pos[1] + CAR_HALF)
-        if not inside(b) or any(math.dist(pos, c) < gap for c in placed):
+        if not inside(b) or any(math.dist(pos, c) < gap for c in placed) or not clear_of(spawns, pos, SPAWN_GAP):
             return False
         return not any(meets(b, q, margin) and (h is None or lvl.seg_in_poly(pos, pos, h, margin + CAR_HALF)) for q, h in taken)
 
@@ -199,7 +216,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="a dense big-map level patch from a stage's own buildings and cars")
     ap.add_argument("--disc", default=os.path.join(os.path.dirname(HERE), "disc"))
     ap.add_argument("--stage", default="CENTRAL")
-    ap.add_argument("--target", type=int, default=1080, help="Interactives to reach: over 1024, at most 2048 (default 1080)")
+    ap.add_argument("--target", type=int, default=1050, help="Interactives to reach: over 1024, at most 2048 (default 1050)")
     ap.add_argument("--driving", type=int, default=40, help="cars copied onto the traffic net, driving (default 40: with 16 monsters, 45 or more crash the fight)")
     ap.add_argument("--buildings", type=int, default=20, help="building copies at most (default 20); cars take the rest")
     ap.add_argument("--step", type=float, default=40.0, help="the buildings' free-ground lattice, in units (default 40)")
@@ -211,8 +228,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if not lvl.INTERACTIVES < a.target <= lvl.INTERACTIVES_BIG:
         ap.error("--target must pass %d and stay within %d" % (lvl.INTERACTIVES, lvl.INTERACTIVES_BIG))
-    if a.driving < 0:
-        ap.error("--driving must be 0 or more")
+    if not 0 <= a.driving <= MAX_DRIVING:
+        ap.error("--driving takes 0 to %d: with 16 monsters, %d or more extra driving cars run the global memory stack "
+                 "(MemoryStack::global, 512 KB) past its end at the fight's start and the fight crashes" % (MAX_DRIVING, MAX_DRIVING + 1))
     patch, total, counts = plan(lvl.Stage(a.stage, a.disc), a.disc, a)
     n = sum(len(e["copies"]) for e in patch["objects"])
     placed, after, ok, log = check(lvl.Stage(a.stage, a.disc), patch)
