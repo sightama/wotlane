@@ -1,7 +1,7 @@
 // ABOUTME: Stream-first join, demotion and desync repair on a live site, against its server and the server's copy: headless, muted
 // ABOUTME: members join the global world, then one scenario runs (a stream-first joiner, a member made slow, or a member made to desync).
-// Usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full [--url https://playwotm.com/] [--browser firefox]
-//          [--join-after 25] [--run-after 40] [--vm <site VM> --zone <zone> --project <project>] [--defaults] [--lobby <host:port>] [--out <dir>]
+// Usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full|park-fill [--url https://playwotm.com/] [--browser firefox]
+//          [--join-after 25] [--run-after 40] [--vm <site VM> --zone <zone> --project <project>] [--defaults] [--lobby <host:port>] [--late-copy] [--out <dir>]
 //   --defaults    no ?WOTM_STREAMFIRST=1 or ?WOTM_REPAIR=1 in any address: the scenarios rely on the site's defaults
 //   join          a joiner opens with ?WOTM_STREAMFIRST=1&WOTM_REPAIR=1 and must draw the copy's stream, then promote to its own game;
 //                 a thin spectator (?thin=1, neither switch) watches the same fight and must keep drawing
@@ -10,13 +10,17 @@
 //   repair        both members open with ?WOTM_REPAIR=1; M2's state is made to differ at fight frame 900 (WOTM_DESYNC_AT): the copy's
 //                 state must repair it and it plays on
 //   repair-twice  as repair, with a second desync at frame 1500 (within 60 s): the first is repaired, the second takes M2 out
-//   bots-off      the world's default (no bots), every page with both switches: a joiner restarts the fight with everyone in it, as
-//                 without the switches. The other scenarios have M1 press Enable bots first: a fight without bots takes no mid-fight
+//   bots-off      the world's default (no bots) on a server without --world-park-seats, every page with both switches: a joiner
+//                 restarts the fight with everyone in it, as without the switches. The other scenarios have M1 press Enable bots first: a fight without bots takes no mid-fight
 //                 joiner (it restarts), so stream-first joins and demotion need bot seats
 //   seats-full    five joiners from tools/net_lobby.py (the lobby only, no game) 300 ms apart: the first four take the four bot seats a
 //                 joiner can take (5 to 8 of 8; seats 3 and 4 stay the game's), the fifth is refused at its JOIN (world-busy), and the
 //                 members play on. --lobby: the server's TCP lobby, required unless --url is the live site (net_lobby.py's default
 //                 is the shared game server, so a run against another server without it is refused)
+//   park-fill     a solo bots-off start on a server with --world-park-seats (the site's defaults, no bots, no M2): the fight seats
+//                 every place and parks the free ones (MATCH park=1), a browser joiner takes seat 2 with no restart, six joiners from
+//                 tools/net_lobby.py take seats 3 to 8, a seventh is refused (world-full), and M1 and the joiner play on. --lobby as
+//                 for seats-full. --late-copy: the copy VM was asleep at the start, so the copy must start in the fight in progress
 //   --url defaults to the live site, https://playwotm.com/: its scenarios then play in the public world, beside anyone in it.
 //   tools/browser_mp_test/dropin_live.mjs checks the other kind of mid-fight join: a donor member's state, then the bot's seat.
 //   --vm, --zone, --project: the site VM (gcloud compute ssh over IAP): the server's journal and diag files of this run are read
@@ -37,13 +41,13 @@ import { lobbyRefusal, PageLog, serverLogsRead } from './lib/stream_live.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (name, d) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : d);
-const USAGE = 'usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full [--url <site>] [--browser firefox|chrome|chromium] ' +
-  '[--join-after <s>] [--run-after <s>] [--vm <name> --zone <zone> --project <project> | --server-log <file> --diag-dir <dir>] [--defaults] [--lobby <host:port>] [--out <dir>]';
+const USAGE = 'usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full|park-fill [--url <site>] [--browser firefox|chrome|chromium] ' +
+  '[--join-after <s>] [--run-after <s>] [--vm <name> --zone <zone> --project <project> | --server-log <file> --diag-dir <dir>] [--defaults] [--lobby <host:port>] [--late-copy] [--out <dir>]';
 const scenario = arg('--check');
 const vm = arg('--vm'), zone = arg('--zone'), project = arg('--project');
 const serverLog = arg('--server-log'), diagDir = arg('--diag-dir');
 const lobby = arg('--lobby');
-if (!['join', 'demote', 'repair', 'repair-twice', 'bots-off', 'seats-full'].includes(scenario) || [vm, zone, project].filter(Boolean).length % 3 ||
+if (!['join', 'demote', 'repair', 'repair-twice', 'bots-off', 'seats-full', 'park-fill'].includes(scenario) || [vm, zone, project].filter(Boolean).length % 3 ||
     !serverLog !== !diagDir || (vm && serverLog)) {
   console.log(USAGE);
   process.exit(2);
@@ -57,6 +61,7 @@ if (refusal) {
 }
 const engine = arg('--browser', 'firefox');
 const defaults = argv.includes('--defaults');   // the switches left out of every address: the site's own defaults
+const lateCopy = argv.includes('--late-copy');   // park-fill: the copy VM was asleep at the start, so the copy must start mid-fight
 const joinAfter = Number(arg('--join-after', '25')), runAfter = Number(arg('--run-after', '40'));
 const out = arg('--out') || mkdtempSync(join(tmpdir(), 'stream_live_'));
 mkdirSync(out, { recursive: true });
@@ -122,14 +127,16 @@ const waitFor = async (p, re, ms) => {
   while (Date.now() < until && !re.test(text = await p.log())) await sleep(1000);
   return re.exec(text)?.[0] ?? '';
 };
-// the server's side: its journal lines and diag events from this run that name one of this run's players
+// the server's side: its journal lines and diag events from this run that name one of this run's players, and the copy's starts (which
+// name no player)
+const COPY_START = 'copy of the fight starts';
 function serverText() {
   if (serverLog) {
     const files = [serverLog, ...readdirSync(diagDir).map((f) => join(diagDir, f))];
-    return files.flatMap((f) => readFileSync(f, 'utf8').split('\n').filter((l) => l.includes(tag))).join('\n');
+    return files.flatMap((f) => readFileSync(f, 'utf8').split('\n').filter((l) => l.includes(tag) || l.includes(COPY_START))).join('\n');
   }
-  const cmd = `sudo journalctl -u wotlane-server --since @${startedAt} -o cat --no-pager | grep -F -- '${tag}'; ` +
-    `sudo find /var/log/wotlane -maxdepth 1 -type f -newermt @${startedAt} -exec grep -hF -- '${tag}' {} + ; true`;
+  const cmd = `sudo journalctl -u wotlane-server --since @${startedAt} -o cat --no-pager | grep -F -e '${tag}' -e '${COPY_START}'; ` +
+    `sudo find /var/log/wotlane -maxdepth 1 -type f -newermt @${startedAt} -exec grep -hF -e '${tag}' -e '${COPY_START}' {} + ; true`;
   try {
     return execFileSync('gcloud', ['compute', 'ssh', vm, '--zone', zone, '--project', project, '--tunnel-through-iap', '--quiet', '--command', cmd],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
@@ -138,6 +145,32 @@ function serverText() {
   }
 }
 
+// n joiners from tools/net_lobby.py (the lobby only, no game) 300 ms apart, J1 to Jn, read 20 s after the last one started
+async function lobbyJoiners(n) {
+  const sim = (await (await fetch(new URL('version.json', site))).json()).sim;
+  const lobbyTool = fileURLToPath(new URL('../net_lobby.py', import.meta.url));
+  const joiners = [];
+  for (let i = 1; i <= n; i++) {
+    const j = { name: `J${i}-${tag}`, text: '', exit: null };
+    j.child = spawn('python3', [lobbyTool, ...(lobby ? ['--server', lobby] : []), '--code', 'WRLD', '--name', j.name,
+      '--monster', String((i - 1) % 9 + 1), '--build', sim, '--stay'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    j.child.stdout.on('data', (d) => { j.text += d; });
+    j.child.stderr.on('data', (d) => { j.text += d; });
+    j.child.on('exit', (code) => { j.exit = code; });
+    joiners.push(j);
+    await sleep(300);
+  }
+  await sleep(20000);
+  return joiners;
+}
+const seatOf = (j) => /WOTM_LOCALPLAYER=(\d+)/.exec(j.text)?.[1] ?? '';
+const isSeated = (j) => !!seatOf(j) && j.exit === null;
+const refusalOf = (j) => /lobby: [^\n]*/.exec(j.text)?.[0] ?? '';
+const joinerSummary = (joiners) => joiners.map((j) => `${j.name}: ${seatOf(j) ? `seat ${seatOf(j)}` : refusalOf(j) || `exit ${j.exit}`}`).join(' | ');
+function endLobbyJoiners(joiners) {
+  for (const j of joiners) j.child.kill();
+  writeFileSync(join(out, 'joiners.log'), joiners.map((j) => `== ${j.name} (exit ${j.exit})\n${j.text}`).join('\n'));
+}
 const timings = {};
 const BOTH = '&WOTM_STREAMFIRST=1&WOTM_REPAIR=1';
 let pressing = true;
@@ -147,7 +180,7 @@ try {
   const m2Opts = scenario === 'repair' ? { query: '&WOTM_REPAIR=1', env: { WOTM_DESYNC_AT: '900' } }
     : scenario === 'repair-twice' ? { query: '&WOTM_REPAIR=1', env: { WOTM_DESYNC_AT: '900,1500' } } : scenario === 'bots-off' ? { query: BOTH } : {};
   const m1 = await joinWorld(`M1-${tag}`, '3', m1Opts);
-  if (scenario !== 'bots-off') {
+  if (!['bots-off', 'park-fill'].includes(scenario)) {
     // M1 starts the countdown and turns bots on (Enable bots), so the fight has bot seats for mid-fight joiners
     const bots = m1.page.locator('#worldBots:not([hidden])');
     const offered = await bots.waitFor({ timeout: 30000 }).then(() => true, () => false) && (await bots.textContent()) === 'Enable bots';
@@ -157,14 +190,16 @@ try {
     }
     check('M1 turned bots on for the fight (Enable bots)', offered);
   }
-  const m2 = await joinWorld(`M2-${tag}`, '5', m2Opts);
+  // park-fill is a solo start: M1 alone
+  const m2 = scenario === 'park-fill' ? null : await joinWorld(`M2-${tag}`, '5', m2Opts);
+  const members = [m1, m2].filter(Boolean);
   const startBy = Date.now() + 180000;
-  while (Date.now() < startBy && !(await Promise.all([m1, m2].map((p) => p.log()))).every((t) => /\[net\] start/.test(t))) await sleep(1000);
-  check('both members started the fight', (await Promise.all([m1, m2].map((p) => p.log()))).every((t) => /\[net\] start/.test(t)));
+  while (Date.now() < startBy && !(await Promise.all(members.map((p) => p.log()))).every((t) => /\[net\] start/.test(t))) await sleep(1000);
+  check(`${members.length === 1 ? 'M1' : 'both members'} started the fight`, (await Promise.all(members.map((p) => p.log()))).every((t) => /\[net\] start/.test(t)));
   // a key tap every 3 s from each member: real input, so the server counts them as playing
   (async () => {
     while (pressing) {
-      for (const p of [m1, m2]) await p.page.keyboard.press('ArrowLeft', { delay: 150 }).catch(() => {});
+      for (const p of members) await p.page.keyboard.press('ArrowLeft', { delay: 150 }).catch(() => {});
       await sleep(3000);
     }
   })();
@@ -219,35 +254,42 @@ try {
       !/stream-first|demotion|\[net\] stopped/.test(jText), /[^\n]*(stream-first|demotion|\[net\] stopped)[^\n]*/.exec(jText)?.[0] ?? '');
   } else if (scenario === 'seats-full') {
     await sleep(joinAfter * 1000);
-    const sim = (await (await fetch(new URL('version.json', site))).json()).sim;
-    const lobbyTool = fileURLToPath(new URL('../net_lobby.py', import.meta.url));
-    const joiners = [];
-    for (let i = 1; i <= 5; i++) {
-      const j = { name: `J${i}-${tag}`, text: '', exit: null };
-      j.child = spawn('python3', [lobbyTool, ...(lobby ? ['--server', lobby] : []), '--code', 'WRLD', '--name', j.name,
-        '--monster', String(i), '--build', sim, '--stay'], { stdio: ['ignore', 'pipe', 'pipe'] });
-      j.child.stdout.on('data', (d) => { j.text += d; });
-      j.child.stderr.on('data', (d) => { j.text += d; });
-      j.child.on('exit', (code) => { j.exit = code; });
-      joiners.push(j);
-      await sleep(300);
-    }
-    await sleep(20000);
+    const joiners = await lobbyJoiners(5);
     // the five connect in the order their lines reach the server, not always the order they were started: count, not position
-    const refused = (j) => /lobby: [^\n]*/.exec(j.text)?.[0] ?? '';
-    const seated = joiners.filter((j) => /WOTM_LOCALPLAYER=\d+/.test(j.text) && j.exit === null);
+    const seated = joiners.filter(isSeated);
     const busy = joiners.filter((j) => /world-busy[^\n]*the seats a joiner can take are all held/.test(j.text) && j.exit === 1);
-    check('four joiners took a seat each', seated.length === 4 &&
-      new Set(seated.map((j) => /WOTM_LOCALPLAYER=(\d+)/.exec(j.text)[1])).size === 4,
-      joiners.map((j) => `${j.name}: ${/WOTM_LOCALPLAYER=(\d+)/.exec(j.text)?.[1] ? `seat ${/WOTM_LOCALPLAYER=(\d+)/.exec(j.text)[1]}` : refused(j) || `exit ${j.exit}`}`).join(' | '));
+    check('four joiners took a seat each', seated.length === 4 && new Set(seated.map(seatOf)).size === 4, joinerSummary(joiners));
     check('the fifth was refused at its JOIN (world-busy, the seats a joiner can take are all held)', busy.length === 1,
-      busy.map((j) => `${j.name}: ${refused(j)}`).join(' | '));
-    for (const j of joiners) j.child.kill();
-    writeFileSync(join(out, 'joiners.log'), joiners.map((j) => `== ${j.name} (exit ${j.exit})\n${j.text}`).join('\n'));
+      busy.map((j) => `${j.name}: ${refusalOf(j)}`).join(' | '));
+    endLobbyJoiners(joiners);
     await sleep(runAfter * 1000);
-    const stopped = (await Promise.all([m1, m2].map((p) => p.log()))).map((t) => /\[net\] stopped[^\n]*/.exec(t)?.[0]).filter(Boolean);
-    const reloaded = [m1, m2].filter((p) => p.reloads()).map((p) => `${p.name} reloaded ${p.reloads()} time(s)`);
+    const stopped = (await Promise.all(members.map((p) => p.log()))).map((t) => /\[net\] stopped[^\n]*/.exec(t)?.[0]).filter(Boolean);
+    const reloaded = members.filter((p) => p.reloads()).map((p) => `${p.name} reloaded ${p.reloads()} time(s)`);
     check('both members played on', stopped.length === 0 && reloaded.length === 0, [...stopped, ...reloaded].join(' | '));
+  } else if (scenario === 'park-fill') {
+    const parked = await waitFor(m1, /\[world\] parked seats:[^\n]*/, 30000);
+    check('M1\'s game parks the free seats (a solo start)', !!parked && /\[net\] start: player 1 of 8/.test(await m1.log()), parked || 'no parked-seats line');
+    await sleep(joinAfter * 1000);
+    const joinAt = Date.now();
+    const joiner = await joinWorld(`J-${tag}`, '1');
+    members.push(joiner);
+    const started = await waitFor(joiner, /\[net\] start[^\n]*/, 240000);
+    check('the joiner took seat 2 in the fight in progress', /player 2 of 8/.test(started), started || 'never started');
+    const unparked = await waitFor(m1, /\[world\] seat 2 unparked[^\n]*/, 120000);
+    check('seat 2 unparked on M1\'s game', !!unparked, unparked || 'seat 2 never unparked');
+    timings.seat2UnparkedMs = unparked ? Date.now() - joinAt : null;
+    const joiners = await lobbyJoiners(7);
+    const seated = joiners.filter(isSeated);
+    const full = joiners.filter((j) => /world-full/.test(j.text) && j.exit === 1);
+    check('six lobby joiners took seats 3 to 8', seated.map(seatOf).sort().join() === '3,4,5,6,7,8', joinerSummary(joiners));
+    check('the seventh was refused at its JOIN (world-full: 8 of 8)', full.length === 1, full.map((j) => `${j.name}: ${refusalOf(j)}`).join(' | '));
+    endLobbyJoiners(joiners);
+    await sleep(runAfter * 1000);
+    const m1Text = await m1.log(), jText = await joiner.log();
+    check('M1 played one fight through the joins (no restart)', (m1Text.match(/\[net\] start/g) || []).length === 1 && !/\[net\] stopped/.test(m1Text) &&
+      m1.reloads() === 0, `${(m1Text.match(/\[net\] start/g) || []).length} start(s), ${m1.reloads()} reload(s)`);
+    check('the joiner stayed in the fight', !/\[net\] stopped/.test(jText) && joiner.reloads() === 0,
+      /\[net\] stopped[^\n]*/.exec(jText)?.[0] ?? (joiner.reloads() ? `the page reloaded ${joiner.reloads()} time(s)` : ''));
   } else {
     const restored = await waitFor(m2, /\[dropin\] repair: restored the copy's state of frame \d+[^\n]*/, 300000);
     check('M2 (made to desync at frame 900) loaded the copy\'s state', !!restored, restored || 'no repair');
@@ -301,6 +343,18 @@ try {
       const reserved = new Set([...s.matchAll(new RegExp(`J\\d-${tag} joins the fight in seat (\\d+)`, 'g'))].map((m) => m[1]));
       check('server: four joiners reserved seats 5 to 8', [...reserved].sort().join() === '5,6,7,8', [...reserved].sort().join());
       check('server: no member was taken out and no desync', !has(new RegExp(`M[12]-${tag}[^\\n]*taken out`)) && !has(/DESYNC/),
+        /[^\n]*(taken out|DESYNC)[^\n]*/.exec(s)?.[0] ?? '');
+    } else if (scenario === 'park-fill') {
+      const started = new RegExp(`match with 8 player\\(s\\) \\(M1-${tag}[^\\n]*`).exec(s)?.[0] ?? '';
+      check('server: the solo start seated every place (8 seats, the free ones parked)', !!started, started || 'no 8-seat match for M1');
+      check('server: no join restarted the fight', !has(/restarting the fight/), /[^\n]*restarting the fight[^\n]*/.exec(s)?.[0] ?? '');
+      const seats = [...s.matchAll(new RegExp(`(J\\d?-${tag}) joins the fight in seat (\\d+)`, 'g'))].map((m) => `${m[1].split('-')[0]}:${m[2]}`);
+      check('server: the joiner reserved seat 2 and the lobby joiners seats 3 to 8',
+        seats.includes('J:2') && seats.filter((x) => !x.startsWith('J:')).map((x) => x.split(':')[1]).sort().join() === '3,4,5,6,7,8', seats.join(' '));
+      const copy = /[^\n]*copy of the fight starts[^\n]*/.exec(s)?.[0] ?? '';
+      check(`server: the copy started${lateCopy ? ' in the fight in progress (the copy VM was asleep at the start)' : ''}`,
+        lateCopy ? /in the fight in progress/.test(copy) : !!copy, copy || 'no copy start');
+      check('server: no member was taken out and no desync', !has(new RegExp(`(M1|J)-${tag}[^\\n]*taken out`)) && !has(/DESYNC/),
         /[^\n]*(taken out|DESYNC)[^\n]*/.exec(s)?.[0] ?? '');
     } else {
       check('server: M2\'s first desync was repaired with the copy\'s state',

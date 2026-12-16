@@ -3,12 +3,12 @@
 
 const LIVE_HOST = 'playwotm.com';
 
-// seats-full's joiners use net_lobby.py, whose default lobby is the shared game server: right for the live site, wrong for any other.
+// seats-full's and park-fill's joiners use net_lobby.py, whose default lobby is the shared game server: right for the live site, wrong for any other.
 // Returns why the run is refused, or '' when it may go on.
 export function lobbyRefusal({ scenario, url, serverLog, lobby }) {
-  if (scenario !== 'seats-full' || lobby) return '';
+  if (!['seats-full', 'park-fill'].includes(scenario) || lobby) return '';
   if (serverLog || new URL(url).hostname !== LIVE_HOST)
-    return `seats-full against ${new URL(url).host} needs --lobby <host:port> (its server's TCP lobby): without it the joiners go to the shared game server`;
+    return `${scenario} against ${new URL(url).host} needs --lobby <host:port> (its server's TCP lobby): without it the joiners go to the shared game server`;
   return '';
 }
 
