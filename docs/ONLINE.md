@@ -448,6 +448,12 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   vote's tally announces that city as `next`), and at once when a fight on one has no fighter whose game can play it left (a watcher's
   does not keep it). Design:
   `docs/investigacoes/2026-12-16/supermap-phase2-arena/README.md`.
+- **Playing a big map (native, 128 MB).** The 128 MB game is the server copy's build (`sh tools/setup_server_build.sh`,
+  `runtime/build_server`), a full game with a window. It plays a big-map world as a thin player: `python tools/net_lobby.py --code WRLD
+  --name <name> --monster <n> --thin --ram 128 --build <runtime/build_server/ps2xRuntime/wotm.buildid>`, then the game from
+  `runtime/build_server` with the printed environment and the world's mods. It loads the stage with the big-map gate and the big arena,
+  as the copy does, and draws the copy's stream of its seat. `sh tools/bigmap_thin_check.sh --mods <folder>` checks this end to end. The
+  browser has no 128 MB build yet; design: `docs/investigacoes/2026-12-16/supermap-thin-client/README.md`.
 - **Idle.** A member or watcher whose name did nothing for `--world-idle` minutes (default 30; 0: never) is taken out with
   `IDLE WRLD <minutes>`, and its page goes back to the choice saying why. Doing something is real input in a fight (a button, a stick
   out of its rest, the mouse; the neutral pad an idle tab sends is not), `CHAT`, `VOTE` or `MONSTER`; a name's first join starts its

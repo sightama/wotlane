@@ -17,6 +17,8 @@
       joins with several names at once (testing on one PC: the first creates and starts) and writes <folder>/env_<n>.txt per player
 
 The build (--build) must match the wotm.exe's: the default is the wotm.buildid next to the runtime's exe (tools\\build_runtime.ps1).
+--ram <MB>: the game's RAM, said in the HELLO (ram=<MB>; none means 64). A game built with 128 MB (runtime/build_server,
+tools/setup_server_build.sh) says --ram 128 to play or watch a big-map stage (docs/ONLINE.md "Big maps"), as a thin client with --thin.
 """
 import argparse
 import concurrent.futures
@@ -40,13 +42,14 @@ class LobbyError(Exception):
 class Lobby:
     """One connection to the lobby (line protocol from native/net/wotm_net_proto.hpp)."""
 
-    def __init__(self, host, port, build, timeout=10.0, thin=False, promote=False, repair=False):
+    def __init__(self, host, port, build, timeout=10.0, thin=False, promote=False, repair=False, ram=0):
         self.host, self.port = host, port
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.settimeout(timeout)
         self.buf = b''
         self.code = ''
         extra = (' thin=1' if thin else '') + (' promote=1 demote=1' if promote and not thin else '') + (' repair=1' if repair and not thin else '')
+        extra += f' ram={ram}' if ram else ''   # the game's RAM in MB (0: unsaid, which the server takes as 64)
         self.send(f'HELLO {PROTOCOL} {build} wire={WIRE}{extra}')
         self.lobbies = int(self.expect('WELCOME').split()[1])
 
@@ -277,6 +280,7 @@ def main():
     ap.add_argument('--thin', action='store_true', help='send thin=1 in HELLO (thin spectator or thin player)')
     ap.add_argument('--stream-first', action='store_true', help='send promote=1 in HELLO (also enabled by WOTM_STREAMFIRST=1)')
     ap.add_argument('--repair', action='store_true', help='send repair=1 in HELLO (also enabled by WOTM_REPAIR=1)')
+    ap.add_argument('--ram', type=int, default=0, metavar='MB', help="the game's RAM in MB, said in HELLO (128: a big-map stage's)")
     ap.add_argument('--stay', action='store_true', help='after printing the environment, keep the lobby connection open until stopped')
     ap.add_argument('--password')
     ap.add_argument('--name')
@@ -325,7 +329,7 @@ def main():
             ap.error('--list, --group, or --name with --create or --code')
         promote = (a.stream_first or os.environ.get('WOTM_STREAMFIRST') == '1') and not a.thin
         repair = (a.repair or os.environ.get('WOTM_REPAIR') == '1') and not a.thin
-        with Lobby(host, int(port), build, thin=a.thin, promote=promote, repair=repair) as m:
+        with Lobby(host, int(port), build, thin=a.thin, promote=promote, repair=repair, ram=a.ram) as m:
             if a.create:
                 code = m.create(a.create, a.name, a.monster, a.password)
                 print(f'lobby created, code {code}', file=sys.stderr, flush=True)
