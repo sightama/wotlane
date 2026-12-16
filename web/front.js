@@ -2,7 +2,7 @@
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
-import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable } from './lobby.js';
+import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
 import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
@@ -60,6 +60,8 @@ function safeLocalStorage() {
 
 // the full id of this page's build (version.json's build), which diagnostics carry next to the simulation id; set by buildId()
 let fullBuild;
+// the RAM the HELLO says (lobby.js helloRam): 128 when the page has the 128 MB build for big-map stages; set by buildId()
+let pageRam = 0;
 
 async function buildId() {
   try {
@@ -68,6 +70,7 @@ async function buildId() {
     // from a cache) gives its full id, which no other build shares
     const v = await r.json();
     fullBuild = v.build || undefined;
+    pageRam = helloRam(v);
     return v.sim || v.build || 'sem-buildid';
   } catch {
     return 'sem-buildid';   // the sentinel netBuildId uses when it has none (wotm_sync.inc)
@@ -455,7 +458,7 @@ async function lightDrawing() {
 // the proxied site); `setup` gets the client before it is welcomed, so its handlers are in place for the first line
 function openLobbyClient(build, options = {}, setup = () => {}) {
   return openLobby(serverPath, (url, hello) => {
-    const client = new LobbyClient(new WebSocket(url), build, { ...options, ...hello });
+    const client = new LobbyClient(new WebSocket(url), build, { ram: pageRam, ...options, ...hello });
     setup(client);
     return client;
   }, '/lobby');

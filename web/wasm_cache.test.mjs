@@ -293,3 +293,12 @@ test('what the runtime throws inside its own callback (an unwind) is not an abor
   assert.deepEqual(aborts, []);
   assert.deepEqual(surfaced, ['unwind']);
 });
+
+test('a big-map match loads the 128 MB build from big/ when the page has one, and the 64 MB one otherwise', () => {
+  const { gameFiles } = createRequire(import.meta.url)('./wasm_cache.js');
+  const version = { wasm: 'aa', big: { wasm: 'bb', ram: 128 } };
+  assert.deepEqual(gameFiles(version, true), { dir: 'big/', sha: 'bb' });
+  assert.deepEqual(gameFiles(version, false), { dir: '', sha: 'aa' });
+  assert.deepEqual(gameFiles({ wasm: 'aa' }, true), { dir: '', sha: 'aa' });   // a page without the 128 MB build
+  assert.deepEqual(gameFiles(null, true), { dir: '', sha: '' });
+});

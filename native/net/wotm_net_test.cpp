@@ -6915,6 +6915,24 @@ namespace
         CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("128 MB") != std::string::npos);
     }
 
+    // a fight on a big-map stage says so in its MATCH (bigmap=1): the page loads its 128 MB build for it and the game arms the gate
+    TEST(bigmap_match_line_says_bigmap)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("bigmap") == "1");
+        ServerConfig plain = rotatingWorldConfig();
+        plain.port = static_cast<uint16_t>(cfg.port + 1);
+        RunningServer rp(plain);
+        LineSocket b;
+        CHECK(joinWorld(b, plain.port, "Bia", 3) == "JOINED WRLD");
+        CHECK(worldMatch(b).count("bigmap") == 0);
+    }
+
     // the rotation and the vote never land on a big-map city when nobody in the world can play it
     TEST(bigmap_world_rotation_skips_a_big_map_city_nobody_can_play)
     {

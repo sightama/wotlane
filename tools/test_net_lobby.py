@@ -58,6 +58,9 @@ class MatchEnvTest(unittest.TestCase):
         self.assertNotIn('WOTM_NETWATCH', env)
         self.assertNotIn('WOTM_THIN', env)
         self.assertNotIn('WOTM_STREAMFIRST', env)
+        self.assertNotIn('WOTM_BIGMAP', env)
+        match['bigmap'] = '1'   # a big-map stage: the game arms the big-map gate (only a 128 MB game is let in)
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_BIGMAP'], '1')
 
     def test_thin_and_stream_first_match_env_and_wire_level(self):
         self.assertGreaterEqual(net_lobby.WIRE, 12)   # wire level 12 added stream-first joins (proto::kWireStreamFirst)

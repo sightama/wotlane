@@ -63,6 +63,8 @@ export function matchEnv(match, matchUrl, { demote = false, repair = false } = {
     ...(match.rbk !== undefined ? { WOTM_ROLLBACK_DEFER: match.rbk } : {}),
     // a thin spectator (docs/ONLINE.md "Thin spectators"): the game loads the fight's level, then only draws the server's frames
     ...(match.thin === '1' ? { WOTM_THIN: '1' } : {}),
+    // a big-map stage (docs/ONLINE.md "Big maps"): the game arms the big-map gate, and the page loads its 128 MB build (boot.js)
+    ...(match.bigmap === '1' ? { WOTM_BIGMAP: '1' } : {}),
     // a stream-first joiner (MATCH join=1 thin=1 promote=1) or a clock member that asked for demote=1: draws the copy's stream
     // while catching up hidden, then promotes (and demotes back if it falls behind the server clock)
     ...(match.promote === '1' || (demote && match.clock === '1' && match.thin !== '1' && match.watch !== '1') ? { WOTM_STREAMFIRST: '1' } : {}),
@@ -227,13 +229,19 @@ export function repairCapable(search) {
 // arrive at any time and go to onMembers, onSettings and onMatch. `socket` is a WebSocket (or anything with send, close and the
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice). `thin`: as a spectator it only draws the server's
 // frames (thinSpectator).
+// The guest RAM in MB the HELLO says (ram=), from the page's version.json: its 128 MB build's (`big`, tools/build_web.sh --big), which
+// it loads for a big-map stage, or 0 (unsaid: the server takes it as the 64 MB every page has)
+export function helloRam(version) {
+  return Number(version?.big?.ram) || 0;
+}
+
 // what a request is refused with when the socket closes under it
 export const LOST_CONNECTION = 'lost the connection to the game server';
 // and when the page closes the client itself (the panel moved on): not a sign that the path is bad
 export const CLOSED_BY_PAGE = 'the page closed the connection';
 
 export class LobbyClient {
-  constructor(socket, build, { halfRate = false, path = '', country = '', thin = false, promote = false, repair = false } = {}) {
+  constructor(socket, build, { halfRate = false, path = '', country = '', thin = false, promote = false, repair = false, ram = 0 } = {}) {
     this.socket = socket;
     this.settings = {};
     this.code = '';
@@ -262,7 +270,7 @@ export class LobbyClient {
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
     // rejoin=1: a token after the join, so the page that reloads after a match can come back to the same lobby (REJOIN, quick rematch)
-    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}${promote && !thin ? ' promote=1 demote=1' : ''}${repair && !thin ? ' repair=1' : ''}`);
+    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}${promote && !thin ? ' promote=1 demote=1' : ''}${repair && !thin ? ' repair=1' : ''}${ram ? ` ram=${ram}` : ''}`);
   }
 
   expect(replies) {

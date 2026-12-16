@@ -210,11 +210,12 @@
   // (wasmFromCache, below), so a deploy that left the wasm alone downloads nothing; without one the wasm comes down into the browser's
   // HTTP cache, from which wotm.js's own request is served. The game starts once this is done; a failure only means wotm.js
   // downloads it
-  let wasmFromCache = null, wasmSha = '';
+  let wasmFromCache = null, wasmSha = '', pageVersion = null;
   const wasmWarm = (async () => {
     const download = () => fetch('wotm.wasm').then((r) => r.arrayBuffer());
     try {
-      const sha = wasmSha = (await (await fetch('version.json', { cache: 'no-cache' })).json()).wasm;
+      pageVersion = await (await fetch('version.json', { cache: 'no-cache' })).json();
+      const sha = wasmSha = pageVersion.wasm;
       const storage = navigator.storage;
       const got = await window.wotmWasmCache.loadWasm({
         caches: window.caches, fetchWasm: () => fetch('wotm.wasm'), sha, subtle: window.crypto?.subtle,
@@ -250,6 +251,8 @@
   // simulation id (sim), which the server compares with the lobby's
   let started = false;
   window.wotmStart = function (matchEnv, build, { otherNames = [], world = false, names = [], you = 0 } = {}) {
+    // a big-map stage (MATCH bigmap=1): the page's 128 MB build from big/ when it has one (tools/build_web.sh --big, wasm_cache.js gameFiles)
+    const bigMap = matchEnv?.WOTM_BIGMAP === '1';
     if (started) return;
     started = true;
     wotmInstallGameInput({ win: window, canvas, running: () => started });   // Tab is the game's; the idle mouse cursor hides
@@ -318,7 +321,9 @@
     Promise.all(ready).finally(() => {
       // wasmWarm has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module, which exists
       // before the lookup is done)
-      if (wasmFromCache) {
+      const files = window.wotmWasmCache.gameFiles(pageVersion, bigMap);
+      if (files.dir) out(`[web] big-map stage: the ${pageVersion.big.ram} MB build (${files.dir})`);
+      if (wasmFromCache && !files.dir) {
         window.Module.instantiateWasm = window.wotmWasmCache.wasmHook({
           response: wasmFromCache, fetchWasm: () => fetch('wotm.wasm'), log: (m) => out('[web] ' + m),
           evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: wasmSha }),
@@ -326,7 +331,7 @@
         });
       }
       const script = document.createElement('script');
-      script.src = 'wotm.js';
+      script.src = files.dir + 'wotm.js';   // the glue finds its wasm and its threads' script beside it
       document.body.appendChild(script);
     });
     canvas.focus();

@@ -102,5 +102,12 @@ function wasmHook({ response, fetchWasm, evict, log, onAbort, wasm = WebAssembly
   };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, dropWasm, instantiateCached, wasmHook };
-else globalThis.wotmWasmCache = { loadWasm, dropWasm, instantiateCached, wasmHook };
+// Which build a match loads (version.json): the 128 MB one from big/ (tools/build_web.sh --big) for a big-map stage when the page has it,
+// else the 64 MB one; `dir` prefixes wotm.js and wotm.wasm, `sha` is that wasm's content hash (its cache key)
+function gameFiles(version, bigMap) {
+  if (bigMap && version?.big?.wasm) return { dir: 'big/', sha: version.big.wasm };
+  return { dir: '', sha: version?.wasm ?? '' };
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, dropWasm, instantiateCached, wasmHook, gameFiles };
+else globalThis.wotmWasmCache = { loadWasm, dropWasm, instantiateCached, wasmHook, gameFiles };

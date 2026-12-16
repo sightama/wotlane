@@ -4075,6 +4075,8 @@ namespace wotm_net
                " mods=" + l.mods + " monsters=" + join(m.monsters, ",") + " names=" + join(names, ",") + " seed=" + std::to_string(m.seed) +
                " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") +
                (m.clock.on ? " clock=1 rbk=" + std::to_string(cfg_.rollbackDefer) : "") +
+               // a big-map stage: the page loads its 128 MB build and the game arms the big-map gate (WOTM_BIGMAP)
+               (wotm::worldstages::isBigMap(bigMapList_, l.stage) ? " bigmap=1" : "") +
                " you=" + std::to_string(seat) +
                " token=" + token + " port=" + std::to_string(cfg_.port);
     }

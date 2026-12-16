@@ -183,6 +183,8 @@ def match_env(match, host, demote=False, repair=False):
         env['WOTM_ROLLBACK_DEFER'] = match['rbk']
     if match.get('thin') == '1':   # a thin spectator or thin player (docs/ONLINE.md "Thin spectators", "Thin players")
         env['WOTM_THIN'] = '1'
+    if match.get('bigmap') == '1':   # a big-map stage (docs/ONLINE.md "Big maps"): the game arms the big-map gate
+        env['WOTM_BIGMAP'] = '1'
     if match.get('promote') == '1' or (demote and match.get('clock') == '1' and match.get('thin') != '1' and match.get('watch') != '1'):
         env['WOTM_STREAMFIRST'] = '1'
     if repair and match.get('watch') != '1' and (match.get('thin') != '1' or match.get('promote') == '1'):
