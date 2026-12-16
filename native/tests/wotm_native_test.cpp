@@ -5544,6 +5544,37 @@ TEST(mods_custom_uses_own_files)
     CHECK(with([](Custom &c) { c.bank = "A_S.BNK"; }));
     CHECK(with([](Custom &c) { c.ambientBank = "GENAMB_S.BNK"; }));
     CHECK(with([](Custom &c) { c.specialBank = "ROBOT_S.BNK"; }));
+    CHECK(with([](Custom &c) { c.kind = "mecha"; }));
+}
+
+// monster.json's "kind": "mecha" (the shield and laser, wotm_custom.inc) needs Jelly's base and its own files (MECHA.NGP from
+// tools/mechamon.py has the shield and laser instances); any other kind, or a mecha without them, is refused with a line
+TEST(mods_custom_kind_mecha)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_customkind";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "M" / "monsters" / "mecha" / "monster.json", R"({"id": "mecha", "base": "jelly", "files": true, "kind": "Mecha"})");
+    put(root / "M" / "monsters" / "mecha" / "files" / "MECHA.NGP", "");
+    put(root / "M" / "monsters" / "tmech" / "monster.json", R"({"id": "tmech", "base": "togera", "files": true, "kind": "mecha"})");
+    put(root / "M" / "monsters" / "tmech" / "files" / "LIZARD0.NGP", "");
+    put(root / "M" / "monsters" / "nof" / "monster.json", R"({"id": "nof", "base": "jelly", "kind": "mecha"})");
+    put(root / "M" / "monsters" / "robo" / "monster.json", R"({"id": "robo", "base": "jelly", "files": true, "kind": "robot"})");
+    put(root / "M" / "monsters" / "robo" / "files" / "ROBO.NGP", "");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    const std::string log = err.take();
+    const wotm::mods::Custom *mecha = reg.custom("mecha"), *tmech = reg.custom("tmech"), *nof = reg.custom("nof"), *robo = reg.custom("robo");
+    CHECK(mecha && mecha->kind == "mecha" && wotm::mods::usesOwnFiles(*mecha));
+    CHECK(tmech && tmech->kind.empty() && log.find("[mods] monster M/monsters/tmech: \"kind\" mecha needs \"base\": \"jelly\" and its own files") != std::string::npos);
+    CHECK(nof && nof->kind.empty() && log.find("[mods] monster M/monsters/nof: \"kind\" mecha needs") != std::string::npos);
+    CHECK(robo && robo->kind.empty() && log.find("[mods] monster M/monsters/robo: \"kind\" robot is not a kind (only \"mecha\")") != std::string::npos);
+    fs::remove_all(root);
 }
 
 TEST(mods_custom_move_rules)
