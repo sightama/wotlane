@@ -37,6 +37,7 @@
 #include "wotm_trig_goldens.hpp"
 #include "net/wotm_modifiers.hpp"
 #include "wotm_bigfight.hpp"
+#include "wotm_bigmap.hpp"
 #include "wotm_fileview.hpp"
 #include "wotm_padports.hpp"
 #include "wotm_netstatus.h"
@@ -13325,7 +13326,7 @@ TEST(bigfight_past16_table_layout_and_address_helpers)
     CHECK(bf::kExtraTableEnd == bf::kExtraInteractives + 0x38u);
     CHECK(bf::kExtraTablePageEnd == 0x7FE0000u);
     CHECK(bf::kExtraWindowLo == bf::kExtraSlots - bf::kSlotStride - 0xB80u);
-    CHECK(bf::kSpillLimit == (bf::kExtraWindowLo & ~0xFFFu));
+    CHECK(bf::kSpillLimit == std::min<uint32_t>(wotm::bigmap::kBase, bf::kExtraWindowLo & ~0xFFFu));
     CHECK(bf::slotAddr(kGame, 0) == kGame + 0xB80u);
     CHECK(bf::slotAddr(kGame, 15) == kGame + 0xB80u + 15u * bf::kSlotStride);
     CHECK(bf::slotAddr(kGame, 16) == bf::kExtraSlots);
@@ -13351,6 +13352,132 @@ TEST(bigfight_past16_table_layout_and_address_helpers)
         CHECK(ram[bf::kExtraInteractives + i] == 0u);
     }
     CHECK(ram[bf::kExtraTableEnd] == 0xA5u);
+}
+
+namespace bm = wotm::bigmap;
+
+TEST(bigmap_tables_sit_above_every_spilled_file_and_under_the_past16_window)
+{
+    CHECK(bf::kSpillLimit <= bm::kBase);
+    CHECK(bm::kEnd <= bf::kExtraWindowLo);
+    CHECK(bf::spillCap(0x8000000u) <= bm::kBase);
+    for (const bm::Table &t : bm::kTables)
+    {
+        CHECK(t.moved >= bm::kBase + 0x1000u && t.moved + t.movedBytes <= bm::kEnd);
+        CHECK(t.movedBytes >= t.stockBytes);
+        for (const bm::Table &u : bm::kTables)   // no two moved tables overlap
+            CHECK(&t == &u || t.moved + t.movedBytes <= u.moved || u.moved + u.movedBytes <= t.moved);
+    }
+    CHECK(bm::interactiveSlots(false) == 1024u && bm::interactiveSlots(true) == 2048u);
+    CHECK(bm::interactiveSlots(true) - 1u == 0x7FFu);   // the highest id _hierhead::id2 (11 bits) holds
+    CHECK(bm::texIdCount(false) == 1000u && bm::texIdCount(true) == 4096u);
+}
+
+TEST(bigmap_gate_arms_only_with_room_and_changes_at_a_stage_load)
+{
+    bm::Gate g;   // 64 MB
+    CHECK(!g.arm(true));
+    CHECK(!g.armed);
+    CHECK(g.onStageLoad() == bm::Gate::kNone);
+    CHECK(g.arm(false));
+    g.ramSize = 0x8000000u;
+    CHECK(g.arm(true));
+    CHECK(g.armed && !g.active);   // nothing changes before the stage load
+    CHECK(g.onStageLoad() == bm::Gate::kOn);
+    CHECK(g.active);
+    CHECK(g.onStageLoad() == bm::Gate::kNone);   // a reload of the same kind of stage
+    CHECK(g.arm(false));
+    CHECK(g.active);
+    CHECK(g.onStageLoad() == bm::Gate::kOff);
+    CHECK(!g.active);
+}
+
+TEST(bigmap_a_stage_wants_the_tables_from_its_level_patch_or_the_test_variable)
+{
+    CHECK(!bm::wanted(nullptr, false));
+    CHECK(bm::wanted(nullptr, true));
+    wotm::levelpatch::StageInfo info;
+    info.farClip = 9000.f;   // a view alone does not ask for the tables
+    CHECK(!bm::wanted(&info, false));
+    info.bigMap = true;
+    CHECK(bm::wanted(&info, false));
+}
+
+TEST(bigmap_rollback_range_holds_every_moved_table_and_the_marker_only_while_on)
+{
+    uint32_t lo = 1, hi = 1;
+    CHECK(!bm::rollbackRange(false, lo, hi));
+    CHECK(bm::rollbackRange(true, lo, hi));
+    CHECK(lo == bm::kBase && hi % 0x1000u == 0u);   // the marker page first, whole pages for the paged snapshot
+    for (const bm::Table &t : bm::kTables)
+        CHECK(t.moved >= lo && t.moved + t.movedBytes <= hi);
+    CHECK(hi <= bf::kExtraWindowLo && bf::kSpillLimit <= lo);   // under the past-16 window, above every spilled file
+}
+
+TEST(bigmap_a_level_patch_writes_the_tables_the_game_reads)
+{
+    // the level patch cuts the traffic and pedestrian nets and fills texInfo for its props: with the gate on, the game reads the
+    // moved ones, so those are what the patch must write; with it off, the retail ones
+    const bm::PatchTargets off = bm::patchTargets(false), on = bm::patchTargets(true);
+    CHECK(off.fodderNet == wotm::sym::x_7PathNet_fodder && off.pedNet == wotm::sym::x_7PathNet_ped && off.texInfo == wotm::sym::texInfo);
+    CHECK(on.fodderNet == bm::kFodderNet && on.pedNet == bm::kPedNet && on.texInfo == bm::kTexInfo);
+    // each target is the moved form of the retail table it stands for
+    auto movedOf = [](uint32_t stock) {
+        for (const bm::Table &t : bm::kTables)
+            if (t.stock == stock)
+                return t.moved;
+        return 0u;
+    };
+    CHECK(on.fodderNet == movedOf(off.fodderNet) && on.pedNet == movedOf(off.pedNet) && on.texInfo == movedOf(off.texInfo));
+}
+
+TEST(bigmap_turn_on_moves_the_tables_and_turn_off_brings_them_back)
+{
+    std::vector<uint8_t> ram(0x8000000u, 0);
+    uint8_t *r = ram.data();
+    CHECK(!bm::inUse(r, 0x8000000u));
+    CHECK(bm::texInfoBase(r, 0x8000000u) == bm::kStockTexInfo);
+    for (const bm::Table &t : bm::kTables)
+    {
+        for (uint32_t i = 0; i < t.stockBytes; ++i)
+            r[t.stock + i] = uint8_t(i * 7u + 1u);
+        std::memset(r + t.moved + t.stockBytes, 0xA5, t.movedBytes - t.stockBytes);   // last big map's leftovers
+    }
+    for (const bm::Pointer &p : bm::kPointers)
+        wotm::guestmem::put<uint32_t>(r, p.at, p.stock);
+
+    bm::turnOn(r);
+    CHECK(bm::inUse(r, 0x8000000u));
+    CHECK(!bm::inUse(r, 0x4000000u));   // a 64 MB runtime never reads past its RAM
+    CHECK(bm::texInfoBase(r, 0x8000000u) == bm::kTexInfo);
+    for (const bm::Table &t : bm::kTables)
+    {
+        CHECK(std::memcmp(r + t.moved, r + t.stock, t.stockBytes) == 0);
+        bool cleared = true;
+        for (uint32_t i = t.stockBytes; i < t.movedBytes; ++i)
+            cleared = cleared && r[t.moved + i] == 0;
+        CHECK(cleared);
+    }
+    for (const bm::Pointer &p : bm::kPointers)
+        CHECK(bf::rd32(r, p.at) == p.moved);
+    // the game's initialized pointers to AiPathNet::monster (Ai::s_pathNet, AiNavigator::s_net) follow it
+    CHECK(bf::rd32(r, 0x6F7918u) == bm::kMonsterNet && bf::rd32(r, 0x6F7A14u) == bm::kMonsterNet);
+
+    // the big map's stage writes its tables past the retail sizes, then a stock stage loads
+    for (const bm::Table &t : bm::kTables)
+    {
+        r[t.moved] = 0x5C;
+        r[t.moved + t.stockBytes] = 0x5D;
+    }
+    const uint8_t pastStock = r[bm::kStockInteractives + 4u * bm::kStockInteractiveSlots];
+    bm::turnOff(r);
+    CHECK(!bm::inUse(r, 0x8000000u));
+    for (const bm::Table &t : bm::kTables)
+        CHECK(r[t.stock] == 0x5C);
+    CHECK(r[bm::kStockInteractives + 4u * bm::kStockInteractiveSlots] == pastStock);   // nothing past a retail table is written
+    for (const bm::Pointer &p : bm::kPointers)
+        CHECK(bf::rd32(r, p.at) == p.stock);
+    CHECK(bf::rd32(r, 0x6F7918u) == bm::kStockMonsterNet && bf::rd32(r, 0x6F7A14u) == bm::kStockMonsterNet);
 }
 
 TEST(bigfight_past16_gate_refuses_64mb_and_tables_that_cannot_hold_slot_17)

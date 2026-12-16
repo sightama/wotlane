@@ -1400,7 +1400,7 @@ void compareTexels(const std::map<TexelKey, uint32_t> &pairs)
             // object's (the two share the location and this one's upload did not happen before the snapshot). In that case the reference is what is wrong.
             uint32_t other = 0;
             for (uint32_t oid = 1; oid < 1000 && !other; ++oid) {
-                const uint32_t ptr = ram.u32(wotm::addr::texInfo + 16 * oid) & 0x0FFFFFFF;
+                const uint32_t ptr = ram.u32(ram.texInfo(oid)) & 0x0FFFFFFF;
                 if (oid == id || !ptr || !ram.ok(ptr, 0x80) || (ram.u32(ptr + 0x34) & 0x3FFF) != t.tbp0) continue;
                 std::vector<uint32_t> op;
                 uint32_t ow = 0, oh = 0;
@@ -1575,7 +1575,7 @@ std::map<uint32_t, uint32_t> texIdsByTbp(const uint8_t *rdram)
     if (!rdram) return out;
     const wotm::Ram ram{rdram, PS2_RAM_SIZE};
     for (uint32_t id = 1; id < 1000; ++id) {
-        const uint32_t ptr = ram.u32(wotm::addr::texInfo + 16 * id) & 0x0FFFFFFF;
+        const uint32_t ptr = ram.u32(ram.texInfo(id)) & 0x0FFFFFFF;
         if (!ptr || !ram.ok(ptr, 0x80)) continue;
         const uint32_t hi = ram.u32(ptr + 0x34);   // high word of BITBLTBUF: DBP 0..13, DBW 16..21, DPSM 24..29
         const uint32_t dbp = hi & 0x3FFF, dpsm = (hi >> 24) & 0x3F;
@@ -2352,7 +2352,7 @@ void texActivateChecked(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     const uint32_t id = getRegU32(ctx, 4);
     g_origTexActivate(rdram, ctx, runtime);
     if (g_wotmVu1Tap || id >= 1000) return;
-    const uint32_t pkt = (*(const uint32_t *)(rdram + wotm::sym::texInfo + 16 * id) & 0x01FFFFFFu) + 0x20;
+    const uint32_t pkt = (*(const uint32_t *)(rdram + wotm::bigmap::texInfoBase(rdram, PS2_RAM_SIZE) + 16 * id) & 0x01FFFFFFu) + 0x20;
     uint32_t p = pkt;
     for (int tag = 0; tag < 4 && p + 16 <= PS2_RAM_SIZE; ++tag) {   // GIF: tags up to EOP (A+D PACKED, then IMAGE)
         uint64_t t;

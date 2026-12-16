@@ -2,6 +2,7 @@
 // ABOUTME: as pure functions over guest RAM (the hooks are in runtime/wotm_bigfight.inc; docs/investigacoes/2026-12-05/scale-measurements).
 #pragma once
 
+#include "wotm_bigmap.hpp"
 #include "wotm_guestmem.hpp"
 #include "net/wotm_monsters.hpp"   // costumes on the disc per monster (modeCostumeProblem)
 
@@ -72,13 +73,15 @@ constexpr uint32_t kPast16ActiveEnd = kExtraHighlightsEnd;                      
 constexpr uint32_t kPast16TablePageEnd = (kPast16ActiveEnd + 0xFFFu) & ~0xFFFu;   // 0x7FEB000
 // Lowest byte of d8_sites.py's downward-step window below the table (k = 0: kExtraSlots - kSlotStride - 0xB80)
 constexpr uint32_t kExtraWindowLo = kExtraSlots - kSlotStride - 0xB80u;           // 0x7EDE2F0
-constexpr uint32_t kSpillLimit = kExtraWindowLo & ~0xFFFu;                        // 0x7EDE000: spilled files stay under this
+// Spilled files stay under this: under the super map tables (wotm_bigmap.hpp, 0x7E00000) and under the downward-step window,
+// whichever is lower
+constexpr uint32_t kSpillLimit = std::min<uint32_t>(bigmap::kBase, kExtraWindowLo & ~0xFFFu);
 static_assert(kExtraMonsters == kExtraSlots + kExtraSlotCount * kSlotStride &&
               kExtraInteractives == kExtraMonsters + 4u * kExtraSlotCount, "the table is packed");
 static_assert(kPast16TablePageEnd <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
-static_assert(kSpillLimit > guestmem::kLayoutTop && kSpillLimit <= kExtraWindowLo, "spill cap sits below the downward-step window");
+static_assert(kSpillLimit > guestmem::kLayoutTop && bigmap::kEnd <= kExtraWindowLo, "spill cap and the super map tables sit below the downward-step window");
 
-// Upper bound on files spilled above the 64 MB layout: under kSpillLimit (the extra table and its one-slot downward-step window)
+// Upper bound on files spilled above the 64 MB layout: under kSpillLimit (the super map tables, then the extra table and its one-slot downward-step window)
 // in a runtime with >64 MB RAM; unchanged (ramSize) in a 64 MB runtime.
 inline constexpr uint32_t spillCap(uint32_t ramSize)
 {
@@ -819,7 +822,7 @@ inline bool readPastRam(uint32_t buf, uint32_t sectors, uint32_t ramSize)
 }
 
 // A CD read of `sectors` 2048-byte sectors into buf would cross spillCap(ramSize): kSpillLimit in a >64 MB runtime (below the
-// extra slot table and its downward-step window), or ramSize in a 64 MB runtime.
+// super map tables, the extra slot table and its downward-step window), or ramSize in a 64 MB runtime.
 inline bool readPastSpillCap(uint32_t buf, uint32_t sectors, uint32_t ramSize)
 {
     return readPastRam(buf, sectors, spillCap(ramSize));
