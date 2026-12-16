@@ -227,12 +227,13 @@ class BuildIdTest(unittest.TestCase):
             self.assertEqual(dev, build_id.compute(repo, runtime, 'build_linux', ps2recomp_commit='2c5fbb9', simulation=True))
 
     def test_the_128_mb_builds_play_with_the_64_mb_ones(self):
-        # build_server and build_web128 are build_dev's and build_web's code with 128 MB of guest RAM: a page that loads its 128 MB
-        # build for a big-map stage keeps the simulation id its lobby connection said, and the copy shares the members' lobby
+        # build_server, build_web128 and build_linux128 are build_dev's, build_web's and build_linux's code with 128 MB of guest RAM: a
+        # page that loads its 128 MB build for a big-map stage keeps the simulation id its lobby connection said, and the copy (on
+        # the Mac or the VM's Linux) shares the members' lobby
         with tempfile.TemporaryDirectory() as a:
             repo, runtime = make_tree(Path(a))
             dev = build_id.compute(repo, runtime, 'build_dev', ps2recomp_commit='2c5fbb9', simulation=True)
-            for b in ('build_server', 'build_web128'):
+            for b in ('build_server', 'build_web128', 'build_linux128'):
                 self.assertEqual(dev, build_id.compute(repo, runtime, b, ps2recomp_commit='2c5fbb9', simulation=True))
 
     def test_build_output_is_ignored(self):

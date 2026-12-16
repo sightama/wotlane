@@ -200,10 +200,10 @@ def compute(repo, runtime, build, ps2recomp_commit=None, simulation=False):
         'recomp': recomp_digest(repo / 'recomp' / 'retail', runtime),
         # build_dev (no LTCG) and build (LTCG) generate different code; build_web is build_dev's code for the browser (VU0 rounds to
         # nearest in both) and build_linux build_dev's for x86-64 Linux (the server's copy of a world fight, tools/build_runtime_linux.sh),
-        # so the states are the same, and their games share lobbies with build_dev's. build_server and build_web128 are build_dev's and
-        # build_web's code with 128 MB of guest RAM (WOTM_GUEST_RAM_MB): the same states, and a page that loads its 128 MB build for a
-        # big-map stage (tools/build_web.sh --big) must keep the id its lobby connection said
-        'build': 'build_dev' if build in ('build_web', 'build_web128', 'build_linux', 'build_server') else build,
+        # so the states are the same, and their games share lobbies with build_dev's. build_server, build_web128 and build_linux128 are
+        # build_dev's, build_web's and build_linux's code with 128 MB of guest RAM (WOTM_GUEST_RAM_MB): the same states, and a page that
+        # loads its 128 MB build for a big-map stage (tools/build_web.sh --big) must keep the id its lobby connection said
+        'build': 'build_dev' if build in ('build_web', 'build_web128', 'build_linux', 'build_linux128', 'build_server') else build,
     }
     return 'wl-' + hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
