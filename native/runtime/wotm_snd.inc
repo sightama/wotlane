@@ -459,8 +459,9 @@ inline bool playMonsterCry(int monster, const std::filesystem::path &own = {})
 // knows which Monster it is: MonsterSound (this +0xC), the projectile's WeaponSound (this = Weapon +0x64, owner by id at +0x120) and
 // Preytor's bug's SuckerBugSound (this = HomingBug +0x14, owner at +0xB0). The hooks put the custom's bank in the type's entry during
 // the call (wotm::snd::BankSwaps), and a game Monster of the same type called inside it sees the game's again. A GENAM* bank in the
-// folder goes into BANK_AMBIENT the same way (sprint, ram, drag...). The banks live in the native engine only, as host banks loaded
-// once and kept (a host bank's slot is never reused: at most kHostBanks with the pause panel's and the narrator's); the low
+// folder goes into BANK_AMBIENT the same way (sprint, ram, drag...). The banks live in the native engine only, loaded once and kept as
+// mod banks (Engine::loadModBank: in the port's bank slots, at most kHostBanks with the pause panel's and the narrator's, but the
+// sounds the game plays from them are game state, in every snapshot); the low
 // resolution _LS banks have the same sound numbers as the _S ones, so one bank serves fights of 3 and 4 too.
 }   // namespace wotm_snd_hooks
 const wotm::mods::Custom *wotmCustomOwnFiles(uint8_t *rdram, uint32_t monster);   // wotm_overrides.cpp (wotm_custom.inc)
@@ -482,7 +483,7 @@ uint32_t loadOwnBank(const wotm::mods::Custom &cu, const std::filesystem::path &
     std::vector<uint8_t> f;
     if (std::ifstream in(file, std::ios::binary); in)
         f.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    const uint32_t h = f.empty() ? 0u : Engine::get().loadBankData(f);
+    const uint32_t h = f.empty() ? 0u : Engine::get().loadModBank(f);   // the game plays it: its sounds are game state
     std::fprintf(stderr, "[snd] %s: %s %s %s %#x\n", cu.id.c_str(), what, file.filename().string().c_str(),
                  h ? "as handle" : "did NOT load (the game's stays)", h);
     return s_banks[key] = h;

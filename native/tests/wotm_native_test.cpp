@@ -2870,6 +2870,36 @@ namespace
         e.setReader(nullptr);
     }
 
+    // A custom monster's own bank (loadModBank) is loaded by the port and kept, like its own banks, but the game plays it: its sounds are
+    // the game's (snapshot, handles, random numbers), so a rollback replays them with the same handles the game stored
+    TEST(sound_engine_mod_bank_sounds_are_the_games)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t mod = e.loadModBank(testSoundBank());
+        CHECK(mod != 0 && e.bank(mod) != nullptr);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        const uint32_t first = e.play(mod, 1, 0x400, 0, 0, 0);
+        e.advanceFrame(1);
+        CHECK(first != 0 && st.load(before));
+        CHECK(e.bank(mod) != nullptr);   // a restore leaves it loaded
+        const uint32_t again = e.play(mod, 1, 0x400, 0, 0, 0);
+        CHECK(again == first);           // the game's handle sequence, restored with the snapshot
+        e.advanceFrame(1);
+        rb::Snapshot playing;   // a snapshot with a voice of the mod bank in it loads back
+        st.save(playing, 1);
+        e.play(mod, 2, 0x400, 0, 0, 0);
+        CHECK(st.load(playing));
+        e.stopAll();
+        e.unloadBank(mod);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // The game's bank handles keep counting up with every load; a bank it keeps for the whole session (the menu's) must not block the
     // loads that come after 32 others, and a rollback still brings back a bank whose table slot was taken over
     TEST(sound_engine_loads_banks_past_a_bank_that_stays_loaded)
