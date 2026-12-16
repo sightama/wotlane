@@ -927,3 +927,14 @@ test('a page with the 128 MB build says ram=128 in its HELLO, and a MATCH on a b
   assert.equal(matchEnv(parseLine(MATCH_LINE + ' bigmap=1').fields, 'wss://example.org/match').WOTM_BIGMAP, '1');
   assert.equal('WOTM_BIGMAP' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
 });
+
+test('LobbyClient: a connection lost before the welcome is still reported as lost afterwards, not as closed by the page', async () => {
+  const ws = new FakeSocket();
+  const client = new LobbyClient(ws, 'wl-1');
+  const ready = client.ready;
+  ws.open();
+  ws.close();   // the network dropped it
+  await assert.rejects(ready, new RegExp(LOST_CONNECTION));
+  await new Promise((r) => setTimeout(r, 0));   // the constructor's own close() after a refused ready has run
+  await assert.rejects(client.list(), new RegExp(LOST_CONNECTION));
+});

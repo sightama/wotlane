@@ -6640,6 +6640,96 @@ namespace
             CHECK(e.path().filename().string().rfind("summary-", 0) != 0u);
     }
 
+    // the day's file takes a match that lasted summaryMinSecs with all its players, one that left within seconds included: its length is the match's
+    TEST(diag_day_summary_counts_the_match_length_not_each_players)
+    {
+        const fs::path dir = tempDir("matchlength");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        cfg.summaryMinSecs = 1;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        ClientConfig ca = clientFor(cfg.port, *ms[0]), cb = clientFor(cfg.port, *ms[1]);
+        cb.host = wsUrl(cfg, "/match");
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(ca, err) && b.start(cb, err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        exchange(a, b, 10);
+        b.stop();   // Bia leaves at once; Ana plays on past the minimum
+        std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+        a.stop();
+        waitForDiag(dir, "event=match_over");
+        std::string day;
+        for (const auto &e : fs::directory_iterator(dir))
+            if (e.path().filename().string().rfind("summary-", 0) == 0)
+                day += readFile(e.path());
+        CHECK(countOf(day, "event=summary") == 2u);
+    }
+
+    // only a browser says a country: a native client's HELLO country= is not taken
+    TEST(hello_country_is_taken_from_browsers_only)
+    {
+        const fs::path dir = tempDir("tcpcountry");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(hello(a, cfg.port, "b1", "country=BR path=direct") == "WELCOME 0");
+        createLobby(a, "Lobby", "Ana", 3);
+        const std::string all = waitForDiag(dir, "player=Ana");
+        CHECK(all.find("event=join player=Ana transport=tcp half_rate=0 country=- via=- members=1") != std::string::npos);
+    }
+
+    // a page's match socket that came through Cloudflare carries its header, which beats the country the page said in its lobby HELLO:
+    // Bia's lobby claimed BR on the direct path, her /match socket arrived with CF-IPCountry: JP, so her summary says JP
+    TEST(match_socket_cloudflare_country_beats_the_lobby_claim)
+    {
+        const fs::path dir = tempDir("matchcountry");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        cfg.summaryMinSecs = 0;
+        RunningServer rs(cfg);
+        Member ana;
+        CHECK(hello(ana.socket, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(ana.socket, "Lobby", "Ana", 3);
+        wotm_net::WsLink lobby;
+        std::string err;
+        CHECK(lobby.connect(wsUrl(cfg, "/lobby"), 2000, err));
+        lobby.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1 country=BR path=direct");
+        CHECK(readUntil(lobby, "WELCOME").rfind("WELCOME", 0) == 0u);
+        lobby.sendLine("JOIN " + code + " Bia 1");
+        CHECK(readUntil(lobby, "JOINED") == "JOINED " + code);
+        ana.socket.sendLine("START");
+        ana.match = p::keyValues(p::words(readUntil(ana.socket, "MATCH")));
+        const auto bia = p::keyValues(p::words(readUntil(lobby, "MATCH")));
+        CHECK(bia.count("token") == 1u);
+        MatchClient a;
+        CHECK(a.start(clientFor(cfg.port, ana), err));
+        wotm_net::WsLink match;
+        CHECK(match.connect(wsUrl(cfg, "/match"), 2000, err, "CF-IPCountry: JP\r\n"));
+        p::Join j;
+        j.token = bia.count("token") ? bia.at("token") : "", j.buildId = "b1", j.configHash = "cfg", j.name = "Bia";
+        std::vector<uint8_t> packet{p::kControl};
+        const std::vector<uint8_t> body = p::encode(j);
+        packet.insert(packet.end(), body.begin(), body.end());
+        match.sendPacket(packet);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!a.waitStarted(10) && std::chrono::steady_clock::now() < until)
+        {
+            match.pump();
+            std::vector<uint8_t> in;
+            while (match.nextPacket(in))
+            {
+            }
+        }
+        CHECK(a.waitStarted(10));
+        a.stop();
+        match.close();
+        const std::string all = waitForDiag(dir, "event=match_over");
+        CHECK(all.find("event=summary player=Bia slot=1 country=JP via=fallback transport=ws") != std::string::npos);
+    }
+
     TEST(diag_one_player_matches_write_no_day_summary)
     {
         const fs::path dir = tempDir("oneplayer");
