@@ -7238,7 +7238,7 @@ namespace
     struct PatchRam
     {
         std::vector<uint8_t> ram;
-        explicit PatchRam(const Img &im) : ram(64u << 20)
+        explicit PatchRam(const Img &im, uint32_t mb = 64) : ram(size_t(mb) << 20)
         {
             std::memcpy(ram.data() + lp::kBase, im.img.data(), im.img.size());
         }
@@ -8011,6 +8011,31 @@ TEST(levelpatch_texid_scans)
     }
 }
 
+// With the big-map gate the game reads the moved nets above the 64 MB layout (wotm_bigmap.hpp kFodderNet): the patch cuts them there,
+// folding addresses by the RAM it was given (128 MB), not by a 64 MB build's mask
+TEST(levelpatch_cuts_the_moved_nets_on_128_mb)
+{
+    Stage s;
+    PatchRam p(s.im, 128);
+    const uint32_t net = 0x7E24000;
+    auto nodeAt = [&](uint32_t i, float x, float y, uint16_t other) {
+        const uint32_t n = net + 0x10 + 0x30 * i;
+        std::memcpy(&p.ram[n], &x, 4), std::memcpy(&p.ram[n + 4], &y, 4);
+        p.ram[n + 0x11] = 1;
+        std::memcpy(&p.ram[n + 0x12], &other, 2);
+        p.ram[n + 0x14] = 1;
+    };
+    p.ram[net] = 2;
+    nodeAt(0, 250, 400, 1), nodeAt(1, 350, 400, 0);
+    lp::Options opt;
+    opt.bigMap = true, opt.ramSize = 128u << 20;
+    opt.nets.fodder = net;
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 400, 0]}]}", opt);
+    CHECK(lpLogHas(r, "vehicles: link 0-1 cut"));
+    CHECK(p.ram[net + 0x10 + 0x11] == 0 && p.ram[net + 0x40 + 0x11] == 0);
+    CHECK(p.ram[(net & 0x3FFFFFFu) + 0x10] == 0);   // nothing written where a 64 MB mask would fold it
+}
+
 TEST(levelpatch_cuts_vehicle_links)
 {
     Stage s;
@@ -8225,6 +8250,53 @@ TEST(levelpatch_delete_returns_interactives)
                                  "{\"handle\": \"" + hex7(b.tD) + "\", \"from\": [300, 300, 0], " + tooMany + "}]}");
     CHECK(lpLogHas(ra, "copy of ") && lpLogHas(rb, "copy of "));
     CHECK(taken(ra) > 0 && taken(rb) == taken(ra) - 1);       // tE's one INTERACTIVE_STATE went back
+}
+
+// The big-map gate (a 128 MB runtime with the gate active, docs/investigacoes/2026-12-16/supermap-phase2-arena): the patch allocates
+// from the 16 MB arena above the 64 MB layout and the copies' Interactives budget is the moved table's 2048. Without the gate, or with
+// it on a runtime without the RAM, the 4 MB arena and 1024 as before.
+TEST(levelpatch_big_arena_behind_the_gate)
+{
+    const std::string copies = [] {
+        std::string c;
+        for (int i = 0; i < 1000; ++i) c += std::string(i ? "," : "") + "{\"pos\": [100, 700, 0]}";
+        return c;
+    }();
+    auto patchFor = [&](const CopyStage &s) {
+        return "{\"objects\": [{\"handle\": \"" + hex7(s.tD) + "\", \"from\": [300, 300, 0], \"copies\": [" + copies + "]}]}";
+    };
+    {   // gate active on 128 MB: 1000 copies of a 2-slot piece fit 2048, in the big arena
+        CopyStage s;
+        PatchRam p(s.im, 128);
+        lp::Options o;
+        o.bigMap = true, o.ramSize = 128u << 20;
+        const lp::Result r = p.run(patchFor(s), o);
+        CHECK(r.stats.at("copies") == 1000 && !r.stats.count("skipped"));
+        CHECK(r.arena == lp::kBigArena && r.arenaTop > lp::kBigArena && r.arenaTop <= lp::kBigArenaEnd);
+        CHECK(r.wraps.size() == 1 && r.wraps[0] >= lp::kBigArena && r.wraps[0] < r.arenaTop);
+        CHECK(lpLogHas(r, " of 2048 before the patch"));
+        CHECK(std::all_of(p.ram.begin() + lp::kArena, p.ram.begin() + lp::kArenaEnd, [](uint8_t b) { return b == 0; }));
+    }
+    {   // no gate: the same patch is refused by the 1024 budget, nothing in either arena
+        CopyStage s;
+        PatchRam p(s.im, 128);
+        const lp::Result r = p.run(patchFor(s));
+        CHECK(r.arena == lp::kArena && r.arenaTop == lp::kArena && r.stats.at("skipped") == 1);
+        CHECK(lpLogHas(r, " of 1024 are taken"));
+    }
+    {   // the gate asked on a 64 MB runtime: the 4 MB arena and 1024
+        CopyStage s;
+        PatchRam p(s.im);
+        lp::Options o;
+        o.bigMap = true;
+        const lp::Result r = p.run(patchFor(s), o);
+        CHECK(r.arena == lp::kArena && r.stats.at("skipped") == 1);
+    }
+    {   // which arena, by gate and RAM
+        CHECK(lp::arenaFor(true, 128u << 20).base == lp::kBigArena && lp::arenaFor(true, 128u << 20).end == lp::kBigArenaEnd);
+        CHECK(lp::kBigArenaEnd - lp::kBigArena == 16u << 20);
+        CHECK(lp::arenaFor(false, 128u << 20).base == lp::kArena && lp::arenaFor(true, 64u << 20).base == lp::kArena);
+    }
 }
 
 // Values that would reach an undefined cast or a platform-sized integer are refused the same way on every machine: a handle string
@@ -13348,7 +13420,9 @@ TEST(bigfight_past16_table_layout_and_address_helpers)
     CHECK(bf::kExtraTableEnd == bf::kExtraInteractives + 0x38u);
     CHECK(bf::kExtraTablePageEnd == 0x7FE0000u);
     CHECK(bf::kExtraWindowLo == bf::kExtraSlots - bf::kSlotStride - 0xB80u);
-    CHECK(bf::kSpillLimit == std::min<uint32_t>(wotm::bigmap::kBase, bf::kExtraWindowLo & ~0xFFFu));
+    // spilled files stop under the level patch's big arena (wotm_levelpatch.hpp kBigArena), which ends at the super map tables
+    CHECK(bf::kSpillLimit == std::min({wotm::levelpatch::kBigArena, wotm::bigmap::kBase, bf::kExtraWindowLo & ~0xFFFu}));
+    CHECK(bf::spillCap(128u << 20) == wotm::levelpatch::kBigArena && wotm::levelpatch::kBigArenaEnd == wotm::bigmap::kBase);
     CHECK(bf::slotAddr(kGame, 0) == kGame + 0xB80u);
     CHECK(bf::slotAddr(kGame, 15) == kGame + 0xB80u + 15u * bf::kSlotStride);
     CHECK(bf::slotAddr(kGame, 16) == bf::kExtraSlots);

@@ -866,6 +866,8 @@ def ped_net_segments(net):
 
 ARENA_SIZE = 0x400000           # the hook's arena for new nodes (native/wotm_levelpatch.hpp kArenaSize)
 ARENA = 0x37FE000               # where the game puts it (wotm_levelpatch.hpp kArena: 4 MB under the big-fight page)
+ARENA_BIG = 0x6E00000           # the big arena behind the big-map gate (wotm_levelpatch.hpp kBigArena, 128 MB server copy only)
+ARENA_BIG_SIZE = 0x1000000      # 16 MB, up to the super map's moved tables (wotm_bigmap.hpp kBase)
 ANIM_OPS = (25, 17, 35, 38)     # CHAR_INSTANCE, ANIM_XFORM, SKEL_BONE, ANIM_SCALE: the animated parts
 ANIM_STATE_OPS = (17, 38)       # ANIM_XFORM, ANIM_SCALE: keep per-instance state (visible, rotation, dirty bits) of their CHAR_INSTANCE
 ID2_MAX = 0x7FF                 # ActAnim::ids.anim and _hierhead::id2 have 11 bits
@@ -881,6 +883,7 @@ CAR_TYPES = (2, 3, 15, 26)      # the pickup types whose id GROUP's id2 bit 0 ma
 HP_MAX = 32767                  # Destructible::takeHit computes (int)health * 65535, which overflows over this
 HP_MIN_DAMAGE = 5               # the minimum damage of hit point classes 2 to 6: a hit under it does nothing
 INTERACTIVES = 1024            # Interactives::s_dbInteractive, unchecked
+INTERACTIVES_BIG = 2048         # the moved table behind the big-map gate (wotm_bigmap.hpp kInteractiveSlots)
 INTERACTIVE_SPARE = 32          # monsters, helicopters, bugs: what the budget keeps free besides slot 0
 SCALE_MIN, SCALE_MAX = 0.1, 8.0     # the entry's "scale" range
 # nodes a collision path may not cross below a scaled handle: hdTraversePath rebuilds its matrix from TRANSLATE/ROTATE/ANIM_XFORM and
@@ -1014,12 +1017,17 @@ class LevelPatch:
     TRANSLATE/ROTATE `lvl.py objects` prints) and its position on the disc ("from"), and moves, turns, deletes or copies it.
     Then the collision paths through it get their box and cell lists redone, and the GROUPs above it get their spheres grown.
     New nodes go to an arena; here it is appended to the image, or with arena_at (ARENA) placed where the game puts it, so the
-    result is the game's byte for byte (tools/levelpatch_golden.py)."""
+    result is the game's byte for byte (tools/levelpatch_golden.py). big: the big-map gate's arena and Interactives budget
+    (ARENA_BIG, ARENA_BIG_SIZE, INTERACTIVES_BIG), placed at ARENA_BIG unless arena_at says otherwise."""
 
     FROM_TOL = 0.5
 
-    def __init__(self, st, shallow=False, arena_at=None):
+    def __init__(self, st, shallow=False, arena_at=None, big=False):
         self.st, self.img = st, st.img
+        self.arena_size = ARENA_BIG_SIZE if big else ARENA_SIZE
+        self.interactives_cap = INTERACTIVES_BIG if big else INTERACTIVES
+        if big and arena_at is None:
+            arena_at = ARENA_BIG
         self.img.d = bytearray(self.img.d)
         # the arena starts 0x80-aligned, like the hook's (a prop's packets are 0x80-aligned): the same allocations take the
         # same bytes on both sides
@@ -1065,7 +1073,7 @@ class LevelPatch:
         self.w32(slot, (self.img.u32(slot) & ~MASK) | target)
 
     def arena_free(self):
-        return self.arena + ARENA_SIZE - (self.img.base + len(self.img.d))
+        return self.arena + self.arena_size - (self.img.base + len(self.img.d))
 
     def arena_top(self):
         return self.img.base + len(self.img.d)
@@ -1074,7 +1082,7 @@ class LevelPatch:
         d = self.img.d
         pad = (-(self.img.base + len(d))) % align
         if pad + size > self.arena_free():
-            raise PatchError("the 4 MB arena is full")
+            raise PatchError("the %d MB arena is full" % (self.arena_size >> 20))
         d.extend(bytes(pad + size))
         self.stats["arena bytes"] = self.img.base + len(d) - self.arena
         return self.img.base + len(d) - size
@@ -1902,9 +1910,9 @@ class LevelPatch:
                 h, len(places), cost, self.arena_free()))
         w = self.weights([h])[h]
         need = len(places) * (w[0] + w[1])
-        if self.interactives_used + need > INTERACTIVES:
+        if self.interactives_used + need > self.interactives_cap:
             raise PatchError("copy of %07x: %d copies take %d interactives, %d of %d are taken" % (
-                h, len(places), need, self.interactives_used, INTERACTIVES))
+                h, len(places), need, self.interactives_used, self.interactives_cap))
         self.interactives_used += need
         p = st.parents[h][0]
         before, old_pos, paths = self.world(h, False), self.world(h)[3][:3], self.paths_through(h)
@@ -2297,7 +2305,7 @@ class LevelPatch:
         if patch.get("objects"):
             a, b = self.interactives_before, self.interactives()
             self.log.append("interactives: %d of %d before the patch, %d after (%d taken at load, %d debris pickups at most, "
-                            "%d spare)" % (sum(a), INTERACTIVES, sum(b), b[0], b[1], b[2]))
+                            "%d spare)" % (sum(a), self.interactives_cap, sum(b), b[0], b[1], b[2]))
             self.interactives_used = sum(b)     # the count by entry is an upper bound (a copy reached twice); the props start here
 
     MAX_PROP_CHAINS = 1024
@@ -2597,8 +2605,8 @@ class LevelPatch:
                         cost += 0x10 + 15 + 0xC + 12 * n_st + 15
                         for si, nodes in prop.smoke.items():
                             cost += 0x20 + 4 * (len(children(img, sroots[si])) + len(nodes)) + 15 + len(nodes) * (0xB0 + 15)
-                        if self.interactives_used + 1 > INTERACTIVES:
-                            bad = "the stage has no Interactives slot left (%d of %d taken)" % (self.interactives_used, INTERACTIVES)
+                        if self.interactives_used + 1 > self.interactives_cap:
+                            bad = "the stage has no Interactives slot left (%d of %d taken)" % (self.interactives_used, self.interactives_cap)
                     full = [[ist, destr] + ch for ch in inst_chains] if dstr else chains
                     for ch in full if not bad else []:
                         lb = aabb(leaf_points(img, ch[-1]))
@@ -2697,7 +2705,7 @@ class LevelPatch:
             self.stats["props"] += 1
         self.log.append("props: %s; %d bytes of the arena" % (", ".join(summary), self.arena_top() - start))
         self.log.append("interactives: %d of %d with the props (%d destructible props, one slot each)" % (
-            self.interactives_used, INTERACTIVES, self.interactives_used - iu_start))
+            self.interactives_used, self.interactives_cap, self.interactives_used - iu_start))
 
     def apply_peds(self, patch, nets):
         """The patch's "peds" (docs/guides/MODS.md, "Level patches"), after "objects" and before cut_nets: "segments" replaces the

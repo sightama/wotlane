@@ -1637,9 +1637,9 @@ namespace
                          end > PS2_RAM_SIZE ? " -- PAST THE END OF RAM, expect corruption" : "");
             return;
         }
-        if (wotm_levelpatch::arenaTop() > wotm::levelpatch::kArena && end > wotm::levelpatch::kArena)   // checked at dbInitDb; files loaded after it
+        if (wotm_levelpatch::arenaTop() > wotm_levelpatch::arenaBase() && end > wotm_levelpatch::arenaBase())   // checked at dbInitDb; files loaded after it
             std::fprintf(stderr, "[levels] stage load: files end at 0x%07X, inside the level patch arena (0x%07X): expect corruption\n", end,
-                         wotm::levelpatch::kArena);
+                         wotm_levelpatch::arenaBase());
         if (end > kHighBase)
         {   // upper area: only the stage's NGP stays below (fileStatus.ngpAddr[0] to the end of the file, kept in the load log). The
             // ceiling is the map creator's reserve (wotm_stagemap.inc, 4 MB under the top-of-RAM slots), not the end of RAM; without a

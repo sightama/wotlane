@@ -73,9 +73,10 @@ constexpr uint32_t kPast16ActiveEnd = kExtraHighlightsEnd;                      
 constexpr uint32_t kPast16TablePageEnd = (kPast16ActiveEnd + 0xFFFu) & ~0xFFFu;   // 0x7FEB000
 // Lowest byte of d8_sites.py's downward-step window below the table (k = 0: kExtraSlots - kSlotStride - 0xB80)
 constexpr uint32_t kExtraWindowLo = kExtraSlots - kSlotStride - 0xB80u;           // 0x7EDE2F0
-// Spilled files stay under this: under the super map tables (wotm_bigmap.hpp, 0x7E00000) and under the downward-step window,
-// whichever is lower
-constexpr uint32_t kSpillLimit = std::min<uint32_t>(bigmap::kBase, kExtraWindowLo & ~0xFFFu);
+// Spilled files stay under this: under the level patch's big arena (wotm_levelpatch.hpp kBigArena, 0x6E00000, 16 MB up to the
+// super map tables), under the super map tables (wotm_bigmap.hpp, 0x7E00000) and under the downward-step window, whichever is
+// lowest. Always, gate or not, so where a file lands never depends on the stage
+constexpr uint32_t kSpillLimit = std::min({levelpatch::kBigArena, bigmap::kBase, kExtraWindowLo & ~0xFFFu});
 static_assert(kExtraMonsters == kExtraSlots + kExtraSlotCount * kSlotStride &&
               kExtraInteractives == kExtraMonsters + 4u * kExtraSlotCount, "the table is packed");
 static_assert(kPast16TablePageEnd <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");

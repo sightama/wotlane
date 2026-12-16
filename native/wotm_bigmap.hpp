@@ -71,6 +71,10 @@ static_assert(kMonsterNet == kTexInfo + kTexIds * kTexInfoStride && kFodderNet =
 static_assert(kPedNet == kFodderNet + kPathNetBig, "packed");
 static_assert(kMonsterNetBig >= kMonsterNetBytes && kPathNetBig >= kStockPathNetBytes, "each moved table holds the retail one");
 static_assert(kBase > guestmem::kLayoutTop, "above the layout");   // wotm_bigfight.hpp asserts kEnd under the past-16 table's window
+// The level patch's big arena ends where these tables start, and its Interactives budget is the moved table's slots
+// (wotm_levelpatch.hpp kBigArena, kBigInteractives: that header cannot include this one)
+static_assert(levelpatch::kBigArenaEnd == kBase, "the big arena ends at the moved tables");
+static_assert(levelpatch::kBigInteractives == kInteractiveSlots, "the big arena's Interactives budget is the moved table's");
 
 inline uint32_t rd32(const uint8_t *ram, uint32_t a) { uint32_t v; std::memcpy(&v, ram + a, 4); return v; }
 

@@ -8,7 +8,8 @@
 For each stage (default: every disc/LVL/*.NGP) it makes a few patches from the stage's own objects (moves, turns, deletes,
 copies of destructibles and pickups, "hp", "scale", "traffic", a bigger "grid", "walls": "off", and "clear": "scenery" on its
 own), applies each with lvl.py (LevelPatch with the arena where the game puts it, lvl.ARENA) and with the native applier
-(native/tests/build/levelpatch_apply, built by `sh tools/test_native.sh`), and compares:
+(native/tests/build/levelpatch_apply, built by `sh tools/test_native.sh`); the "objects" and "props" patches also with the big-map
+gate's arena and Interactives budget (lvl.ARENA_BIG, the 128 MB server copy's), as `objects_big` and `props_big`; and compares:
 - the stage image and the arena, byte for byte (the first differing address is printed);
 - the counts ("moved 3, copies 2, ...");
 - the log lines (lvl.py's LevelPatch.log and the native Result::log).
@@ -252,13 +253,14 @@ def make_patches(st, nets, has_props=False):
     return out
 
 
-def run_lvl(disc, name, patch, mod_dir=None):
+def run_lvl(disc, name, patch, mod_dir=None, big=False):
     st = lvl.Stage(name, disc)
     before = bytes(st.img.d)
     pts = lvl.stage_points(disc, st.name)
     nets_in = {"fodder": lvl.net_from_points(pts.get("FOP", [])), "ped": lvl.net_from_points(pts.get("PED", []))}
     nets = {"fodder": json.loads(json.dumps(nets_in["fodder"])), "ped": json.loads(json.dumps(nets_in["ped"]))}
-    lp = lvl.LevelPatch(st, arena_at=lvl.ARENA)
+    arena_at = lvl.ARENA_BIG if big else lvl.ARENA
+    lp = lvl.LevelPatch(st, arena_at=arena_at, big=big)
     try:
         lp.apply(patch)
     except lvl.PatchError as err:   # only a full arena gets here, as in the game
@@ -279,12 +281,12 @@ def run_lvl(disc, name, patch, mod_dir=None):
         lp.log.extend(lp.ped_report(nets))
     d = bytes(lp.img.d)
     image = d[:len(before)]
-    arena = d[lvl.ARENA - lvl.B:]
+    arena = d[arena_at - lvl.B:]
     stats = ", ".join("%s %d" % kv for kv in sorted(lp.stats.items()))
     return before, nets_in, image, arena, nets, stats, lp.log
 
 
-def run_native(exe, before, nets_in, patch, work, props_meta=None):
+def run_native(exe, before, nets_in, patch, work, props_meta=None, big=False):
     img, js = os.path.join(work, "in.bin"), os.path.join(work, "patch.json")
     fop_in, ped_in = os.path.join(work, "fodder_in.bin"), os.path.join(work, "ped_in.bin")
     with open(img, "wb") as f:
@@ -301,6 +303,8 @@ def run_native(exe, before, nets_in, patch, work, props_meta=None):
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(props_meta, f)
         cmd += ["--props-meta", meta_path]
+    if big:
+        cmd.append("--big")
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode:
         raise RuntimeError("levelpatch_apply failed: %s" % (res.stderr.strip() or res.returncode))
@@ -353,16 +357,19 @@ def main(argv):
             prop_info = None
         props_meta = dict(prop_info, stage=st.name, modDir=mod_dir) if prop_info else None
         patches = make_patches(st, nets_stage, has_props=prop_info is not None)
-        for pname, patch in patches.items():
+        # the copies, moves and props again with the big-map gate's arena (lvl.ARENA_BIG) and Interactives budget
+        runs = [(pname, patch, False) for pname, patch in patches.items()]
+        runs += [(pname + "_big", patches[pname], True) for pname in ("objects", "props") if pname in patches]
+        for pname, patch, big in runs:
             total += 1
             work = os.path.join(a.keep, "%s_%s" % (name, pname)) if a.keep else tempfile.mkdtemp(prefix="lpgold_")
             os.makedirs(work, exist_ok=True)
-            before, nets_in, l_img, l_arena, l_nets, l_stats, l_log = run_lvl(a.disc, name, patch, mod_dir if prop_info else None)
-            n_img, n_arena, n_nets, n_stats, n_log = run_native(a.exe, before, nets_in, patch, work, props_meta)
+            before, nets_in, l_img, l_arena, l_nets, l_stats, l_log = run_lvl(a.disc, name, patch, mod_dir if prop_info else None, big)
+            n_img, n_arena, n_nets, n_stats, n_log = run_native(a.exe, before, nets_in, patch, work, props_meta, big)
             problems = []
             if (d := first_diff(l_img, n_img, lvl.B)):
                 problems.append("image differs at " + d)
-            if (d := first_diff(l_arena, n_arena, lvl.ARENA)):
+            if (d := first_diff(l_arena, n_arena, lvl.ARENA_BIG if big else lvl.ARENA)):
                 problems.append("arena differs at " + d)
             if norm_net(l_nets["fodder"]) != norm_net(n_nets["fodder"]):
                 problems.append("fodder net differs")
