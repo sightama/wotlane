@@ -40,7 +40,7 @@ port=7899
 wsport=7898
 server_args="--port $port --lobbies $((groups + 2)) --spectators 64"
 [ -n "$ws" ] && server_args="$server_args --ws-port $wsport"
-[ -n "$world" ] && server_args="$server_args --world --world-build load --world-wait 2"
+[ -n "$world" ] && server_args="$server_args --world --world-bots --world-build load --world-wait 2"
 # shellcheck disable=SC2086
 "$build/wotm_server" $server_args >"$build/load_server.log" 2>&1 &
 server=$!

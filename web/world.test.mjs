@@ -253,17 +253,15 @@ test('only the first waiting fighter can toggle bots during an unlocked countdow
   assert.equal(botsOffFight.text, '1 of 8 fighting (bots off). Joining restarts the fight with you.');
 });
 
-test('bindWorldBots toggles bots on click, disables during the request, reports errors and hides when locked or not starter', async () => {
-  const attrs = {};
+test('bindWorldBots enables or disables bots on click, disables during the request, reports errors and hides when locked or not starter', async () => {
   let onClick = null;
   const button = {
     hidden: true,
     disabled: false,
-    textContent: 'Bots: on',
-    setAttribute: (k, v) => { attrs[k] = v; },
+    textContent: 'Enable bots',
     addEventListener: (ev, fn) => { if (ev === 'click') onClick = fn; },
   };
-  let world = { fighting: false, rotating: false, startIn: 10, bots: true, botsLocked: false };
+  let world = { fighting: false, rotating: false, startIn: 10, bots: false, botsLocked: false };
   const sent = [];
   const errors = [];
   let resolveReq = null;
@@ -275,27 +273,26 @@ test('bindWorldBots toggles bots on click, disables during the request, reports 
     onError: (e) => errors.push(e.message),
   });
 
+  // the world starts with bots off: the starter is offered Enable bots
   ctl.sync(world, { myName: 'Ana', firstFighter: 'Ana', watching: false });
   assert.equal(button.hidden, false);
-  assert.equal(button.textContent, 'Bots: on');
-  assert.equal(attrs['aria-pressed'], 'true');
+  assert.equal(button.textContent, 'Enable bots');
 
-  // click toggles from on -> off, disables button while waiting for server reply
+  // click asks for bots on, disables button while waiting for server reply
   const click1 = onClick();
   assert.equal(button.disabled, true);
-  assert.deepEqual(sent, [false]);
+  assert.deepEqual(sent, [true]);
   resolveReq.r();
   await click1;
   assert.equal(button.disabled, false);
 
-  // server sends WORLD bots=0 -> button updates, next click toggles back on
-  world = { ...world, bots: false };
+  // server sends WORLD without bots=0 -> button offers Disable bots, next click turns them back off
+  world = { ...world, bots: true };
   ctl.sync(world, { myName: 'Ana', firstFighter: 'Ana', watching: false });
-  assert.equal(button.textContent, 'Bots: off');
-  assert.equal(attrs['aria-pressed'], 'false');
+  assert.equal(button.textContent, 'Disable bots');
 
   const click2 = onClick();
-  assert.deepEqual(sent, [false, true]);
+  assert.deepEqual(sent, [true, false]);
   resolveReq.j(new Error('only the player who started the countdown can turn bots on or off'));
   await click2;
   assert.equal(button.disabled, false);
@@ -313,7 +310,7 @@ test('a fight that took this member out for falling behind rejoins it once a min
   const dropin = "this device can't catch up with the fight (it falls further behind); try again later";
   assert.deepEqual(fellBehind(storage, server, 1000), { rejoin: true, line: 'Your device fell behind the fight. Rejoining.' });
   assert.deepEqual(fellBehind(storage, dropin, 30000), { rejoin: false,
-    line: 'Your device fell behind the fight again. Close other apps and tabs, then join again (the first to join an empty world can turn Bots off).' });
+    line: 'Your device fell behind the fight again. Close other apps and tabs, then join again (an empty world starts with bots off).' });
   assert.equal(fellBehind(storage, server, 62000).rejoin, true);   // a minute later it may try again
   assert.equal(fellBehind(storage, 'rejected by the server: world-rotating next=4 the world moves to the next city', 200000), null);
   assert.equal(fellBehind(undefined, server, 1000).rejoin, true);   // no storage: it still rejoins (the cap is per tab)

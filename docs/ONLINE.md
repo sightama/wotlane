@@ -391,9 +391,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   countdown (below). Wins 0 and the modifiers come from `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the
   rotation's (below).
 - **Seats.** 8. Up to four of each of the ten playable species (one per stock costume), no created skins. A page reload gives the seat up (the world keeps no ghosts).
-  A fight always seats all 8 (its members all at wire level 4, see "Wire versions"; otherwise only its humans): the humans take
+  A fight with bots on ("Bots" below) seats all 8 (its members all at wire level 4, see "Wire versions"; otherwise only its humans): the humans take
   seats 1 to 4 first, then 5 to 8, and every seat nobody took is a bot with the lowest free stock species (`MATCH ... bots=<seats>`,
-  0-based like `you=`; empty when eight humans hold every seat, which still turns drop-in on). So a world fight with 3 or more seats runs at 30 Hz from its first player on.
+  0-based like `you=`; empty when eight humans hold every seat, which still turns drop-in on). So a bots-on world fight with 3 or more seats runs at 30 Hz from its first player on.
 - **Seats past 8.** `--players` up to 16 gives the world that many seats (lobbies keep 8, `Server::kMaxLobbyPlayers`). Seats 9 to 16
   are pad AIs of a big fight (`docs/passos/NATIVO.md`, `WOTM_PLAYERS`), so every seat is a monster and every client needs a build
   with 16 controllers and the big-fight tables: the server refuses `--players` past 8 without `--world` and `--world-build`. Humans
@@ -408,17 +408,22 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   per frame against 9.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
-- **Bots off.** During the initial countdown only, the first waiting fighter (handed to the next waiting fighter if they leave before the
-  fight starts) may send `SET bots=0` or `SET bots=1` (**Bots: on / off** on the waiting card). With bots off the fight seats only its
+- **Bots.** A world countdown starts with bots off (`--world-bots` starts it with bots on). During the initial countdown only, the
+  first waiting fighter (handed to the next waiting fighter if they leave before the fight starts) may send `SET bots=1` or `SET bots=0`
+  (**Enable bots** / **Disable bots** on the waiting card); every other member sees `Bots off.` in the status line while bots are off.
+  With bots on, the fight seats bots as in "Seats" above. With bots off the fight seats only its
   humans (no bots, no `--world-monsters` extras, 60 Hz for 1 or 2 players; `LOBBY WRLD playing ... bots=0` tells joiners on the front
   panel that joining restarts the fight). When a new player sends `JOIN WRLD` while a bots-off fight is running (and seats are free),
   the server restarts the fight on the same city (`WORLD WRLD rotating stage=<city> next=<city> joiner=<name>`, `Reject world-rotating
   next=<city> joiner=<name> ...`), preserving the city's rotation timer, returning fighters' votes, and the bots-off setting. On a
-  restart, bots stay locked off (`locked=1`; the joiner cannot flip bots back on) and only return to on once every member has left past
-  the restart grace window (`worldRestartGraceMs`, default 20 s). The grace window also holds the restarted countdown until returning
+  restart, bots stay locked off (`locked=1`; the joiner cannot flip bots back on) and only return to the server's default once every
+  member has left past the restart grace window (`worldRestartGraceMs`, default 20 s). The grace window also holds the restarted countdown until returning
   fighters are back or the grace expires so a slow reload never causes a second restart. A rotation to the next city keeps bots off the
-  same way: locked off, the countdown held for the fighters of the bots-off fight, and back on only when nobody of that fight is there
-  past the grace. Restarts are rate-limited to at most one per
+  same way: locked off, the countdown held for the fighters of the bots-off fight, and back to the default only when nobody of that fight is
+  there past the grace. Bots the starter enabled stay on across a rotation the same way, without the lock (a returning starter can
+  disable them): the countdown waits for the fighters of that fight, and the world goes back to no bots once nobody is seated past the
+  grace. A fighter's name stays its own while its game plays the bots-off fight; a seat whose game never connected (its page reloaded
+  first) holds no name, so that page's `JOIN WRLD` under the same name restarts the fight with it. Restarts are rate-limited to at most one per
   `worldRestartCooldownMs` (default 30 s) whatever the fighter count: joiners arriving during the cooldown wait in the lobby
   (`restart_in=<s>`) and are all seated together by the next restart. Because a bots-off fight has no drop-in state baseline, a non-thin
   watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
@@ -734,7 +739,7 @@ With `--server-clock`, a world fight whose members are all at wire level 6 runs 
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page
   (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
   tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
-  minute says to close other apps and tabs (the first to join an empty world can turn Bots off). A member whose client can play on the
+  minute says to close other apps and tabs (an empty world starts with bots off). A member whose client can play on the
   stream (`HELLO demote=1`, wire level 12; `promote=1` alone is joining on the stream, not this) in a fight whose copy runs with thin
   streams is demoted instead (`Server::demote`, `event=demoted`): the server sends it `Demote{frame, stays}` and its seat becomes a
   thin player's from there (no leave, no bot, no score change; it samples on a thin player's schedule; it leaves the hash quorum, so no

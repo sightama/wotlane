@@ -265,7 +265,7 @@ namespace wotm_net
         l.bans.clear();
         l.worldCounting = false;
         l.worldStarter = -1;
-        l.worldBotsOff = false;
+        l.worldBotsOff = !cfg_.worldBots;
         l.worldRestarted = false;
         l.worldLastRestart = {};
         l.worldRestartGraceUntil = {};
@@ -766,7 +766,15 @@ namespace wotm_net
                 return void(c.link->sendLine("ERROR name already taken in the lobby"));
         const bool midFightDropIn = l.world && l.match && !l.match->botsOff;   // a mid-fight drop-in joiner plays the species of the bot whose seat it takes
         const bool restartBotsOff = l.world && l.match && l.match->botsOff;    // a bots-off fight restarts on the same city with the new player
-        if (nameInMatch(l, name, true) || (restartBotsOff && nameInMatch(l, name, false)))   // a watcher, or a bots-off fighter whose lobby link went, keeps its name
+        // a watcher keeps its name, and so does a bots-off fighter whose lobby link went while its game plays on; a seat whose game
+        // never connected (its page reloaded first) holds no name, so the reloaded page's JOIN restarts the fight with it
+        const auto playsInMatch = [&] {
+            for (const Slot &s : l.match->slots)
+                if (!s.gone && !s.bot && s.peer && s.name == name)
+                    return true;
+            return false;
+        };
+        if (nameInMatch(l, name, true) || (restartBotsOff && playsInMatch()))
             return void(c.link->sendLine("ERROR name already taken in the lobby"));
         std::string err;
         if (!midFightDropIn && !monsterFits(l, pick, err))
@@ -1983,13 +1991,14 @@ namespace wotm_net
             const std::vector<int> seated = fighters(l);
             if (seated.empty())
             {
-                if ((l.worldBotsOff || l.worldRestarted) && now >= l.worldRestartGraceUntil)
+                // a bots choice other than the server's default (or a restart's lock) ends once nobody is seated past the grace
+                if ((l.worldBotsOff != !cfg_.worldBots || l.worldRestarted) && now >= l.worldRestartGraceUntil)
                 {
                     if (l.members.empty())
                         resetWorld(l);
                     else
                     {
-                        l.worldBotsOff = false;
+                        l.worldBotsOff = !cfg_.worldBots;
                         l.worldRestarted = false;
                         l.worldStarter = -1;
                         l.worldReturning.clear();
@@ -2204,6 +2213,14 @@ namespace wotm_net
             l.worldRotating = false;
             l.worldBotsOff = true;
             l.worldRestarted = true;
+            l.worldStarter = -1;
+            l.worldRestartGraceUntil = Clock::now() + std::chrono::milliseconds(std::max(cfg_.worldStartWaitMs, cfg_.worldRestartGraceMs));
+            l.worldReturning = std::move(returning);
+        }
+        else if (!cfg_.worldBots)   // bots the starter enabled stay on for the fighters who come back within the grace (not locked)
+        {
+            l.worldRotating = false;
+            l.worldBotsOff = false;
             l.worldStarter = -1;
             l.worldRestartGraceUntil = Clock::now() + std::chrono::milliseconds(std::max(cfg_.worldStartWaitMs, cfg_.worldRestartGraceMs));
             l.worldReturning = std::move(returning);
@@ -2544,7 +2561,7 @@ namespace wotm_net
                     l.worldCounting = false;   // grace holds bots-off for returning fighters; they start a fresh countdown on return
                 else
                 {
-                    l.worldBotsOff = false;
+                    l.worldBotsOff = !cfg_.worldBots;
                     l.worldRestarted = false;
                 }
             }
@@ -4793,7 +4810,6 @@ namespace wotm_net
                 return true;
             }
             l.worldStarter = -1;
-            l.worldBotsOff = false;
             l.worldRestarted = false;
             l.worldReturning.clear();
             l.worldSavedVotes.clear();

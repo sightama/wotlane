@@ -80,12 +80,12 @@ test('in the world (each member on its own delay from the server clock) a slow d
   ]);
 });
 
-test('only the player who can turn bots off (the countdown starter, who sees the toggle) is told that Bots: off helps', () => {
+test('only the player who can turn bots off (the countdown starter, with bots on) is told that disabling bots helps', () => {
   const healths = { Cy: { fps: 22, workMs: 14, hz: 60 } };
-  assert.deepEqual(lobbyWarnings(['Cy'], {}, healths, { world: true, canToggleBots: true }), [
-    'Cy: this device runs 22 fps of 60, so the fight will lag for Cy (the others are not slowed). Closing other apps and tabs or picking Bots: off helps.',
+  assert.deepEqual(lobbyWarnings(['Cy'], {}, healths, { world: true, canDisableBots: true }), [
+    'Cy: this device runs 22 fps of 60, so the fight will lag for Cy (the others are not slowed). Closing other apps and tabs or disabling bots helps.',
   ]);
-  assert.doesNotMatch(lobbyWarnings(['Cy'], {}, healths, { world: true, canToggleBots: false })[0], /Bots/);
+  assert.doesNotMatch(lobbyWarnings(['Cy'], {}, healths, { world: true, canDisableBots: false })[0], /bots/i);
 });
 
 test('a device with no measured rate, or a rate of 0, is never called too slow', () => {

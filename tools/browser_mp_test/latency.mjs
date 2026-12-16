@@ -144,7 +144,7 @@ async function main() {
     } else {
       const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
       if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
-      const serverArgs = o.world ? ['--world', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
+      const serverArgs = o.world ? ['--world', '--world-bots', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
         '--sim-log', o.out, '--sim-env', 'WOTM_AIVSAI=1', ...(o.clock ? ['--server-clock'] : [])] : [];
       target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
       // one link per tab: link i listens on proxy.ports[i]

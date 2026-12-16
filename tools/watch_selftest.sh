@@ -57,7 +57,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "== server on port $port (logs in $out)"
-"$server" --port "$port" --world --world-wait 5 --delay 3 >"$out/server.log" 2>&1 &
+"$server" --port "$port" --world --world-bots --world-wait 5 --delay 3 >"$out/server.log" 2>&1 &
 pids="$pids $!"
 sleep 0.5
 
