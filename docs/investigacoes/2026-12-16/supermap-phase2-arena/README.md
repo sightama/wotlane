@@ -184,6 +184,19 @@ Prerequisites:
   C's simulation id, since mods are not in it, but another mods digest, so its pages and its copy go together.
   - Why R is needed: a game built from C asks for the big map on that city whatever the server's flag says, and a 64 MB game refuses
     a match there. So C's own 64 MB games cannot bring the city back; R's can.
+  - R's checkout needs its own runtime folder, set up as C's was (`sh tools/setup_runtime.sh`): the patched PS2Recomp and
+    `recomp/retail`, `disc/SCUS_971.97` (the Linux build's VU0 code), `runtime/discroot/SCUS_971.97` and `runtime/.wotm_iso`
+    (`deploy_copy_vm.sh` takes the ELF, the disc image named there and `mods/` from it).
+  - Tabs opened during the trial stay on C's page after the rollback, since R shares C's simulation id, so the move to a lobby's other
+    build (`followLobbyBuild`) never fires, and a reload keeps C's page. A world fight refuses such a tab for its mods ("the mods
+    (creations) differ"). The page then moves by itself to the newest page of its id, which is R's (`web/builds.js` `newerPageUrl`,
+    `window.wotmWorldNewerPage`), and rejoins the world as after a rotation. A C tab therefore neither holds R players out of a fight
+    nor stays stuck on the city.
+    - Chosen over giving R its own simulation id: the id covers code only, by design (so the 64 and 128 MB builds share lobbies), and
+      R differs from C in mods alone. Its own id would need a code change made only for the rollback. The mods-mismatch move helps
+      any deploy that changes only mods.
+    - Not covered: a stale tab in a private lobby. Its match shows the existing "game setup differs" message, and opening
+      playwotm.com again loads R.
 
 Steps (coord commands, from a wotlane-coord checkout; the site VM is `wotlane-small`, the copy VM `wotlane-server`):
 1. Build from C: `sh tools/build_web.sh --big` and `sh tools/build_runtime_linux.sh --ram 128`. Build the rollback from R, ready before

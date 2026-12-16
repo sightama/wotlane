@@ -2,7 +2,7 @@
 // ABOUTME: lobby runs another build (its retained copy, with the lobby code), or that it stays when none is kept. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildForSim, lobbyBuildUrl, siteRoot } from './builds.js';
+import { buildForSim, lobbyBuildUrl, newerPageUrl, siteRoot } from './builds.js';
 
 const index = { builds: [
   { page: 'wl-aaaa000000000001', sim: 'wl-5111111111111111', time: '2026-11-24T10:00:00Z' },
@@ -51,4 +51,28 @@ test('no move: another error, a build not kept, the page already there, or no co
   assert.equal(lobbyBuildUrl("build differs from the lobby's (wl-5111111111111111); everyone", '', index, at), null);
   // a build id is only letters, digits and dashes: anything else in the message is not followed
   assert.equal(lobbyBuildUrl("build differs from the lobby's (../x); everyone", 'QZ2W', index, at), null);
+});
+
+// A tab left on an older page of the same simulation id (a rollback commit R after a trial C: one id, other mods) is refused by the
+// fight for its mods; it moves to the newest page of its id, which the site serves now
+const loc = (pathname, search = '') => ({ origin: 'https://playwotm.com', pathname, search });
+const modsRefusal = '[net] stopped: rejected by the server: game configuration differs from the fight\'s: the mods (creations) differ (a:1 vs a:2)';
+
+test('a tab refused for its mods moves to the newest page of its simulation id', () => {
+  assert.equal(newerPageUrl(modsRefusal, 'wl-5111111111111111', index, loc('/b/wl-aaaa000000000001/', '?world=1')),
+    'https://playwotm.com/b/wl-aaaa000000000002/?world=1');
+  const both = modsRefusal.replace('the mods (creations) differ', 'the game settings and the mods (creations) differ');
+  assert.equal(newerPageUrl(both, 'wl-5111111111111111', index, loc('/play/b/wl-aaaa000000000001/index.html')),
+    'https://playwotm.com/play/b/wl-aaaa000000000002/');
+});
+
+test('no move: settings alone, another error, already the newest page, an unknown id, or no index', () => {
+  const settings = modsRefusal.replace('the mods (creations) differ', 'the game settings differ');
+  const here = loc('/b/wl-aaaa000000000001/');
+  assert.equal(newerPageUrl(settings, 'wl-5111111111111111', index, here), null);
+  assert.equal(newerPageUrl('[net] stopped: connection lost', 'wl-5111111111111111', index, here), null);
+  assert.equal(newerPageUrl(modsRefusal, 'wl-5111111111111111', index, loc('/b/wl-aaaa000000000002/')), null);
+  assert.equal(newerPageUrl(modsRefusal, 'wl-5333333333333333', index, here), null);
+  assert.equal(newerPageUrl(modsRefusal, 'wl-5111111111111111', null, here), null);
+  assert.equal(newerPageUrl(modsRefusal, 'wl-5111111111111111', index, loc('/')), null);   // not a build page (a local site)
 });
