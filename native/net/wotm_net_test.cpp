@@ -11433,6 +11433,39 @@ namespace
         CHECK(f.bia->client.status() == MatchClient::Status::Running && !f.ana->failed && !f.copy->failed);
     }
 
+    // a member demoted and promoted back is timed from its demotion (it never joined on the stream: it was in from the start), so its
+    // promotion says how long it was on the stream
+    TEST(clock_member_promoted_back_is_timed_from_its_demotion)
+    {
+        const fs::path dir = tempDir("promotems");
+        CopyStarts starts;
+        ServerConfig cfg = DemoteFight::demoteConfig(starts);
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        bia->halt();
+        CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 6000));
+        const auto demoted = std::chrono::steady_clock::now();
+        bia->stop = false;
+        bia->play();   // its game back: it catches up and is promoted
+        CHECK(waitFor([&] { return bia->frame + 10u > copy->frame; }, 10000));
+        bia->client.promote(static_cast<uint32_t>(copy->frame));
+        const std::string all = waitForDiag(dir, "event=promoted player=Bia");
+        const size_t at = all.find("event=promoted player=Bia");
+        CHECK(at != std::string::npos);
+        if (at == std::string::npos)
+            return;
+        const auto kv = p::keyValues(p::words(all.substr(at, all.find('\n', at) - at)));
+        const long since = static_cast<long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - demoted).count());
+        CHECK(kv.count("ms") && std::stol(kv.at("ms")) >= 0 && std::stol(kv.at("ms")) <= since + 1000);   // (demoted just before `demoted`)
+        CHECK(!ana->failed && !copy->failed);
+    }
+
     // a member whose build does not know the clock (wire level 5) gets today's lockstep: no clock=1 for anyone in that fight
     TEST(clock_is_off_when_a_member_is_older)
     {
