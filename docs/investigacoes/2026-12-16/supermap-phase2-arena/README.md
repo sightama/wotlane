@@ -180,8 +180,10 @@ Prerequisites:
 - one commit C of this repo with all of that, the commit every build below comes from.
 
 Steps (coord commands, from a wotlane-coord checkout; the site VM is `wotlane-small`, the copy VM `wotlane-server`):
-1. Build from C: `sh tools/build_web.sh --big`, `sh tools/build_runtime_linux.sh --ram 128`.
-   `runtime/build_linux128/ps2xRuntime/wotm.buildid` must equal the dist's `version.json` "sim".
+1. Build from C: `sh tools/build_web.sh --big`, `sh tools/build_runtime_linux.sh --ram 128` and `sh tools/build_runtime_linux.sh` (the
+   64 MB copy the rollback needs, ready before it is needed). Both `runtime/build_linux128/ps2xRuntime/wotm.buildid` and
+   `runtime/build_linux/ps2xRuntime/wotm.buildid` must equal the dist's `version.json` "sim".
+   Run steps 2 and 3 back to back: when C's sim differs from the live pin, the server refuses the new copy until the pages move the pin.
 2. The copy VM: `WOTLANE_COPY_RAM=128 WOTLANE_SIM=<checkout of C> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh
    scripts/deploy_copy_vm.sh C`. It ends with "the copy host runs on wotlane-server with the 128 MB game".
 3. The pages: `WOTLANE_VM=wotlane-small sh scripts/deploy_web.sh <dist>`. `check_dist_wasm.sh` checks `big/wotm.wasm` against
@@ -191,8 +193,9 @@ Steps (coord commands, from a wotlane-coord checkout; the site VM is `wotlane-sm
 5. Optional, for the CPU check: `WOTLANE_VM=wotlane-server sh scripts/install_vm_health.sh` (vm health samples on the copy VM too).
 
 Checks, while the world is on the big-map city:
-- **A 64 MB client is refused.** `python tools/net_lobby.py --server 35.185.58.174:7777 --code WRLD --name S1 --monster 4 --build <sim>`
-  (no `--ram`) exits with the big-map reason. A page of a phone (or a computer reporting under 4 GB) shows "The world is on a big map
+- **A 64 MB client is refused.** While the world is on the big-map city (the probe takes a real seat, and waits for a match when the
+  city is not up): `timeout 30 python tools/net_lobby.py --server 35.185.58.174:7777 --code WRLD --name S1 --monster 4 --build <sim>`
+  (no `--ram`) prints `lobby: bigmap-ram ...` and exits 1. A page of a phone (or a computer reporting under 4 GB) shows "The world is on a big map
   that this game can't load yet".
 - **A 128 MB page plays it.**
   - A desktop browser on `https://playwotm.com/?world=1&thin=1` logs `[web] big-map stage: the 128 MB build (big/)` and `[bigmap] on`.
@@ -208,13 +211,16 @@ Checks, while the world is on the big-map city:
     clients on the big map.
   - Divide by the clients and the time, and compare with the pages' own kbit/s (5 to 7 Mbit/s median and peaks near 10 in the local
     runs).
+  - It is an upper bound. The counters also carry every page, disc and wasm download through Cloudflare: one 44 MB `big/wotm.wasm`
+    miss in a 60 s window is about 6 Mbit/s, the size of a thin stream. Take it while no page is loading.
 - **The move off the big map.** When the last 128 MB fighter leaves, the server logs `no fighter left can play the big map on stage
   <n>: the world rotates now`, and the world moves to the next city (journalctl -u wotlane-server on `wotlane-small`).
 
 Rollback to today's 64 MB world, in this order:
-1. `WOTLANE_VM=wotlane-small WOTLANE_BIGMAP_STAGES=off sh scripts/deploy_server.sh <the commit live before the trial>`. This takes
-   `--bigmap-stages` off the world line, so no city is a big map.
-2. `WOTLANE_SIM=<checkout> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh scripts/deploy_copy_vm.sh <commit>`, with
-   WOTLANE_COPY_RAM unset (64). This brings back the 64 MB copy.
+1. `WOTLANE_VM=wotlane-small WOTLANE_BIGMAP_STAGES=off sh scripts/deploy_server.sh C`. This takes `--bigmap-stages` off the world line,
+   so no city is a big map, and changes nothing else: the server stays C's, as the pages and the pin do. Rolling the server binary
+   back is a separate decision; whoever takes it rolls back the pages and the pin too.
+2. `WOTLANE_SIM=<checkout of C> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh scripts/deploy_copy_vm.sh C`, with
+   WOTLANE_COPY_RAM unset (64). This brings back the 64 MB copy, from the `build_linux` of step 1.
 3. The pages may stay. With no big-map city they never load `big/`. To return to the previous dist, deploy it with `deploy_web.sh`, as
    any web rollback.
