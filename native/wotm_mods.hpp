@@ -183,6 +183,8 @@ struct Custom {
     std::string cameraFrom;     // MonsterLongNames of the .CHR to take the camera from ("lizard"); empty = its own type's
     float cameraScale = 1.f;    // distances for the borrowed camera
     std::string narrator;       // narrator/<name>.mp3 (empty = the type's)
+    std::string costumeName;    // its own costume's name in the select screen's costume list ("costumeName"; empty = "FROM MOD <mod>")
+    std::filesystem::path logo;   // a 2:1 PNG with its name ("logo"): the select screen and the save list; empty = the name in text
     bool ai = false;            // a CPU can use it (CPU slot on the select screen)
     std::filesystem::path portrait;   // HUD portrait PNG (empty = the one from the .RTX)
     int portraitTex = -1;       // portrait texId in <PREFIX><costume>.RTX
@@ -202,6 +204,15 @@ struct OwnBank {
     std::filesystem::path file;
     enum Kind { Sound, Common, Special } kind;   // its sound bank, its common bank (GENAM*), its borrowed special's bank
 };
+
+// A name cased like the game's monster names ("GODZILLA 90S" -> "Godzilla 90s")
+inline std::string titleCase(std::string n) {
+    for (size_t i = 0; i < n.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(n[i]);
+        n[i] = char(i == 0 || n[i - 1] == ' ' ? std::toupper(ch) : std::tolower(ch));
+    }
+    return n;
+}
 
 // Mod costume (mods/<mod>/skins/<folder>/skin.json)
 // The mods folder when WOTM_MODS is not set. mods/ next to the ELF, with that exact name: Windows paths ignore case, so a "MODS"
@@ -239,9 +250,17 @@ struct Skin {
     bool ai = false;            // randomly picked AIs can use it
     int index = 0;              // in-game costume (4..99), for this run only
     bool own = false;           // a custom's own files ("files"): its default costume, not a skin in its list
+    std::string narrator;       // narrator/<name>.mp3 when the skin is confirmed ("narrator"; empty = the custom's or the type's)
     std::string mod;
     std::filesystem::path dir;
 };
+// The narrations to try when a costume is confirmed, before the type's own: the skin's, then the custom's
+inline std::vector<std::string> narratorChain(const Skin *k, const Custom *cu) {
+    std::vector<std::string> v;
+    if (k && !k->narrator.empty()) v.push_back(k->narrator);
+    if (cu && !cu->narrator.empty()) v.push_back(cu->narrator);
+    return v;
+}
 // Saved map (mods/<mod>/stages/<id>/stage.json; spec docs/superpowers/specs/2026-11-09-map-creator-design.md, "Saved map"):
 // map.id is the folder name, map.dir the folder. The baseHash is checked against the loaded image at load, not here.
 struct Stage {
@@ -487,6 +506,11 @@ public:
         for (const Skin &k : m_skins)
             if (k.monster == monster && k.index == index) return &k;
         return nullptr;
+    }
+    // The custom a costume belongs to (its own files' costume or one of its skins); nullptr for a game monster's costume
+    const Custom *customOfCostume(int monster, int costume) const {
+        const Skin *k = costume >= 4 ? skinByIndex(monster, costume) : nullptr;
+        return k && !k->custom.empty() ? custom(k->custom) : nullptr;
     }
     // A copy: texmods::Index reads it on the window thread while addSkin may add to it
     std::vector<SkinPng> skinPngs() const {
@@ -756,6 +780,7 @@ private:
         }
         const json::Value *ai = v.get("ai");
         k.ai = ai && ai->asBool(false);
+        if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) k.narrator = lower(na->s);
         k.mod = mod;
         k.dir = folder;
         return true;
@@ -960,6 +985,16 @@ private:
                         c.cameraScale = float(sc->i) / 100.f;
                 }
                 if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) c.narrator = lower(na->s);
+                if (const json::Value *cn = v.get("costumeName"); cn && cn->type == json::Value::Str) c.costumeName = cn->s;
+                // "logo": a 2:1 PNG with the name drawn in (like SHELL.TEX's 256x128 logos), in the monster's folder or the mod root
+                if (const json::Value *lo = v.get("logo"); lo && lo->type == json::Value::Str && !lo->s.empty()) {
+                    fs::path p = s / fs::u8path(lo->s);
+                    if (!fs::is_regular_file(p, ec)) p = m / fs::u8path(lo->s);
+                    if (fs::is_regular_file(p, ec))
+                        c.logo = p;
+                    else
+                        std::fprintf(stderr, "[mods] monster %s: \"logo\" %s not found\n", where.c_str(), lo->s.c_str());
+                }
                 if (const json::Value *sr = v.get("specialRoar")) c.specialRoar = sr->asBool(false);
                 if (const json::Value *sp = v.get("special"); sp && sp->type == json::Value::Str) {
                     const MonsterInfo *b = customBase(lower(sp->s));

@@ -916,10 +916,16 @@ namespace wotm_save
         std::memcpy(b, rdram + ((wotm::sym::GameLevelLongNames_006ED120 + lvl * 18) & 0x1FFFFFFu), 18);   // GameLevelLongNames[28][18]
         return b;
     }
+    // The save's monster name: the game's ("Togera") or its custom's, cased like the game's ("Godzilla 90s")
+    std::string monsterTitle(uint32_t mon, uint32_t costume)
+    {
+        if (const wotm::mods::Custom *cu = wotm::mods::Registry::get().customOfCostume(int(mon), int(costume)))
+            return wotm::mods::titleCase(cu->name);
+        return mon < std::size(kMonsterTitle) ? kMonsterTitle[mon] : "?";
+    }
     std::string rowTitle(const uint8_t *rdram, const Row &r)
     {
-        const uint32_t mon = r.sel >> 5;
-        return std::string(mon < std::size(kMonsterTitle) ? kMonsterTitle[mon] : "?") + " at " + levelTitle(rdram, r.level);
+        return monsterTitle(r.sel >> 5, r.costume) + " at " + levelTitle(rdram, r.level);
     }
     // The save's stage is the next one to play (Shell::EvaluateOnePlayerStoryStatus adds 1 before asking): completed = stage - 1.
     int levelsDone(const Row &r) { return std::clamp(static_cast<int>(r.level) - 1, 0, kStoryLevels); }
@@ -1028,10 +1034,16 @@ namespace wotm_save
             const float k = inLevel ? 0.7f : 1.0f, aspect = 1.5f / (720.f / 224.f);
             const uint8_t a = static_cast<uint8_t>(255.f * std::clamp((static_cast<float>(g_vsyncs - m.openedAt) - 6.f) / 12.f, 0.f, 1.f));
             const float lw = 170.f * k, lh = lw * aspect * 0.5f, ly0 = static_cast<float>(Y(24));
-            if (wotm::savepics::hasLogo(mon))
+            // a custom: its "logo" or its name in text (never its base type's logo)
+            const wotm::mods::Custom *cu = wotm::mods::Registry::get().customOfCostume(int(mon), int(show->costume));
+            const std::vector<wotm::mods::Custom> &cs = wotm::mods::Registry::get().customs();
+            if (cu && !cu->logo.empty())
+                pics.push_back({wotm::savepics::kCustomLogo, static_cast<uint32_t>(cu - cs.data()), kLeftCenter - lw * 0.5f, ly0,
+                                kLeftCenter + lw * 0.5f, ly0 + lh, a});
+            else if (!cu && wotm::savepics::hasLogo(mon))
                 pics.push_back({wotm::savepics::kLogo, mon, kLeftCenter - lw * 0.5f, ly0, kLeftCenter + lw * 0.5f, ly0 + lh, a});
             else
-                text(rdram, ctx, rt, mon < std::size(kMonsterTitle) ? kMonsterTitle[mon] : "?", kLeftCenter, Y(40), fName, true);
+                text(rdram, ctx, rt, monsterTitle(mon, show->costume), kLeftCenter, Y(40), fName, true);
             text(rdram, ctx, rt, "on " + levelTitle(rdram, show->level), kLeftCenter, Y(66), fName, true);
             const float pw = 220.f * k, ph = pw * aspect * 0.5f, px0 = kLeftCenter - pw * 0.5f, py0 = static_cast<float>(Y(82));
             if (wotm::savepics::hasLevel(show->level))

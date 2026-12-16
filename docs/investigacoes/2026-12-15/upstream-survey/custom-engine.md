@@ -17,7 +17,7 @@ table's 13 NGPs) to find a monster's costume.
 | 2 | `19a55879`, `3b0522e3`, `4755e993` | Own sound bank (`.BNK` in `"files"`, per instance) and own common bank (`GENAMB_S.BNK`); `"specialRoar"` | 81 sound hooks (`wotm_snd.inc`); the banks load as mod banks (`Engine::loadModBank`): kept by the port, their sounds game state. The special move's bank goes with slice 3. This PR |
 | 3 | `c3be295b`, `78acc166`, `3755e6d4` | `"special"` (another type's special), `"rootTurn"`, `"fallBlend"`/`"landOnTouch"`; the 6-bank cap enforced at boot, mod bank handles by load order | The turn and fade state is one row per slot (30) in the rollback snapshot. This PR |
 | 3b | `5dc40e60`, `dc5d7a04` | The Robo-47 homing missile on a custom's own model, and the special move's own bank | `tools/ngpgraft.py` ported (helpers in `tools/ngpparts.py`); tested on a Togera model from the ISO with the parts grafted in. This PR |
-| 4 | `9a3d9baa`, `f7dcf609`, `977708b8` | `"fireColor"`/`"shotColor"`, own costume name, narrator and logo | Presentation, plus the mods digest |
+| 4 | `9a3d9baa`, `f7dcf609`, `977708b8` | `"fireColor"`/`"shotColor"`, own costume name, narrator and logo | Split: 4a (`977708b8`: costume name, skin narrator, logo; menus only) in this PR; 4b (`9a3d9baa`, `f7dcf609`: fire and shot colors, particle drawing and the shot's light) next |
 | 5 | upstream PR #62, `d4a95d2e` and after | Playable Jelly and Cerebulon, the Mecha as a custom (`"kind": "mecha"`, tower laser) | Largest; the three slot-stride sites live here |
 | 6 | `010a67ab` | Elimination with skins, customs and repeated monsters (`wotm_elimcostume.inc`) | `m_monsters[8]` site |
 
