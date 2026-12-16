@@ -72,7 +72,7 @@ inline constexpr const char *kEnv[kKeys] = {"WOTM_RES",        "WOTM_ASPECT",   
                                             "WOTM_ANNOUNCER",  "WOTM_SKIPINTRO",   "WOTM_VIBRATION",   "WOTM_INTERP",
                                             "WOTM_SUPERJUMP",  "WOTM_FASTMONSTERS", "WOTM_TURBO",     "WOTM_VOL_SFX",   "WOTM_VOL_MUSIC",
                                             "WOTM_HUDWIDE",     "WOTM_DPADTARGET",  "WOTM_HIDEHUD",    "WOTM_VERSUSWINS", "WOTM_LMS_RESPAWNS", "WOTM_ARCADE_CPUS"};
-inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1, 0, 3};
+inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 75, 25, 1, 1, 0, 1, 0, 3};
 inline constexpr const char *kPromptNames[] = {"auto", "original", "keyboard", "xbox", "playstation", "nintendo"};
 inline constexpr int kPromptStyles = 6;
 enum PromptStyle { PromptAuto, PromptOriginal, PromptKeyboard, PromptXbox, PromptPs, PromptNintendo };
@@ -88,10 +88,10 @@ inline constexpr const char *kAspectNames[] = {"dynamic", "4:3", "16:9", "16:10"
 inline constexpr float kAspectRatio[] = {0.f, 4.f / 3.f, 16.f / 9.f, 16.f / 10.f, 21.f / 9.f, 32.f / 9.f};
 inline constexpr int kAspects = 6;
 
-inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1, 0, 3};
+inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 75, 25, 1, 1, 0, 1, 0, 3};
 inline std::filesystem::path g_path;   // empty: no file (WOTM_SETTINGS=0 or before load)
 inline std::mutex g_fileMutex;
-inline bool g_pathPending = false;   // load found keys from an older layout: rewrites the file at the end of load
+inline bool g_pathPending = false;   // load found keys from an older layout or version: rewrites the file from its own values, before the environment applies
 // Presentation rate in effect (initPresentRate, wotm_window.inc; 0 = not opened yet): the Interp option only applies above 60
 inline std::atomic<int> g_presentHz{0};
 
@@ -359,6 +359,17 @@ inline constexpr uint32_t kLayout4DefaultKb[kBinds] = {kbPair(265), kbPair(264),
                                                        kbPair(49), kbPair(50), kbPair(342)};
 // KB_LAYOUT in settings.ini: the KB_ lines of a file from a layout before 3 are ignored (the player gets the new defaults)
 inline constexpr int kKbLayout = 5;
+// SETTINGS_VERSION in settings.ini (none = 0). Before version 1 both volumes defaulted to 100, and every save writes every key back, so
+// an older file at 100 and 100 holds the defaults of then, not the player's choice: it moves once to the quieter defaults (the music
+// low enough to hear the proximity voice chat). Any other pair stays. Returns whether the volumes changed
+inline constexpr int kSettingsVersion = 1;
+inline bool migrateVolumes(int fileVersion)
+{
+    if (fileVersion >= 1 || g_val[VolSfx].load() != 100 || g_val[VolMusic].load() != 100) return false;
+    g_val[VolSfx].store(kDefault[VolSfx]);
+    g_val[VolMusic].store(kDefault[VolMusic]);
+    return true;
+}
 
 // whether two key pairs hold the same keys, in either order
 inline constexpr bool sameKeys(uint32_t a, uint32_t b) { return a == b || a == ((b >> 16) | (b << 16)); }
@@ -514,6 +525,7 @@ inline std::string iniText()
     f << "# Recompiled options (main menu); same keys as the environment variables\n";
     for (int k = 0; k < kKeys; ++k)
         f << kEnv[k] << '=' << format(Key(k), get(Key(k))) << '\n';
+    f << "SETTINGS_VERSION=" << kSettingsVersion << '\n';
     f << "# Keys (KB_) and gamepad buttons for each PS2 button (PAD_ = player 1, PAD2_..PAD4_ = players 2 to 4): CONTROLS tab\n";
     f << "KB_LAYOUT=" << kKbLayout << '\n';
     for (int b = 0; b < kBinds; ++b)
@@ -574,95 +586,114 @@ inline std::filesystem::path cardRoot(const std::filesystem::path &mcRoot, const
     return ((!elfDirectory.empty() ? elfDirectory : std::filesystem::current_path()) / "mc0").lexically_normal();
 }
 
+// Reads settings.ini in `dir` over the defaults, then the environment and, in a network match, its profile and modifiers. A file that
+// needs rewriting (an older layout or version) is written from its own values, before the environment and the profile apply, so
+// neither lands in the player's file.
+inline void loadFrom(const std::filesystem::path &dir)
+{
+    for (int k = 0; k < kKeys; ++k)   // without the environment g_envAtStart applied
+        g_val[k].store(kDefault[k]);
+    g_pathPending = false;
+    const char *off = std::getenv("WOTM_SETTINGS");
+    const bool useFile = !(off && off[0] == '0');
+    int fromFile = 0, fromEnv = 0, kbLayout = 0, fileVersion = 0;
+    uint32_t fileKb[kBinds] = {};
+    bool kbSeen[kBinds] = {};
+    if (useFile)
+    {
+        g_path = dir / "settings.ini";
+        std::ifstream f(g_path);
+        std::string line;
+        while (f && std::getline(f, line))
+        {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t eq = line.find('=');
+            if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+            const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
+            for (int k = 0; k < kKeys; ++k)
+                if (key == kEnv[k])
+                    if (int v; parse(Key(k), val.c_str(), v))
+                    {
+                        g_val[k].store(v);
+                        ++fromFile;
+                    }
+            for (int p = 0; p < kPadPlayers; ++p)
+                if (key == padPrefix(p) + "L3_DASH")
+                    g_l3Dash[p].store(std::atoi(val.c_str()) != 0 ? 1 : 0), ++fromFile;
+            if (key == "KB_LAYOUT")
+                kbLayout = std::atoi(val.c_str());
+            if (key == "SETTINGS_VERSION")
+                fileVersion = std::atoi(val.c_str());
+            for (int b = 0; b < kBinds; ++b)
+            {
+                if (key == std::string("KB_") + kBindNames[b])
+                    fileKb[b] = parseKb(val), kbSeen[b] = true;
+                else if (bindOnPad(Bind(b)))
+                    for (int p = 0; p < kPadPlayers; ++p)
+                        if (key == padPrefix(p) + kBindNames[b])
+                            g_pad[p][b].store(parsePad(val)), ++fromFile;
+            }
+        }
+        // keys from the file only for the current layout; from an older one (the old I/J/K/L) the new default stays, and the file is rewritten
+        int kbFromFile = 0;
+        for (int b = 0; b < kBinds; ++b)
+            kbFromFile += kbSeen[b];
+        if ((kbLayout == 3 || kbLayout == 4) && kbFromFile)
+        {
+            for (int b = 0; b < kBinds; ++b)
+                if (!kbSeen[b]) fileKb[b] = kLayout4DefaultKb[b], kbSeen[b] = true;
+            migrateKb(kbLayout, fileKb);
+            kbLayout = kKbLayout;
+            g_pathPending = true;   // the file is rewritten as the current layout
+        }
+        if (kbLayout == kKbLayout)
+        {
+            for (int b = 0; b < kBinds; ++b)
+                if (kbSeen[b])
+                    g_kb[b].store(fileKb[b]);
+            fromFile += kbFromFile;
+        }
+        else if (kbFromFile)
+        {
+            std::fprintf(stderr, "[settings] keys from layout %d ignored: keyboard on layout %d (WASD and mouse)\n", kbLayout, kKbLayout);
+            g_pathPending = true;
+        }
+        // a file from an older version: its volumes may move to the quieter defaults, and it is rewritten with the current version
+        if (fromFile && fileVersion < kSettingsVersion)
+        {
+            if (migrateVolumes(fileVersion))
+                std::fprintf(stderr, "[settings] volumes from settings version %d at 100%%: effects %d%%, music %d%% (the defaults)\n", fileVersion,
+                             get(VolSfx), get(VolMusic));
+            g_pathPending = true;
+        }
+        if (g_pathPending)
+            save();
+    }
+    fromEnv = applyEnv();
+    std::fprintf(stderr, "[settings] %s: %d from file, %d from environment\n", useFile ? g_path.string().c_str() : "file ignored (WOTM_SETTINGS=0)",
+                 fromFile, fromEnv);
+    // WOTM_MODIFIERS offline: over the three keys, like any variable; in a network match: forced, the player's own values stay
+    const char *modList = std::getenv("WOTM_MODIFIERS");
+    const char *net = std::getenv("WOTM_NET");
+    const bool netMatch = net && *net;
+    if (modList && !netMatch && !applyModifierList(modList))
+        std::fprintf(stderr, "[settings] WOTM_MODIFIERS=%s: unknown modifier (known: jump, fast, turbo, glass, grow, kills); ignored\n", modList);
+    if (netMatch)
+    {
+        // the lobby's list, unset = none (never this PC's own choice: every PC must play the same modifiers)
+        if (!setNetModifiers(modList))
+            std::fprintf(stderr, "[settings] network match: WOTM_MODIFIERS=%s: unknown modifier (known: jump, fast, turbo, glass, grow, kills); playing none\n",
+                         modList);
+        std::fprintf(stderr, "[settings] network match: modifiers \"%s\"\n", wotm::modifiers::format(g_netMods.load()).c_str());
+        g_netProfile.store(true);
+        std::fprintf(stderr, "[settings] network match: fixed profile (the game's lock-on, close camera; the camera options stay each player's own)\n");
+    }
+}
+
 // Once, when the hooks are installed (before the first frame). `dir` = save.json's folder.
 inline void load(const std::filesystem::path &dir)
 {
     static std::once_flag once;
-    std::call_once(once, [&] {
-        const char *off = std::getenv("WOTM_SETTINGS");
-        const bool useFile = !(off && off[0] == '0');
-        int fromFile = 0, fromEnv = 0, kbLayout = 0;
-        uint32_t fileKb[kBinds] = {};
-        bool kbSeen[kBinds] = {};
-        if (useFile)
-        {
-            g_path = dir / "settings.ini";
-            std::ifstream f(g_path);
-            std::string line;
-            while (f && std::getline(f, line))
-            {
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                const size_t eq = line.find('=');
-                if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
-                const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
-                for (int k = 0; k < kKeys; ++k)
-                    if (key == kEnv[k])
-                        if (int v; parse(Key(k), val.c_str(), v))
-                        {
-                            g_val[k].store(v);
-                            ++fromFile;
-                        }
-                for (int p = 0; p < kPadPlayers; ++p)
-                    if (key == padPrefix(p) + "L3_DASH")
-                        g_l3Dash[p].store(std::atoi(val.c_str()) != 0 ? 1 : 0), ++fromFile;
-                if (key == "KB_LAYOUT")
-                    kbLayout = std::atoi(val.c_str());
-                for (int b = 0; b < kBinds; ++b)
-                {
-                    if (key == std::string("KB_") + kBindNames[b])
-                        fileKb[b] = parseKb(val), kbSeen[b] = true;
-                    else if (bindOnPad(Bind(b)))
-                        for (int p = 0; p < kPadPlayers; ++p)
-                            if (key == padPrefix(p) + kBindNames[b])
-                                g_pad[p][b].store(parsePad(val)), ++fromFile;
-                }
-            }
-            // keys from the file only for the current layout; from an older one (the old I/J/K/L) the new default stays, and the file is rewritten
-            int kbFromFile = 0;
-            for (int b = 0; b < kBinds; ++b)
-                kbFromFile += kbSeen[b];
-            if ((kbLayout == 3 || kbLayout == 4) && kbFromFile)
-            {
-                for (int b = 0; b < kBinds; ++b)
-                    if (!kbSeen[b]) fileKb[b] = kLayout4DefaultKb[b], kbSeen[b] = true;
-                migrateKb(kbLayout, fileKb);
-                kbLayout = kKbLayout;
-                g_pathPending = true;   // the file is rewritten as the current layout
-            }
-            if (kbLayout == kKbLayout)
-            {
-                for (int b = 0; b < kBinds; ++b)
-                    if (kbSeen[b])
-                        g_kb[b].store(fileKb[b]);
-                fromFile += kbFromFile;
-            }
-            else if (kbFromFile)
-            {
-                std::fprintf(stderr, "[settings] keys from layout %d ignored: keyboard on layout %d (WASD and mouse)\n", kbLayout, kKbLayout);
-                g_pathPending = true;
-            }
-        }
-        fromEnv = applyEnv();
-        std::fprintf(stderr, "[settings] %s: %d from file, %d from environment\n", useFile ? g_path.string().c_str() : "file ignored (WOTM_SETTINGS=0)",
-                     fromFile, fromEnv);
-        // WOTM_MODIFIERS offline: over the three keys, like any variable; in a network match: forced, the player's own values stay
-        const char *modList = std::getenv("WOTM_MODIFIERS");
-        const char *net = std::getenv("WOTM_NET");
-        const bool netMatch = net && *net;
-        if (modList && !netMatch && !applyModifierList(modList))
-            std::fprintf(stderr, "[settings] WOTM_MODIFIERS=%s: unknown modifier (known: jump, fast, turbo, glass, grow, kills); ignored\n", modList);
-        if (netMatch)
-        {
-            // the lobby's list, unset = none (never this PC's own choice: every PC must play the same modifiers)
-            if (!setNetModifiers(modList))
-                std::fprintf(stderr, "[settings] network match: WOTM_MODIFIERS=%s: unknown modifier (known: jump, fast, turbo, glass, grow, kills); playing none\n",
-                             modList);
-            std::fprintf(stderr, "[settings] network match: modifiers \"%s\"\n", wotm::modifiers::format(g_netMods.load()).c_str());
-            g_netProfile.store(true);
-            std::fprintf(stderr, "[settings] network match: fixed profile (the game's lock-on, close camera; the camera options stay each player's own)\n");
-        }
-        if (g_pathPending)
-            save();
-    });
+    std::call_once(once, [&] { loadFrom(dir); });
 }
 } // namespace wotm::settings
