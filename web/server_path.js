@@ -155,11 +155,125 @@ export class ServerPath {
     return (this.arm === 'direct' ? this.directBase : this.proxiedBase) + path;
   }
 
+  // the same address on the other path (the direct hostname for a proxied one and the reverse), or '' when the page has one host only
+  alternate(url) {
+    if (!this.directBase || this.directBase === this.proxiedBase) return '';
+    if (url.startsWith(this.directBase + '/')) return this.proxiedBase + url.slice(this.directBase.length);
+    if (url.startsWith(this.proxiedBase + '/')) return this.directBase + url.slice(this.proxiedBase.length);
+    return '';
+  }
+
   // what the HELLO says of this page: the path taken (fallback: the direct one failed and the proxied one took over) and, on the direct one
   // (no Cloudflare header there), its own country
   hello() {
     return { path: this.fellBack ? 'fallback' : this.arm, country: this.arm === 'direct' ? this.country : '' };
   }
+}
+
+// How long the game's match socket may take to open before the other path is tried (MatchSocket). An open is about three round trips
+// (TCP, TLS, the upgrade): at the players' 99th percentile median round trip in the server's day summaries (1156 ms, 670 players,
+// 2026-12-06 to 12-16) that is about 3.5 s, and this is three times that. A healthy open measured from a desktop is 133 to 376 ms on
+// either path. The page's own thread stalls are not counted (patientTimeout), so a busy load does not blame the path.
+export const MATCH_OPEN_TIMEOUT_MS = 10000;
+
+// The game's match socket (wotm_net_transport_web.cpp asks globalThis.wotmMatchSocket for it): a WebSocket on `url` that, when it does
+// not open within `timeoutMs` (or fails first), is dropped and tried once on `alternate`, the same address on the other path. The game
+// sees one socket: it hears of the first path only through the page log, and it sends its Join only on the socket that opened, so a
+// retry is the same member and never a second seat. With no `alternate` it is a plain WebSocket, no timeout. `onFellBack(url)` is told
+// when the other path is the one that opened.
+class MatchSocket {
+  constructor(urls, { WebSocketCtor, timeoutMs, log, onFellBack }) {
+    Object.assign(this, { urls, WebSocketCtor, timeoutMs, log, onFellBack });
+    this.readyState = 0;   // CONNECTING, then 1 OPEN or 3 CLOSED, as a WebSocket's
+    this.binaryTypeValue = 'blob';
+    this.onopen = this.onmessage = this.onclose = this.onerror = null;
+    this.cancel = () => {};
+    this.attempt(0);
+  }
+
+  get binaryType() { return this.binaryTypeValue; }
+  set binaryType(v) {
+    this.binaryTypeValue = v;
+    if (this.ws) this.ws.binaryType = v;
+  }
+
+  attempt(i) {
+    const url = this.urls[i], started = performance.now();
+    const several = this.urls.length > 1;
+    if (several) this.log(`[net] match connection: trying ${url} (${i + 1} of ${this.urls.length})`);
+    let ws;
+    try {
+      ws = new this.WebSocketCtor(url);
+    } catch (e) {
+      if (i + 1 < this.urls.length) return this.next(i, '(could not be made)');
+      throw e;
+    }
+    this.ws = ws;
+    ws.binaryType = this.binaryTypeValue;
+    let open = false;
+    const notOpen = (why) => {
+      if (open || this.ws !== ws) return;
+      this.drop(ws);
+      this.next(i, why);
+    };
+    if (several) this.cancel = patientTimeout(() => notOpen(`within ${this.timeoutMs} ms`), this.timeoutMs);
+    ws.onopen = (e) => {
+      if (this.ws !== ws) return;
+      open = true;
+      this.cancel();
+      this.readyState = 1;
+      if (several) this.log(`[net] match connection: open on ${url} after ${Math.round(performance.now() - started)} ms`);
+      if (i > 0) this.onFellBack?.(url);
+      this.onopen?.(e);
+    };
+    ws.onmessage = (e) => { if (this.ws === ws) this.onmessage?.(e); };
+    ws.onerror = (e) => {
+      if (this.ws !== ws) return;
+      if (!open) return notOpen('(closed)');
+      this.onerror?.(e);
+    };
+    ws.onclose = (e) => {
+      if (this.ws !== ws) return;
+      if (!open) return notOpen('(closed)');
+      this.readyState = 3;
+      this.onclose?.(e);
+    };
+  }
+
+  // the next path, or the end when none is left: one close for the game, as when its socket drops
+  next(i, why) {
+    const url = this.urls[i];
+    if (i + 1 < this.urls.length) {
+      this.log(`[net] match connection: ${url} did not open ${why}; trying ${this.urls[i + 1]} (${i + 2} of ${this.urls.length})`);
+      return this.attempt(i + 1);
+    }
+    this.log(`[net] match connection: ${url} did not open ${why}; no path left`);
+    this.ws = null;
+    this.readyState = 3;
+    this.onerror?.({});
+    this.onclose?.({ code: 1006, wasClean: false });
+  }
+
+  drop(ws) {
+    this.cancel();
+    ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+    try { ws.close(); } catch { /* never opened */ }
+  }
+
+  send(data) {
+    if (this.readyState === 1) this.ws.send(data);
+  }
+
+  close() {
+    const ws = this.ws;
+    this.ws = null;
+    this.readyState = 3;
+    if (ws) this.drop(ws);
+  }
+}
+
+export function openMatchSocket(url, { alternate = '', WebSocketCtor = globalThis.WebSocket, timeoutMs = MATCH_OPEN_TIMEOUT_MS, log = () => {}, onFellBack } = {}) {
+  return new MatchSocket(alternate ? [url, alternate] : [url], { WebSocketCtor, timeoutMs, log, onFellBack });
 }
 
 // Opens a lobby connection on the settled path. `open(url, hello)` makes a lobby client (a socket and `ready`, the promise of its welcome). A

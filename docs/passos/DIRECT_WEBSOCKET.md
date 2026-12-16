@@ -19,8 +19,13 @@ so the Free plan cannot remove it any other way. Whether the direct path is bett
 - Every lobby connection (the open-lobbies list, Host and Join, the report) goes through one helper: a direct connection that is lost before the server welcomes
   it, or says nothing for 3 s, is tried once more on the proxied site; a connection the page closes itself, a refusal from the server and a loss on the proxied
   path are not retried. Before a match starts the direct hostname is probed again at `/match`, just before the game is given its address; if it no longer answers,
-  the match WebSocket goes through the proxied site (the lobby's server is the same one). The game takes one match address, so a `/match` that fails after that
-  point (the game loads for seconds) is not retried by the page: the game's own stall and reconnect messages take over.
+  the match WebSocket goes through the proxied site (the lobby's server is the same one). The game then asks the page for its match socket
+  (`globalThis.wotmMatchSocket`, `web/server_path.js` `openMatchSocket`): one that does not open within `MATCH_OPEN_TIMEOUT_MS` (10 s; the page's own thread
+  stalls do not count), or fails first, is dropped and tried once on the other path, direct or proxied; when that one does not open either, the game hears one
+  close and says so, instead of waiting for the server's 90 s. Each try is a page log line (`[net] match connection: ...`). The game sends its Join only on the
+  socket that opened, so a retry is the same member, never a second seat; a page with one host only (a local page without `?direct=`) gets a plain WebSocket.
+  A match that only opened on the proxied site leaves the direct hostname for the session, as a failed probe does. `node tools/browser_mp_test/match_open_retry.mjs`
+  checks it on a local world with a direct host that holds the game's `/match`.
 - The HELLO says `path=direct|proxied|fallback` (`fallback`: the direct hostname failed and the proxied site took over) and, on the direct path (no
   Cloudflare header there), `country=<XX>`. The page's diagnostics carry `path=`.
 - A page served from this computer can point at servers of its own: `?server=ws://host:port` is the proxied base and `?direct=ws://host:port` the direct one.
