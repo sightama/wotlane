@@ -511,6 +511,8 @@ namespace
                     wotm::mouse::take(mx, my);
                     wotm_sync::scriptedMouse(frames, mx, my);   // with the fixed step it is already in the sampled input
                 }
+                if (wotm_custom::mechaAiming(rdram, mon))   // a Mecha aiming its laser takes the mouse (wotm_mechacam.inc)
+                    mx = my = 0.f;
                 mx *= wotm::orbitturn::kMousePx * sens;
                 my *= wotm::orbitturn::kMousePx * wotm::orbitturn::verticalSensitivity(cam);
                 if (mx != 0.f || my != 0.f)

@@ -568,8 +568,8 @@ namespace wotm_custom
     // The Mecha ("kind": "mecha": tools/mechamon.py's files on Jelly's base; MODS.md, "Mecha"), ported from Yan Moura's (upstream
     // yanm1103). Its rules are wotm::mecha's (wotm_mecha.hpp) and the game structures sit in its guest block. The shot uses Jelly's
     // StateUltraTazer only as the animation script (charge, burst, shut down: the robot's 160/161/162) and timer (+0x2C, 180 frames):
-    // during the burst the original update stays out (no shock beams) and the beam is the boss's (mechaLaser). It aims at the nearest
-    // enemy's chest, player or CPU.
+    // during the burst the original update stays out (no shock beams) and the beam is the boss's (mechaLaser). A CPU aims at the nearest
+    // enemy's chest, a player through the turret camera (wotm_mechacam.inc).
     namespace mc = wotm::mecha;
     constexpr uint32_t kGetHandle = wotm::fn::animationGetHandle__FP11_animHandleUiUiUi, kAnimStart = wotm::fn::animationStart__FG11_animHandleb,
                        kAnimTrans = wotm::fn::animationTransitionInto__FR11_animHandlefii, kAnimPercent = wotm::fn::animationSetToPercent__FG11_animHandlefi;
@@ -599,7 +599,7 @@ namespace wotm_custom
     bool mechaTest()
     {
         static const bool on = [] { const char *e = std::getenv("WOTM_MECHATEST"); return e && *e && *e != '0'; }();
-        return on;
+        return on && !wotm_netstatus::g_active;   // it changes the fight: never in a network match, where the other PCs lack it
     }
     bool isMecha(uint8_t *rdram, uint32_t m)
     {
@@ -607,6 +607,14 @@ namespace wotm_custom
             return false;
         const wotm::mods::Custom *cu = ownFilesCustom(rdram, m);
         return cu && cu->kind == "mecha";
+    }
+    // The slot Mecha `m` already holds (mechaSlot set it up), or -1
+    int findMecha(uint8_t *rdram, uint32_t m)
+    {
+        for (int i = 0; i < mc::kMaxMechas; ++i)
+            if (m && g_mechas[i].m == m && isMecha(rdram, m))
+                return i;
+        return -1;
     }
     void readVec(uint8_t *rdram, uint32_t a, float *v) { std::memcpy(v, rdram + a, 12); }
     void writeVec(uint8_t *rdram, uint32_t a, const float *v)
@@ -625,10 +633,9 @@ namespace wotm_custom
         if (!isMecha(rdram, m))
             return -1;
         const uint32_t cs = READ32(m + kCs) & 0x1FFFFFFFu, ep = cs ? READ32(cs) & 0x1FFFFFFFu : 0;
+        if (const int i = findMecha(rdram, m); i >= 0 && g_mechas[i].ep == ep)
+            return i;
         int slot = -1;
-        for (int i = 0; i < mc::kMaxMechas; ++i)
-            if (g_mechas[i].m == m && g_mechas[i].ep == ep)
-                return i;
         for (int i = 0; i < mc::kMaxMechas && slot < 0; ++i)
             if (g_mechas[i].m == m || !isMecha(rdram, g_mechas[i].m))
                 slot = i;
@@ -666,6 +673,12 @@ namespace wotm_custom
             wotm_coop::callF(rdram, ctx, runtime, kBlendPercent, {b}, {0.5f});
         }
         return slot;
+    }
+    // A player's Mecha aiming its laser through the turret camera (wotm_mechacam.inc): its sticks and mouse turn the aim, not the orbit
+    bool mechaAiming(uint8_t *rdram, uint32_t m)
+    {
+        const int i = findMecha(rdram, m);
+        return i >= 0 && g_mechas[i].aiming;
     }
     void setTurret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int slot)
     {
@@ -751,7 +764,26 @@ namespace wotm_custom
         float mouth[3], aim[3], body;
         readVec(rdram, m + kLocMuzzle, mouth);
         std::memcpy(&body, rdram + mcs + kHeading, 4);
-        if (const uint32_t t = nearestEnemy(rdram, ctx, runtime, m, 1e9f, nullptr))
+        if (s.aiming)   // a player: along the turret camera's aim from its eye (wotm_mechacam.inc), to the first obstacle past the mouth
+        {
+            float bodyAt[3], eye[3], ray[3];
+            readVec(rdram, mcs + kTrans, bodyAt);
+            mc::laserEye(s, bodyAt, mouth, eye);
+            mc::aimDir(s, ray);
+            const float skip = std::fmax(0.f, (mouth[0] - eye[0]) * ray[0] + (mouth[1] - eye[1]) * ray[1] + (mouth[2] - eye[2]) * ray[2]);
+            const float from[3] = {eye[0] + ray[0] * skip, eye[1] + ray[1] * skip, eye[2] + ray[2] * skip};
+            const float far = skip + 2.f * mc::kLaserLen;
+            const float to[3] = {eye[0] + ray[0] * far, eye[1] + ray[1] * far, eye[2] + ray[2] * far};
+            writeVec(rdram, mc::kFrom, from);
+            writeVec(rdram, mc::kTo, to);
+            wotm::guestmem::fill(rdram, mc::kResult, 0, 0x30);
+            wotm_coop::callF(rdram, ctx, runtime, kLos, {mc::kFrom, mc::kTo, mc::kResult, id}, {});
+            if (READ8(mc::kResult))
+                readVec(rdram, mc::kResult + 0x10, aim);
+            else
+                std::memcpy(aim, to, 12);
+        }
+        else if (const uint32_t t = nearestEnemy(rdram, ctx, runtime, m, 1e9f, nullptr))
             readVec(rdram, t + kLocChest, aim);
         else
             mc::aimAhead(mouth, body, aim);
@@ -874,19 +906,22 @@ namespace wotm_custom
                 return;
             }
             WRITE8(m + kSpecialWeapon, 1);
-            if (player >= 0 && READ32(m + kPlayerNum) != 2u && mechaTest())
+            // a player: Triangle+Circle with no enemy needed (they aim through the turret camera, wotm_mechacam.inc)
+            if (player >= 0 && READ32(m + kPlayerNum) != 2u)
             {
-                g_origTazerOK(rdram, ctx, runtime);
+                const uint32_t b = wotm_modes4::call(rdram, ctx, runtime, kPadButtons, {uint32_t(player)});
+                if ((b & (kBtnTriangle | kBtnCircle)) == (kBtnTriangle | kBtnCircle) || mechaTest())
+                    g_origTazerOK(rdram, ctx, runtime);
+                else
+                    ret(ctx, 0);
                 return;
             }
         }
-        const char *what = mecha >= 0 ? "Mecha: laser" : "Jelly: shock";
-        const float reach = mecha >= 0 ? mc::kReach : kTazerReach;
         if (player >= 0 && tazerOwner(rdram, ctx, runtime, m) && READ32(m + kPlayerNum) != 2u)
         {
             const uint32_t b = wotm_modes4::call(rdram, ctx, runtime, kPadButtons, {uint32_t(player)});
             float d = 0.f;
-            const uint32_t target = (b & (kBtnTriangle | kBtnCircle)) == (kBtnTriangle | kBtnCircle) ? nearestEnemy(rdram, ctx, runtime, m, reach, &d) : 0;
+            const uint32_t target = (b & (kBtnTriangle | kBtnCircle)) == (kBtnTriangle | kBtnCircle) ? nearestEnemy(rdram, ctx, runtime, m, kTazerReach, &d) : 0;
             if (!target)
             {
                 const bool pressed = (b & (kBtnTriangle | kBtnCircle)) == (kBtnTriangle | kBtnCircle);
@@ -894,7 +929,7 @@ namespace wotm_custom
                 {
                     float far = 0.f;
                     nearestEnemy(rdram, ctx, runtime, m, 1e6f, &far);
-                    std::fprintf(stderr, "[custom] %s with no enemy within %.0f (nearest at %.0f)\n", what, reach, far);
+                    std::fprintf(stderr, "[custom] Jelly: shock with no enemy within %.0f (nearest at %.0f)\n", kTazerReach, far);
                 }
                 g_tazerHeld[player] = pressed;
                 ret(ctx, 0);
@@ -902,7 +937,7 @@ namespace wotm_custom
             }
             g_origTazerOK(rdram, ctx, runtime);
             if (GPR_U32(ctx, 2))
-                std::fprintf(stderr, "[custom] %s target type %u at %.0f\n", what, READ32(target + kTypeBits) >> 5, d);
+                std::fprintf(stderr, "[custom] Jelly: shock target type %u at %.0f\n", READ32(target + kTypeBits) >> 5, d);
             return;
         }
         g_origTazerOK(rdram, ctx, runtime);

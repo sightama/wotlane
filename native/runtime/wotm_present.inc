@@ -761,6 +761,26 @@ static bool wotmDrawNative(const uint8_t *rdram)
                     drawDamagePopups(S.scene, popCam[v], RW, RH,
                                      Rectangle{static_cast<float>((v & 1) * (RW - VW)), static_cast<float>((v >> 1) * (RH - VH)),
                                                static_cast<float>(viewW(v)), static_cast<float>(VH)});
+        // the Mecha's turret camera reticle (wotm_mechacam.inc): the screen's center is where the laser goes. Only the view on screen (the one
+        // view drawn full screen: this PC's seat when its own view is up, else view 0; none for the chase view), and kept under HIDE HUD (only
+        // photo mode's own hide takes it away)
+        if (const int rv = localView >= 4 ? -1 : ownView ? localView : 0; !split && rv >= 0 && !(freeView.override && freeView.photo && freeView.hideHud))
+            if (const float rw = g_wotmMechaReticle[rv].load(std::memory_order_relaxed); rw > 0.f)
+            {
+                const float cx = RW * 0.5f, cy = RH * 0.5f, r = RH * 0.022f, g = r * 0.45f, t = std::max(2.f, RH / 540.f);
+                const Color col = {255, 90, 40, static_cast<unsigned char>(220.f * rw)}, dark = {0, 0, 0, static_cast<unsigned char>(140.f * rw)};
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    const Color c = pass ? col : dark;
+                    const float th = pass ? t : t + 2.f;
+                    DrawRing({cx, cy}, r - th * 0.5f, r + th * 0.5f, 0.f, 360.f, 48, c);
+                    DrawLineEx({cx - r - g * 2.f, cy}, {cx - r + g, cy}, th, c);
+                    DrawLineEx({cx + r - g, cy}, {cx + r + g * 2.f, cy}, th, c);
+                    DrawLineEx({cx, cy - r - g * 2.f}, {cx, cy - r + g}, th, c);
+                    DrawLineEx({cx, cy + r - g}, {cx, cy + r + g * 2.f}, th, c);
+                }
+                DrawCircleV({cx, cy}, t, col);
+            }
         if (!photoHide)
             wotm_trainview::drawPanel(S.scene, ram, fontTex0, RW, RH);   // training mode: damage panel (empty when off)
         EndTextureMode();

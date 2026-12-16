@@ -114,7 +114,7 @@ SIMULATION = (
     'native/runtime/wotm_live.inc', 'native/runtime/wotm_lms.inc', 'native/runtime/wotm_mainmenu.inc', 'native/runtime/wotm_mapedit.inc',
     'native/runtime/wotm_mapedit_view.inc', 'native/runtime/wotm_menu.inc', 'native/runtime/wotm_modes4.inc',
     'native/runtime/wotm_modifiers.inc', 'native/runtime/wotm_mods.inc', 'native/runtime/wotm_multi.inc',
-    'native/runtime/wotm_narrator.inc', 'native/runtime/wotm_optscreen.inc', 'native/runtime/wotm_orbit.inc',
+    'native/runtime/wotm_mechacam.inc', 'native/runtime/wotm_narrator.inc', 'native/runtime/wotm_optscreen.inc', 'native/runtime/wotm_orbit.inc',
     'native/runtime/wotm_overrides.cpp', 'native/runtime/wotm_pad.inc', 'native/runtime/wotm_padsel.inc',
     'native/runtime/wotm_pausemenu.inc', 'native/runtime/wotm_photo.inc', 'native/runtime/wotm_posix.cpp',
     'native/runtime/wotm_rollback.inc', 'native/runtime/wotm_rumble.inc', 'native/runtime/wotm_save.inc', 'native/runtime/wotm_scene.inc',
