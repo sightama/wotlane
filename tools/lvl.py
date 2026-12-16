@@ -161,6 +161,134 @@ def leaf_points(img, leaf):
     return []
 
 
+def leaf_triangles(img, leaf):
+    """Local triangles [(a, b, c)] of a triangle collision leaf (op 42, a coll_ mesh), else None (also past Surface.TRIS_MAX)."""
+    if img.u32(leaf) & 63 != 42:
+        return None
+    out = []
+    for k in range(min(img.u32(leaf + 4), 256)):
+        o = img.u32(leaf + 8 + 4 * k)
+        vp, npol, nbox = img.u32(o), img.u16(o + 4), img.u16(o + 6)
+        polys = o + 0x18 + 14 * nbox
+        if len(out) + npol > Surface.TRIS_MAX:
+            return None
+        for i in range(npol):
+            out.append(tuple(tuple(img.f32(vp + 12 * img.u8(polys + 8 * i + j) + 4 * c) for c in range(3)) for j in range(3)))
+    return out
+
+
+class Surface:
+    """World triangles of a coll_ mesh (a terrain, a deck, a building's collision), bucketed in XY. A point of a lane is blocked where
+    the mesh's floor passes in a band above it or where its walls close around it (native/wotm_levelpatch.cpp Surface, same
+    arithmetic). Make one with Surface.make, which gives None past the limits below (the path keeps the box rule)."""
+    CELL = 128.0
+    COORD_MAX = 1e6
+    SPAN_MAX = 256                  # buckets a triangle may cover on each axis (32768 units)
+    TRIS_MAX = 65536
+    ENTRIES_MAX = 1 << 20
+    SAMPLES_MAX = 4096              # a segment longer than this many steps is not sampled (segment gives None)
+
+    @classmethod
+    def make(cls, tris):
+        if not tris or len(tris) > cls.TRIS_MAX:
+            return None
+        sf = cls()
+        sf.tris, sf.buckets, sf.walls = tris, collections.defaultdict(list), {}
+        entries = 0
+        for t in tris:
+            if any(not math.isfinite(c) or abs(c) > cls.COORD_MAX for p in t for c in p):
+                return None
+            xs, ys = [p[0] for p in t], [p[1] for p in t]
+            bx0, bx1 = int(math.floor(min(xs) / cls.CELL)), int(math.floor(max(xs) / cls.CELL))
+            by0, by1 = int(math.floor(min(ys) / cls.CELL)), int(math.floor(max(ys) / cls.CELL))
+            if bx1 - bx0 >= cls.SPAN_MAX or by1 - by0 >= cls.SPAN_MAX:
+                return None
+            entries += (bx1 - bx0 + 1) * (by1 - by0 + 1)
+            if entries > cls.ENTRIES_MAX:
+                return None
+            for bx in range(bx0, bx1 + 1):
+                for by in range(by0, by1 + 1):
+                    sf.buckets[(bx, by)].append(t)
+            sf._add_wall(t)
+        return sf
+
+    def _add_wall(self, q):
+        """A triangle steeper than about 76 degrees (normal's z at most a quarter of its length) is a wall: its trace is the pair of
+        corners farthest apart in XY, in a fixed order so the two triangles of a quad give one key; walls[key] = [x1, y1, x2, y2,
+        zmin, zmax]."""
+        ux, uy, uz = q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]
+        vx, vy, vz = q[2][0] - q[0][0], q[2][1] - q[0][1], q[2][2] - q[0][2]
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        nn = nx * nx + ny * ny + nz * nz
+        if not nn > 0.0 or nz * nz > 0.0625 * nn:
+            return
+        a, b, best = 0, 1, -1.0
+        for k in range(3):
+            p, r = q[k], q[(k + 1) % 3]
+            d = (r[0] - p[0]) * (r[0] - p[0]) + (r[1] - p[1]) * (r[1] - p[1])
+            if d > best:
+                best, a, b = d, k, (k + 1) % 3
+        if not best > 0.0:
+            return
+        key = (q[a][0], q[a][1], q[b][0], q[b][1])
+        if (key[2], key[3]) < (key[0], key[1]):
+            key = (key[2], key[3], key[0], key[1])
+        zmin, zmax = min(p[2] for p in q), max(p[2] for p in q)
+        w = self.walls.get(key)
+        if w is None:
+            self.walls[key] = [key[0], key[1], key[2], key[3], zmin, zmax]
+        else:
+            w[4], w[5] = min(w[4], zmin), max(w[5], zmax)
+
+    def inside(self, x, y, z, low, high):
+        """Inside the walls that reach into (z + low, z + high]: a ray to +X crosses an odd number of their traces."""
+        n = 0
+        for x1, y1, x2, y2, zmin, zmax in self.walls.values():
+            if not (zmin < z + high and zmax > z + low) or (y1 > y) == (y2 > y):
+                continue
+            if x1 + (y - y1) * (x2 - x1) / (y2 - y1) > x:
+                n += 1
+        return n % 2 == 1
+
+    def heights(self, x, y):
+        out = []
+        for a, b, c in self.buckets.get((int(math.floor(x / self.CELL)), int(math.floor(y / self.CELL))), ()):
+            d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+            if abs(d) < 1e-9:
+                continue                                    # a vertical triangle: a wall face, no floor height
+            l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d
+            l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d
+            l3 = 1.0 - l1 - l2
+            if min(l1, l2, l3) >= -1e-6:
+                out.append(l1 * a[2] + l2 * b[2] + l3 * c[2])
+        return out
+
+    def blocks(self, x, y, z, low, high, margin=0.0):
+        """True when the floor passes between z + low and z + high at (x, y), or the point is inside the walls there, or either within
+        `margin` of it."""
+        pts = [(x, y)] if margin <= 0 else [(x, y)] + [(x + dx, y + dy) for dx, dy in
+                                                      ((margin, 0), (-margin, 0), (0, margin), (0, -margin))]
+        return any(self.inside(px, py, z, low, high) or any(z + low < h <= z + high for h in self.heights(px, py)) for px, py in pts)
+
+    def segment(self, a, b, low, high, margin=0.0, step=16.0):
+        """Parts [(t0, t1)] of segment a->b (z along it) the surface blocks, sampled every `step` units; None for a segment too long."""
+        dx, dy = b[0] - a[0], b[1] - a[1]       # sqrt of the sum, as the native side: correctly rounded on every machine
+        ln = math.sqrt(dx * dx + dy * dy)
+        if not ln <= step * self.SAMPLES_MAX:
+            return None
+        n = max(1, int(math.ceil(ln / step)))
+        hit = [self.blocks(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, a[2] + (b[2] - a[2]) * i / n, low, high, margin)
+               for i in range(n + 1)]
+        out, start = [], None
+        for i, h in enumerate(hit + [False]):
+            if h and start is None:
+                start = i
+            elif not h and start is not None:
+                out.append((max(0.0, (start - 0.5) / n), min(1.0, (i - 0.5) / n)))
+                start = None
+        return out
+
+
 def aabb(pts):
     return ([min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]) if pts else None
 
@@ -342,6 +470,16 @@ class Stage:
         m = chain_matrix(self.img, p.nodes[:-1], with_scale=False)
         corners = [(x, y, z) for x in (lb[0][0], lb[1][0]) for y in (lb[0][1], lb[1][1]) for z in (lb[0][2], lb[1][2])]
         return [ngp.xform(m, c) for c in corners]
+
+    def path_surface(self, p):
+        """A Surface of a path whose leaf is a triangle mesh (op 42), in the world as path_corners places it, or None."""
+        if any(self.op(n) in (17, 25) for n in p.nodes):
+            return None
+        tris = leaf_triangles(self.img, p.leaf) if p.leaf else None
+        if not tris:
+            return None
+        m = chain_matrix(self.img, p.nodes[:-1], with_scale=False)
+        return Surface.make([tuple(ngp.xform(m, v) for v in t) for t in tris])
 
     # --- placeable objects
     def objects(self):
@@ -575,6 +713,7 @@ GROUND_NODE_TYPES = (0, 3)      # PathNet node types that drive on the ground (c
 PED_MIN_LEN = 30.0              # a pedestrian piece shorter than this after clipping is dropped
 PED_MARGIN = 15.0               # pedestrians: distance kept from a wall (the disc's own segments run right along walls)
 PED_WALL = 40.0                 # pedestrians: a box that rises less than this above the segment is walked over (curbs, pads)
+NET_HEAD = 100.0                # a coll_ mesh this far over a vehicle or pedestrian lane passes over it (a bridge deck)
 NET_NODES = 255                 # PathNet holds 256 nodes; the tool loads at most 255
 
 
@@ -589,14 +728,22 @@ def cut_nets(fps, nets):
 
     def covered(a, b, margin, wall=None):
         out = []
-        for poly, zmin, zmax in fps:
+        for poly, zmin, zmax, surf in fps:
             if max(a[2], b[2]) < zmin - 50.0 or min(a[2], b[2]) > zmax:
                 continue
             if wall is not None and zmax - max(a[2], b[2]) < wall:
                 continue
             iv = seg_in_poly(a, b, poly, margin)
-            if iv:
+            if not iv:
+                continue
+            # a coll_ mesh: only where its floor rises into the lane (a hill, a deck low overhead) or its walls close around it, inside
+            # the part the footprint covers (an open mesh's walls seen from outside it close nothing); a segment too long to sample
+            # keeps the box's part
+            parts = surf.segment(a, b, PED_WALL, NET_HEAD, min(margin, PED_MARGIN)) if surf is not None else None
+            if parts is None:
                 out.append(iv)
+                continue
+            out += [(max(s0, iv[0]), min(s1, iv[1])) for s0, s1 in parts if max(s0, iv[0]) < min(s1, iv[1])]
         return out
 
     def unlink(nodes, i, k):
@@ -884,7 +1031,7 @@ class LevelPatch:
         self.free = []
         self.log = []
         self.redone = {}            # path -> (box, cells, how)
-        self.footprints = []        # (convex XY polygon, zmin, zmax) of every solid box in its new place
+        self.footprints = []        # (convex XY polygon, zmin, zmax, Surface or None) of every solid box in its new place (a Surface: a coll_ mesh, solid only where its triangles are)
         self.fp_index = {}          # path -> its place in footprints (a path redone again, by a scale after a move, replaces its box)
         self.leaf_cache = {}        # (leaf, scale) -> the scaled clone, for the entry being applied
         self.leaf_of = {}           # scaled clone -> the leaf it was cloned from (the one the tree still holds)
@@ -991,7 +1138,7 @@ class LevelPatch:
             wc, how = [ngp.xform(carry, c) for c in corners], "carried"
         bb = aabb(wc)
         if not p.trigger:
-            fp = (hull2d(wc), bb[0][2], bb[1][2])
+            fp = (hull2d(wc), bb[0][2], bb[1][2], self.st.path_surface(p) if how == "rule" else None)
             if pa in self.fp_index:
                 self.footprints[self.fp_index[pa]] = fp
             else:
@@ -1130,6 +1277,8 @@ class LevelPatch:
         return h
 
     def delete(self, h):
+        w = self.weights([h])[h]        # its slots go back: copies made after it can take them
+        self.interactives_used -= w[0] + w[1]
         for pa in self.paths_through(h):
             self.set_cells(pa, set())
             self.stats["paths removed"] += 1
@@ -2000,11 +2149,23 @@ class LevelPatch:
     # its entry in "objects", not to the stage's bare scenery.
     CLEAR_COVER = frozenset((3, 4, 30, 6, 31, 39, 25, 17, 35, 38))
 
+    @staticmethod
+    def found_by_id(head):
+        """A node the game finds by its id (dbProcInteractive) and reads below: a particle texture (0x1B58..0x1C1F, its OBJECT gives the
+        texture), a HUD element, a weapon, a power-up, an end point. Its whole subtree stays with "clear". Not the world root (1), the sky
+        (2, kept apart) or the ids the game skips (0x7D0..0x897)."""
+        i = head >> 18
+        return i > 2 and not 0x7D0 <= i < 0x898
+
+    def clear_keeps(self, n):
+        """The node keeps what hangs below it out of "clear": a cover node or a node the game finds by id."""
+        return self.op(n) in self.CLEAR_COVER or self.found_by_id(self.img.u32(n))
+
     def scenery_plan(self):
         """What `"clear": "scenery"` takes out of the stage: ([(parent, slot)] of the OBJECTs and PART_EMITTERs of the bare scenery,
         [path] of its POLY_COLL and COLL_VOL leaves). Bare means no TRANSLATE, ROTATE, SCALE, SWITCH, DESTRUCTIBLE, INTERACTIVE,
-        CHAR_INSTANCE, ANIM_XFORM, SKEL_BONE or ANIM_SCALE above it and, for the drawing, outside the sky (a GROUP with id 2); a
-        node with an id word (the game finds it by id) stays. The camera triggers (COLL_TRIG) stay."""
+        CHAR_INSTANCE, ANIM_XFORM, SKEL_BONE or ANIM_SCALE above it, no node the game finds by id above it (`found_by_id`) and, for
+        the drawing, outside the sky (a GROUP with id 2); a node with an id word stays. The camera triggers (COLL_TRIG) stay."""
         st, img = self.st, self.img
         slots, seen_slots, seen = [], set(), set()
 
@@ -2017,7 +2178,7 @@ class LevelPatch:
                 if not c or not img.ok(c):
                     continue
                 op = img.u32(c) & 63
-                if op in self.CLEAR_COVER:
+                if op in self.CLEAR_COVER or self.found_by_id(img.u32(c)):
                     continue
                 if op in (0, 22) and not sky and not img.u32(c) >> 6 and s not in seen_slots:
                     seen_slots.add(s)
@@ -2025,12 +2186,12 @@ class LevelPatch:
                 elif op not in (0, 22):
                     walk(c, sky or (op == 1 and st.ident(c) == 2))
         for r in sorted(st.roots):
-            if st.op(r) != 7 and st.op(r) not in self.CLEAR_COVER:
+            if st.op(r) != 7 and st.op(r) not in self.CLEAR_COVER and not self.found_by_id(img.u32(r)):
                 walk(r, st.op(r) == 1 and st.ident(r) == 2)
         paths = []
         for pa in sorted(self.cells):
             p = Path(img, pa)
-            if self.op(p.leaf) in (10, 42) and not any(self.op(n) in self.CLEAR_COVER for n in p.nodes):
+            if self.op(p.leaf) in (10, 42) and not any(self.clear_keeps(n) for n in p.nodes):
                 paths.append(pa)
         return slots, paths
 
@@ -2137,6 +2298,7 @@ class LevelPatch:
             a, b = self.interactives_before, self.interactives()
             self.log.append("interactives: %d of %d before the patch, %d after (%d taken at load, %d debris pickups at most, "
                             "%d spare)" % (sum(a), INTERACTIVES, sum(b), b[0], b[1], b[2]))
+            self.interactives_used = sum(b)     # the count by entry is an upper bound (a copy reached twice); the props start here
 
     MAX_PROP_CHAINS = 1024
 
@@ -2310,6 +2472,7 @@ class LevelPatch:
         have = objs = None
         made, summary = [], []          # made: (T|R, model root, chains)
         reserve_group = 0x20 + 4 + 15
+        iu_start = self.interactives_used
         for name in order:
             ents = models[name]
             top = self.arena_top()
@@ -2523,7 +2686,7 @@ class LevelPatch:
                     self.w32(pa + 0x24 + 4 * i, n)
                 wc = st.path_corners(Path(img, pa))
                 bb = aabb(wc)
-                self.footprints.append((hull2d(wc), bb[0][2], bb[1][2]))
+                self.footprints.append((hull2d(wc), bb[0][2], bb[1][2], st.path_surface(Path(img, pa))))
                 for i in range(3):
                     self.wf32(pa + 4 * i, bb[0][i])
                     self.wf32(pa + 0xC + 4 * i, bb[1][i])
@@ -2533,6 +2696,8 @@ class LevelPatch:
                 self.stats["prop paths"] += 1
             self.stats["props"] += 1
         self.log.append("props: %s; %d bytes of the arena" % (", ".join(summary), self.arena_top() - start))
+        self.log.append("interactives: %d of %d with the props (%d destructible props, one slot each)" % (
+            self.interactives_used, INTERACTIVES, self.interactives_used - iu_start))
 
     def apply_peds(self, patch, nets):
         """The patch's "peds" (docs/guides/MODS.md, "Level patches"), after "objects" and before cut_nets: "segments" replaces the

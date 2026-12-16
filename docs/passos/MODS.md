@@ -296,10 +296,18 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   streets or one parked until a monster picks it up.
 - `names` (`{"<handle>": "Hotel"}`, beside `objects`) and `name` in a copy: labels for the level editor; the game ignores them.
 - A copy takes its entry's `hp`, `scale` and `traffic` unless it names its own. Copies cost arena bytes (4 MB for the whole patch) and
-  slots in the game's table of breakable objects (1024); an entry whose copies do not fit is skipped before anything is written.
+  slots in the game's table of breakable objects (1024); an entry whose copies do not fit is skipped before anything is written. A
+  deleted object gives its slots back, so copies after it can take them. The log prints the table's use after the entries
+  (`interactives: 348 of 1024 before the patch, 358 after (...)`) and, with props, the total that counts the destructible props too
+  (`interactives: 926 of 1024 with the props (568 destructible props, one slot each)`).
 - Objects that sit on a building (roof tanks, items on its sidewalk) are pickups of their own: move or delete them in the same patch.
 - Traffic and pedestrians follow their own paths, never the collision, so the patch cuts those paths around each collision box in its
-  new place: a vehicle link whose lane crosses a box is removed both ways, and a pedestrian segment keeps its free parts.
+  new place: a vehicle link whose lane crosses a box is removed both ways, and a pedestrian segment keeps its free parts. A box
+  whose leaf is a triangle mesh (`POLY_COLL`: a prop's `coll_*` mesh, and every stock building's collision) cuts by its triangles
+  instead: a lane point is blocked where the mesh's floor passes 40 to 100 units above it (a hill, a deck low overhead) or where
+  the point is inside its walls (triangles steeper than about 76 degrees reaching into that band, closed around the point). Flat
+  ground, a gentle slope and a bridge deck over the lane cut nothing; a building cuts. A mesh past 65536 triangles, with a
+  coordinate past 1e6 or a triangle over 256 cells of 128 units, keeps the box rule. `lvl.py` and the game use the same rule.
 - `peds` (beside `objects`): the stage's pedestrians.
   ```json
   "peds": {
@@ -335,6 +343,10 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   - **Destructible props and smoke:** `state1_*`..`state3_*` meshes make a multi-state destructible prop (`--strength 1..5`: 10, 50,
     100, 150 or 250 hit points; one Interactives slot per placed instance), `state<N>_debris_*` throws debris chunks (`ActDebris`), and
     `state<N>_smoke*` empties add per-instance `PART_EMITTER` smoke nodes (up to 8 per state).
+  - **The stage's own buildings as props:** in the level editor's palette, Shift+click (or Shift+Enter) on a breakable building of
+    the open stage builds it as a prop of the mod instead of a copy (`tools/lvlorig.py` with `keep_tex`): its materials keep
+    `tex<N>`, so it draws with the stage's own textures (`origin.stageTextures` in its `prop.json`) and takes a few tens of KB of the
+    arena and one Interactives slot per instance, where a copy takes its load and its debris pickups (3 to 5 for a building).
   - **Sky:** `"sky": true` replaces the stage's sky dome `OBJECT`s (id 2, outside the cloud `CHAR_INSTANCE`), and `"sky": "clouds"`
     replaces the cloud layer under the sky's `CHAR_INSTANCE` (no `pos`, non-destructible models only).
   - Refused cleanly with a `[levels]` line and no arena bytes kept: a missing model or one built for another stage, a `texId` absent
@@ -344,7 +356,9 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   200 units. The game collides, shoots and sees only inside the grid. It runs before the entries.
 - `walls` (beside `objects`): `"walls": "off"` turns the stage's invisible boundary walls off (CENTRAL and VEGAS have four, CAPITOL two).
 - `clear` (beside `objects`): `"clear": "scenery"` takes the stage's bare scenery out (what has no handle: the ground, streets, scenery
-  blocks), the base of a stage built from scratch. It runs first.
+  blocks), the base of a stage built from scratch. It runs first. What hangs under a node the game finds by its id stays whole: the
+  particle textures (GROUPs 0x1B58..0x1C1F, whose first OBJECT gives the pedestrians' and the dust's texture), HUD elements,
+  weapons, power-ups and end points.
 - `bigMap` and `view` (beside `objects`; this fork's keys, which `lvl.py` and the level editor ignore): `"bigMap": true` asks for the big
   map's moved tables (`native/wotm_bigmap.hpp`, `WOTM_BIGMAP`), and `"view": {"farClip": 12000, "fog": [3000, 9000], "fogMaxVal": 96}`
   sets the draw distance and the fog in world units (the fog's start and end, and its top value, 1 to 255); a field left out keeps the
