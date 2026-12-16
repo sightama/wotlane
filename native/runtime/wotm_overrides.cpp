@@ -177,6 +177,7 @@ std::atomic<uint32_t> g_wotmCheatKill{0};
 #include "wotm_vu0_native.h"   // wotmVu0UseBase, for WOTM_SIMAB (wotm_simab.inc)
 std::atomic<bool> g_wotmFreeCam{false};
 std::atomic<uint32_t> g_wotmFxTint[100];   // each fx[i]'s "fireColor"/"shotColor" tag (wotm_custom.inc writes, Particles::tintTags reads)
+std::atomic<float> g_wotmMechaReticle[4];   // the Mecha's turret camera reticle per view, 0..1 (wotm_mechacam.inc writes, wotm_present.inc draws)
 std::atomic<bool> g_wotmFreeCamPad{false};
 std::mutex g_wotmFreeCamM;
 WotmFreeCamPose g_wotmFreeCamPose;
@@ -1962,6 +1963,7 @@ namespace
     }
 }
 #include "wotm_orbit.inc"   // modern (orbit) camera: hooks called by the free camera and lock-on ones, below
+#include "wotm_mechacam.inc"   // the Mecha's turret camera and aim (after the orbit: it takes the camera settings from it)
 namespace
 {
     // Free camera (F5, wotm_freecam.h). View 0's _cs (viewInfo[0], the same one the game camera moves) gets the pose at two
@@ -2010,7 +2012,10 @@ namespace
         orbit::pre(rdram);   // modern camera (wotm_orbit.inc)
         g_origCamerasUpdateFree(rdram, ctx, runtime);
         if (ctx->pc == ra)
+        {
             orbit::post(rdram, ctx, runtime);
+            mechacam::camera(rdram);   // the Mecha's turret camera, on top of the game's and the orbit's
+        }
         freeCamWrite(rdram);
     }
 
@@ -2242,6 +2247,9 @@ namespace
     void interpretInputsLockToggle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t pf = GPR_U32(ctx, 4) & 0x1FFFFFFFu, gp = GPR_U32(ctx, 5) & 0x1FFFFFFFu;
+        // the Mecha's laser (wotm_mechacam.inc): both sticks become its aim and reach the game and the orbit zeroed
+        if (ctx->pc == kInterpretInputs)
+            mechacam::input(rdram, pf, gp);
         // modern camera (wotm_orbit.inc): screen-relative config and right stick for orbiting, before lock-on reads +0x16E4
         const int orbitSlot = ctx->pc == kInterpretInputs ? orbit::inputEnter(rdram, pf, gp) : -1;
         // target switch requested from the keyboard (Tab, R, mouse wheel; wotm_mouse.hpp): with a locked target, with or without toggle lock-on. Not in a

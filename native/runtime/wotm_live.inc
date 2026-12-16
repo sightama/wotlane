@@ -187,6 +187,7 @@ bool wotmHoldGame(bool hold);  // wotm_foto.inc: holds the EE thread at the fram
 #include <filesystem>
 #include "wotm_freecam.inc"   // debug free camera (F5)
 extern std::atomic<uint32_t> g_wotmFxTint[100];   // wotm_overrides.cpp: each fx[i]'s "fireColor"/"shotColor" tag (wotm_custom.inc writes)
+extern std::atomic<float> g_wotmMechaReticle[4];   // wotm_overrides.cpp: the Mecha's turret camera reticle per view (wotm_mechacam.inc writes)
 static const bool g_wotmFxTintLinked = (wotm::Particles::tintTags = g_wotmFxTint, true);
 
 // The most common vertex color of the first OBJECT under `node` (through GROUP/TRANSLATE/MATRIX/SCALE), as 0x01BBGGRR; 0 = no mesh.

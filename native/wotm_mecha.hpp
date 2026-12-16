@@ -4,6 +4,7 @@
 
 #include "wotm_detmath.hpp"
 #include "wotm_guestmem.hpp"
+#include "wotm_orbitturn.hpp"   // kMousePx: the mouse turns the aim as it turns the orbit camera
 #include "wotm_stagemap.hpp"   // kReserve: the block sits above the stage map reserve
 
 #include <cmath>
@@ -36,7 +37,7 @@ constexpr uint32_t kFrom = kScratch, kTo = kScratch + 0x10u, kResult = kScratch 
 // shield drops for kShieldDownFrames (full damage, no laser) and then raises (kShieldRaiseFrames until the glow loop).
 constexpr uint32_t kShieldDownFrames = 240, kShieldRaiseFrames = 30;
 constexpr float kShieldDamage = 0.25f;
-constexpr float kLaserLen = 4000.f, kReach = 2500.f;   // the beam's length; the nearest enemy a player needs to start it
+constexpr float kLaserLen = 4000.f;   // the beam's length
 constexpr float kLaserDamage = 0.4f, kLaserPush = 6.f, kBuildingCredit = 0.3f;   // per frame (the boss: 0.5 / 5 / 0.16)
 constexpr float kPi = 3.14159265f;
 
@@ -147,7 +148,6 @@ inline void aimAhead(const float *mouth, float heading, float *aim)
 // the camera settings that travel in their per-frame input (wotm_mechacam.inc), so every PC aims a player's laser alike.
 constexpr float kAimYawRate = 0.03f, kAimPitchRate = 0.022f;   // radians per frame at full tilt and sensitivity 5
 constexpr float kAimPitchMin = -1.1f, kAimPitchMax = 0.35f;
-constexpr float kMousePx = 0.0025f;                             // radians per pixel at sensitivity 5 (as the orbit camera's)
 constexpr float kCamUp = 220.f, kCamRate = 1.f / 12.f;          // the eye above the mouth; the camera eases in and out in 12 frames
 
 // A stick (each axis -1..1) past a 0.2 dead zone, rescaled so full tilt stays 1
@@ -184,8 +184,8 @@ inline void aimStick(Mecha &s, float sx, float sy, float sens, float vsens)
 // One frame of the mouse (pixels; y down): up looks up, like the stick
 inline void aimMouse(Mecha &s, float mx, float my, float sens, float vsens)
 {
-    s.aimHead += mx * kMousePx * sens;
-    s.aimPitch -= my * kMousePx * vsens;
+    s.aimHead += mx * orbitturn::kMousePx * sens;
+    s.aimPitch -= my * orbitturn::kMousePx * vsens;
     aimClamp(s);
 }
 // The aim's unit direction
