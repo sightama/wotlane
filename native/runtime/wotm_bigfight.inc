@@ -12,6 +12,7 @@ namespace wotm_bigfight
 
     bf::Fight g_fight;   // on in a fight of more than 8 monsters: the file table, the evaluator copy, the 16th row, the costumes
     bool g_on = false;   // g_fight.on, for the hooks
+    bool g_memPool = false;   // the global memory stack is on the big-map pool (wotm_bigmap.inc memClearTapped sets it): reads into it are the game's
     // Past-16 slots (D8 step 3/4): EnemyInfo [30][29], Ai::m_opponents (15 nearest), Past16Costumes (29 AI-path entries),
     // and ExtraHighlights (slots 16..29) hooks are active.
     constexpr bool kPast16WidenedTables = true;
@@ -753,7 +754,8 @@ namespace wotm_bigfight
         const uint32_t sectors = GPR_U32(ctx, 5), buf = GPR_U32(ctx, 6);
         const uint32_t a = buf & 0x1FFFFFFFu, cap = bf::spillCap(PS2_RAM_SIZE);
         const bool tables = g_on && bf::readReachesTables(buf, sectors);
-        const bool past = (g_on || a >= wotm::guestmem::kLayoutTop) && bf::readPastSpillCap(buf, sectors, PS2_RAM_SIZE);
+        const bool past = (g_on || a >= wotm::guestmem::kLayoutTop) && bf::readPastSpillCap(buf, sectors, PS2_RAM_SIZE) &&
+                          !(g_memPool && bf::readInMemPool(buf, sectors));
         if (!tables && !past)
         {
             g_origCdRead(rdram, ctx, runtime);

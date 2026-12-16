@@ -55,13 +55,25 @@ Building copies alone cannot pass 1024 on CENTRAL:
 - Cars (one slot each, no static collision) fill the rest. Free spots are tested against each collision path's convex hull, not
   its box, which would close the streets beside every rotated building.
 
-The number of driving cars is a parameter (`--driving`, default 40), refused past 44 because of a limit found here:
-- With 16 monsters, 45 or more extra driving cars crash the fight at its start. That is 80 traffic cars with the stage's own 35.
-  The game calls a null pointer from `AiActionGroup::update` (0x1034D0), and the EE's main thread stops.
-- 44 run. With 8 monsters, 100 extra (135 in all) run.
-- The cause: the fight's setup allocates from the global memory stack (`MemoryStack::global`, a 512 KB pool at 0x800E90..0x880E90)
-  for every monster and traffic car, and nothing checks its end. At fight frame 0, `low` stands at 0x880E60 with 44 extra cars (48
-  bytes left) and at 0x880F60 with 45 (0xD0 past the end), over the data that follows. The fix is its own change.
+The number of driving cars is a parameter (`--driving`, default 40, at most 100). A limit found here set it:
+- With 16 monsters, 45 or more extra driving cars crashed the fight at its start. That is 80 traffic cars with the stage's own 35.
+  The game called a null pointer from `AiActionGroup::update` (0x1034D0), and the EE's main thread stopped. 44 ran; with 8 monsters,
+  100 extra (135 in all) ran.
+- The cause: a fight's setup allocates from the global memory stack (`MemoryStack::global`, which `g_mem` points at, a 512 KB pool at
+  0x800E90..0x880E90) for its monsters and traffic cars, 0x100 bytes more per driving car, and nothing checks the pool's end. RAM
+  dumps of frame 0 (`WOTM_STATEDUMP`) put `low` at 0x880E60 with 44 extra cars (48 bytes left) and at 0x880F60 with 45 (0xD0 past
+  the end, over the data that follows). The other crash seen, an indirect call from 0x102DDC, had its object register at 0x880F10,
+  just past the pool.
+- The fix (`native/wotm_bigmap.hpp` `memStackPool`, `wotm_bigmap.inc` `memClearTapped`):
+  - while the big-map gate is armed or on, `MemoryStack::clear` of the global stack (before each fight's database load) gives it
+    1 MB at 0x6D00000, under the big arena (the spilled files stop under it);
+  - the rollback snapshot keeps that pool, and the disc-read guard lets reads into it through (buffers the game takes from it);
+  - stock fights keep the retail pool, and the stock 8- and 16-monster fights are identical to before on the 64 and 128 MB builds
+    (`tools/fight_ab.sh`: every frame and the whole RAM at frame 1200).
+- With the fix, 45 and 100 extra cars run at 16 monsters (about 16 ms of CPU per fight frame). At 100 the pool holds about 526 KB,
+  498 KB free. Rollback's synctest there: 1200 checks, no mismatch.
+- The cap of 100 is what was run, about half the pool's room. It is also more than CENTRAL's traffic net takes (94 at
+  `--drive-gap 50`).
 
 Copy CPU, offline and headless (`tools/headless_cost.sh`, the 128 MB `build_server`, every seat under the AI, 30 Hz; process CPU per
 fight frame, median):

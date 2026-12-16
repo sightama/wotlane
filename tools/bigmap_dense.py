@@ -20,7 +20,7 @@ the streets beside a rotated building), and against the building copies' boxes.
    every lane and clear of every collision path, until the Interactives (lvl.LevelPatch.interactives: slots at load, debris pickups
    at most, the spare) reach --target.
 Every copy keeps 61 units (SPAWN_GAP, what the stage's own cars keep) from the respawn points (PTS/<STAGE>.SPT), and --driving is at
-most 44 (MAX_DRIVING: more overflow the global memory stack at a 16-monster fight's start).
+most 100 (MAX_DRIVING: what was run at 16 monsters, about half the global memory stack's big-map pool).
 The target must pass 1024 (a 64 MB game's table) and stay within 2048 (the big-map gate's). The result is checked by applying it with
 lvl.py on the big arena: every copy placed, the counts, the collision. Prints the counts; exit 1 when the target is not reached or the
 check fails. Deterministic: the same disc and options give the same file.
@@ -38,9 +38,11 @@ import lvl  # noqa: E402
 GROUND_Z = 10.0
 CAR_HALF = 30.0   # half the side of the square a car is kept in (the car pickups have no static collision of their own)
 SPAWN_GAP = 61.0  # the least distance from a respawn point (PTS/<STAGE>.SPT) to a copy: CENTRAL's own cars keep 61 or more
-# Extra driving cars a 16-monster fight takes: at 45 the fight's setup runs MemoryStack::global (512 KB) past its end, and a corrupted
-# AiActionGroup calls a null pointer (docs/investigacoes/2026-12-16/bigmap-trial-stage/README.md)
-MAX_DRIVING = 44
+# Extra driving cars the patch may ask for. A fight's setup takes 0x100 bytes of the global memory stack per traffic car; the retail
+# 512 KB ran out at 45 extra in a 16-monster fight, and a big map now gives the stack 1 MB (wotm_bigmap.hpp memStackPool): at 100
+# extra and 16 monsters it holds about 526 KB, about 498 KB free (room for some 1900 more). 100 is more than CENTRAL's traffic net
+# takes (94 at --drive-gap 50) and was run at 16 monsters (docs/investigacoes/2026-12-16/bigmap-trial-stage/README.md)
+MAX_DRIVING = 100
 
 
 def box_of(st, paths):
@@ -217,7 +219,7 @@ def main(argv=None):
     ap.add_argument("--disc", default=os.path.join(os.path.dirname(HERE), "disc"))
     ap.add_argument("--stage", default="CENTRAL")
     ap.add_argument("--target", type=int, default=1050, help="Interactives to reach: over 1024, at most 2048 (default 1050)")
-    ap.add_argument("--driving", type=int, default=40, help="cars copied onto the traffic net, driving (default 40: with 16 monsters, 45 or more crash the fight)")
+    ap.add_argument("--driving", type=int, default=40, help="cars copied onto the traffic net, driving (default 40, at most 100)")
     ap.add_argument("--buildings", type=int, default=20, help="building copies at most (default 20); cars take the rest")
     ap.add_argument("--step", type=float, default=40.0, help="the buildings' free-ground lattice, in units (default 40)")
     ap.add_argument("--margin", type=float, default=24.0, help="the gap kept around every collision box (default 24)")
@@ -229,8 +231,8 @@ def main(argv=None):
     if not lvl.INTERACTIVES < a.target <= lvl.INTERACTIVES_BIG:
         ap.error("--target must pass %d and stay within %d" % (lvl.INTERACTIVES, lvl.INTERACTIVES_BIG))
     if not 0 <= a.driving <= MAX_DRIVING:
-        ap.error("--driving takes 0 to %d: with 16 monsters, %d or more extra driving cars run the global memory stack "
-                 "(MemoryStack::global, 512 KB) past its end at the fight's start and the fight crashes" % (MAX_DRIVING, MAX_DRIVING + 1))
+        ap.error("--driving takes 0 to %d: past that no 16-monster fight was run, and the global memory stack's big-map pool "
+                 "(1 MB) leaves about half free at %d" % (MAX_DRIVING, MAX_DRIVING))
     patch, total, counts = plan(lvl.Stage(a.stage, a.disc), a.disc, a)
     n = sum(len(e["copies"]) for e in patch["objects"])
     placed, after, ok, log = check(lvl.Stage(a.stage, a.disc), patch)

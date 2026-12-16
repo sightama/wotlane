@@ -39,8 +39,17 @@ def main():
     assert not bigmap_dense.clear_of(spawns, (30.0, 40.0), 61.0)           # 50 from the first
     assert bigmap_dense.clear_of(spawns, (0.0, 61.0), 61.0)
     assert bigmap_dense.clear_of([], (0.0, 0.0), 61.0)
-    # driving cars past the 16-monster limit are refused before the disc is read (the global memory stack overflows at 45)
-    for bad in ("45", "100", "-1"):
+    # driving cars past the cap are refused before the disc is read; 45 to 100, which overflowed the retail global memory stack in a
+    # 16-monster fight, pass the check now that a big map gives the stack 1 MB (wotm_bigmap.hpp memStackPool)
+    for good in ("45", "100"):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                bigmap_dense.main(["--disc", "/nonexistent", "--driving", good])
+        except SystemExit as e:
+            raise AssertionError("--driving %s was refused (exit %s)" % (good, e.code))
+        except (OSError, ValueError):
+            pass   # past the check: the disc it then reads is missing
+    for bad in ("101", "1000", "-1"):
         err = io.StringIO()
         try:
             with contextlib.redirect_stderr(err):
@@ -49,7 +58,7 @@ def main():
             assert e.code == 2, (bad, e.code)
         else:
             raise AssertionError("--driving %s was taken" % bad)
-        assert "--driving takes 0 to 44" in err.getvalue(), err.getvalue()
+        assert "--driving takes 0 to 100" in err.getvalue(), err.getvalue()
 
     # the shipped dense CENTRAL: disabled, a big map once enabled, and enough copies to pass a 64 MB game's 1024 Interactives
     mods = os.path.join(os.path.dirname(HERE), "mods")
@@ -60,7 +69,7 @@ def main():
     copies = [c for e in patch["objects"] for c in e["copies"]]
     driving = [c for c in copies if c.get("traffic") is True]
     assert STOCK_INTERACTIVES + len(copies) > 1024, len(copies)            # every copy here takes one slot or more
-    assert len(driving) == 40, len(driving)                                # the default: 16-monster fights crash past 44
+    assert len(driving) == 40, len(driving)                                # the default
     assert all(set(e) == {"handle", "from", "copies"} for e in patch["objects"])
     assert bigmap_stages.big_map_stages(mods) == []
     with tempfile.TemporaryDirectory() as root:
@@ -72,6 +81,8 @@ def main():
         spts = [p["pos"][:2] for p in bigmap_dense.lvl.stage_points(disc, "CENTRAL")["SPT"]]
         near = [c["pos"] for c in copies if not bigmap_dense.clear_of(spts, c["pos"][:2], bigmap_dense.SPAWN_GAP)]
         assert not near, near[:3]
+    else:
+        print("test_bigmap_dense: SKIPPED the respawn-point check: no disc at %s (PTS/CENTRAL.SPT)" % disc)
     print("test_bigmap_dense: ok")
 
 

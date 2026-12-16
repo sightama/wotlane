@@ -13818,8 +13818,8 @@ TEST(bigfight_past16_table_layout_and_address_helpers)
     CHECK(bf::kExtraTablePageEnd == 0x7FE0000u);
     CHECK(bf::kExtraWindowLo == bf::kExtraSlots - bf::kSlotStride - 0xB80u);
     // spilled files stop under the level patch's big arena (wotm_levelpatch.hpp kBigArena), which ends at the super map tables
-    CHECK(bf::kSpillLimit == std::min({wotm::levelpatch::kBigArena, wotm::bigmap::kBase, bf::kExtraWindowLo & ~0xFFFu}));
-    CHECK(bf::spillCap(128u << 20) == wotm::levelpatch::kBigArena && wotm::levelpatch::kBigArenaEnd == wotm::bigmap::kBase);
+    CHECK(bf::kSpillLimit == std::min({wotm::bigmap::kMemPool, wotm::levelpatch::kBigArena, wotm::bigmap::kBase, bf::kExtraWindowLo & ~0xFFFu}));
+    CHECK(bf::spillCap(128u << 20) == wotm::bigmap::kMemPool && wotm::bigmap::kMemPool + wotm::bigmap::kMemPoolBytes == wotm::levelpatch::kBigArena && wotm::levelpatch::kBigArenaEnd == wotm::bigmap::kBase);
     CHECK(bf::slotAddr(kGame, 0) == kGame + 0xB80u);
     CHECK(bf::slotAddr(kGame, 15) == kGame + 0xB80u + 15u * bf::kSlotStride);
     CHECK(bf::slotAddr(kGame, 16) == bf::kExtraSlots);
@@ -13864,6 +13864,18 @@ TEST(bigmap_tables_sit_above_every_spilled_file_and_under_the_past16_window)
     CHECK(bm::interactiveSlots(false) == 1024u && bm::interactiveSlots(true) == 2048u);
     CHECK(bm::interactiveSlots(true) - 1u == 0x7FFu);   // the highest id _hierhead::id2 (11 bits) holds
     CHECK(bm::texIdCount(false) == 1000u && bm::texIdCount(true) == 4096u);
+}
+
+// The global memory stack's pool: the retail 512 KB with the gate off; with it on, 1 MB above the 64 MB layout, under the big arena and
+// above every spilled file, since a 16-monster fight with 80 traffic cars runs the retail pool past its end at its setup
+TEST(bigmap_memstack_pool_is_retail_off_and_a_bigger_one_above_the_spill_on)
+{
+    const bm::Pool off = bm::memStackPool(false), on = bm::memStackPool(true);
+    CHECK(off.start == 0x800E90u && off.end == 0x880E90u);   // MemoryStack::globalPool, 0x80000 bytes
+    CHECK(on.end - on.start == 0x100000u && on.end - on.start > off.end - off.start);
+    CHECK(on.start >= wotm::guestmem::kLayoutTop && on.end <= wotm::levelpatch::kBigArena);
+    CHECK(bf::kSpillLimit <= on.start && bf::spillCap(0x8000000u) <= on.start);
+    CHECK(on.start % 16u == 0u);
 }
 
 TEST(bigmap_gate_arms_only_with_room_and_changes_at_a_stage_load)
@@ -14336,6 +14348,13 @@ TEST(bigfight_spill_cap_protects_extra_table_and_downward_step_window)
     CHECK(bf::readPastSpillCap(bf::kExtraSlots, 1u, k128M));
     CHECK(!bf::readPastSpillCap(k64M - 2048u, 1u, k64M));
     CHECK(bf::readPastSpillCap(k64M - 2048u, 2u, k64M));
+
+    // a read into the global memory stack's big-map pool (a buffer the game took from it, wotm_bigmap.hpp memStackPool) lies past the
+    // spill cap but is the game's own: it is allowed when it stays inside the pool, KSEG bits aside
+    const uint32_t pool = wotm::bigmap::kMemPool, poolEnd = pool + wotm::bigmap::kMemPoolBytes;
+    CHECK(bf::readInMemPool(pool, 1u) && bf::readInMemPool(poolEnd - 2048u, 1u) && bf::readInMemPool(0x20000000u | pool, 2u));
+    CHECK(!bf::readInMemPool(poolEnd - 2048u, 2u));   // runs into the big arena
+    CHECK(!bf::readInMemPool(pool - 2048u, 2u) && !bf::readInMemPool(bf::kSpillLimit - 2048u, 1u));
 
     // FileTable::add enforces kSpillLimit on spilled files (rounded end included) in 128 MB RAM
     std::vector<uint8_t> ram(k64M, 0u);

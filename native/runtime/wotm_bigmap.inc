@@ -150,8 +150,36 @@ namespace wotm_bigmap
         g_origDbInitDb(rdram, ctx, runtime);
     }
 
+    // MemoryStack::clear(this) of the global stack (MemoryStack::global, before each fight's database load, TheGame::InitBeforeDbLoad):
+    // its start and end become the pool for the fight to come (bm::memStackPool: 1 MB above the layout while the gate is armed or on,
+    // the retail 512 KB otherwise), and clear rebuilds low, mark and the high end from them. Stock fights keep the retail pool
+    PS2Runtime::RecompiledFunction g_origMemClear = nullptr;
+    bool g_bigPool = false;
+
+    void memClearTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::clear__11MemoryStack && GPR_U32(ctx, 4) == wotm::sym::x_11MemoryStack_global)
+        {
+            const bool big = g_gate.armed || g_gate.active;
+            const bm::Pool pool = bm::memStackPool(big);
+            const uint32_t self = wotm::sym::x_11MemoryStack_global;
+            wotm::guestmem::put<uint32_t>(rdram, self + 0x0, pool.start);   // start
+            wotm::guestmem::put<uint32_t>(rdram, self + 0xC, pool.end);     // end
+            if (big != g_bigPool)
+                std::fprintf(stderr, "[bigmap] the global memory stack: %u KB at 0x%07X\n", (pool.end - pool.start) >> 10, pool.start);
+            g_bigPool = big;
+            wotm_bigfight::g_memPool = big;
+        }
+        g_origMemClear(rdram, ctx, runtime);
+    }
+
+    // whether the global memory stack is on the big-map pool (the rollback snapshot keeps it then: wotm_rollback.inc)
+    bool bigPool() { return g_bigPool; }
+
     void install(PS2Runtime &runtime)
     {
+        if ((g_origMemClear = runtime.lookupFunction(wotm::fn::clear__11MemoryStack)))
+            runtime.registerFunction(wotm::fn::clear__11MemoryStack, &memClearTapped);
         if ((g_origDbInitDb = runtime.lookupFunction(wotm::fn::dbInitDb__FP9_dbheader10_vramAddrs)))
             runtime.registerFunction(wotm::fn::dbInitDb__FP9_dbheader10_vramAddrs, &dbInitDbTapped);
         if ((g_origExit = runtime.lookupFunction(wotm::fn::exit)))
