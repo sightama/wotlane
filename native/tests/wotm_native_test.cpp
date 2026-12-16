@@ -1784,6 +1784,32 @@ namespace
         CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
     }
 
+    // a parked fight's game has its starters as players (WOTM_NETPARK=<n>): a seat of theirs is its own game slot, and the pad seats after
+    // them are the game's AIs, which TheGame keeps from slot 4 on. With 4 players every seat is its own slot
+    TEST(seat_slots_follow_the_games_players)
+    {
+        namespace st = wotm::seats;
+        CHECK(st::slotOfSeat(0, 1) == 0 && st::slotOfSeat(1, 1) == 4 && st::slotOfSeat(7, 1) == 10);
+        CHECK(st::slotOfSeat(1, 2) == 1 && st::slotOfSeat(2, 2) == 4 && st::slotOfSeat(3, 3) == 4);
+        bool same = true, back = true;
+        for (int seat = 0; seat < 16; ++seat)
+            same = same && st::slotOfSeat(seat, 4) == seat;
+        for (int players = 1; players <= 4; ++players)
+            for (int seat = 0; seat < players + 12; ++seat)
+                back = back && st::seatOfSlot(st::slotOfSeat(seat, players), players) == seat;
+        CHECK(same && back);
+        CHECK(st::seatOfSlot(2, 1) == -1 && st::seatOfSlot(3, 3) == -1);   // a player slot the game does not have
+        CHECK(st::slotOfSeat(-1, 1) == -1 && st::seatOfSlot(-1, 1) == -1);
+    }
+
+    // WOTM_NETPARK=<n> (1 to 4) is the game's players; unset or anything else, the game's usual 4
+    TEST(seat_game_players_come_from_the_park_variable)
+    {
+        namespace st = wotm::seats;
+        CHECK(st::gamePlayers(nullptr) == 4 && st::gamePlayers("") == 4 && st::gamePlayers("0") == 4 && st::gamePlayers("5") == 4);
+        CHECK(st::gamePlayers("1") == 1 && st::gamePlayers("2") == 2 && st::gamePlayers("4") == 4);
+    }
+
     // the seats are host state a snapshot holds: plain bytes with no padding
     TEST(seat_is_plain_bytes)
     {
@@ -12503,6 +12529,28 @@ TEST(voicepos_reads_each_slots_position_from_its_cs)
     CHECK(f.cam.ok && f.cam.pos[0] == 10.f);
 }
 
+// a parked fight whose game has one player (WOTM_NETPARK=1): seat i's position is its monster's, the AIs' from slot 4 (the page's
+// seat i is the cells' slot i)
+TEST(voicepos_reads_the_seats_of_a_game_with_one_player)
+{
+    namespace vp = wotm::voicepos;
+    namespace mr = wotm::matchresult;
+    FakeRam ram;
+    const auto setF = [&ram](uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); ram.set(a, v); };
+    wotm::GameCamera cam;
+    ram.set(mr::kInSession, 1);
+    ram.set(mr::kNumMonsters, 2);
+    ram.set(mr::kMonsters, 0x80100000u);
+    ram.set(mr::kMonsters + 16, 0x80200000u);   // m_monsters[4]: the first AI, seat 2
+    ram.set(0x100000 + vp::kCs, 0x80110000u);
+    ram.set(0x200000 + vp::kCs, 0x80210000u);
+    setF(0x110000 + 0x10, 1.f);
+    setF(0x210000 + 0x10, -4.f);
+    CHECK(!vp::read(ram, cam).has[1]);   // read as a game of 4 players, slot 1 is empty
+    const vp::Frame f = vp::read(ram, cam, 1);
+    CHECK(f.count == 2 && f.has[0] && f.pos[0][0] == 1.f && f.has[1] && f.pos[1][0] == -4.f);
+}
+
 // cell 0 is a sequence number, odd while a frame is being written, so the page keeps only a read whose number was even and the same
 // before and after
 TEST(voicepos_publishes_cells_behind_a_sequence_number)
@@ -12556,6 +12604,24 @@ TEST(matchresult_skips_a_slot_outside_ram_and_caps_the_fighters)
     CHECK(mr::read(ram).count == mr::kMaxFighters);
     ram.set(mr::kMonsters + 4, 0x7FFFFFF0u);   // a pointer past RAM ends the list there
     CHECK(mr::read(ram).count == 1);
+}
+
+// a parked fight whose game has one player (WOTM_NETPARK=1): the AIs are in slots 4 and up, and fighter i is seat i
+TEST(matchresult_reads_the_seats_of_a_game_with_one_player)
+{
+    namespace mr = wotm::matchresult;
+    FakeRam ram;
+    ram.set(mr::kInSession, 1);
+    ram.set(mr::kNumMonsters, 3);
+    ram.set(mr::kMonsters, 0x80100000u);
+    ram.set(mr::kMonsters + 16, 0x80200000u);   // m_monsters[4]: the first AI, seat 2
+    ram.set(mr::kMonsters + 20, 0x80300000u);   // m_monsters[5]: seat 3
+    ram.set(0x100000 + mr::kTypeBits, 5u << 5);
+    ram.set(0x200000 + mr::kTypeBits, 1u << 5);
+    ram.set(0x300000 + mr::kTypeBits, 7u << 5);
+    CHECK(mr::read(ram).count == 1);   // read as a game of 4 players, slot 1 is empty
+    const mr::Result r = mr::read(ram, 1);
+    CHECK(r.count == 3 && r.fighter[0].type == 5 && r.fighter[1].type == 1 && r.fighter[2].type == 7);
 }
 
 TEST(matchresult_publishes_the_cells_the_page_reads)
@@ -14370,7 +14436,7 @@ TEST(padports_seats_and_ports)
 {
     CHECK(pp::kPort == 7u && pp::kPadPort == 1u && pp::kPadSlot == 3u);   // library port = pad port + 2 x slot
     CHECK(pp::kPadData == 0x779D00u && pp::kLatch == 0x779F00u && pp::kRepeatCount == 0x779EE0u && pp::kRepeatAfter == 0x779EC0u);
-    CHECK(!pp::borrows(0) && !pp::borrows(3) && pp::borrows(4) && pp::borrows(11));   // pad AI k drives seat 5 + k
+    CHECK(!pp::borrows(4) && !pp::borrows(7) && pp::borrows(8) && pp::borrows(15));   // a pad seat past 8 (from 0) borrows port 7
 }
 
 

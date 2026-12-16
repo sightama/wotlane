@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 
+#include "wotm_seats.hpp"
 #include "wotm_syms.h"
 
 #ifdef __EMSCRIPTEN__
@@ -63,8 +64,8 @@ struct Result
 };
 
 // `R` is wotm::Ram (u32, ok). Pointers are KSEG-masked like the game's own code does; the list ends at the first slot whose pointer is
-// not in RAM
-template <class R> Result read(const R &ram)
+// not in RAM. Fighter i is seat i: its slot in a game of `players` players (wotm::seats::slotOfSeat; the AIs from slot 4)
+template <class R> Result read(const R &ram, int players = 4)
 {
     Result r;
     r.session = ram.u32(kInSession) != 0;
@@ -74,7 +75,7 @@ template <class R> Result read(const R &ram)
     r.rounds = int(ram.u32(kRoundsPlayed));
     for (uint32_t i = 0; i < n && i < uint32_t(kMaxFighters); ++i)
     {
-        const uint32_t m = ram.u32(kMonsters + 4 * i) & 0x1FFFFFFFu;
+        const uint32_t m = ram.u32(kMonsters + 4 * uint32_t(seats::slotOfSeat(int(i), players))) & 0x1FFFFFFFu;
         if (!m || !ram.ok(m + kWinsThisGame)) break;
         r.fighter[r.count].type = int(ram.u32(m + kTypeBits) >> 5);
         r.fighter[r.count].wins = int(ram.u32(m + kWinsThisGame));

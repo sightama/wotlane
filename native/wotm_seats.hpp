@@ -1,11 +1,38 @@
-// ABOUTME: A world fight's seats 5 to 8 changing hands between the game's AI and a player at a frame, with no game in it: the seat follows
-// ABOUTME: the bot mark of its input (wotm_lockstep.hpp), and the AI-only damage factor goes with it. Used by wotm_multi.inc.
+// ABOUTME: A world fight's pad seats changing hands between the game's AI and a player at a frame, with no game in it (the seat follows the
+// ABOUTME: bot mark of its input, and the AI-only damage factor goes with it), and which game slot each seat is. Used by wotm_multi.inc.
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 
 namespace wotm::seats
 {
+// The game's slot of net seat `seat` (TheGame::m_monsters index, and the drawing's view: 0 to 3 a game player's view, 4 + k pad AI k's
+// chase camera) in a fight whose game has `players` players (1 to 4): their seats come first, and the pad seats after them are the
+// game's AIs, which TheGame keeps from slot 4 on. With 4 players every seat is its own slot
+inline int slotOfSeat(int seat, int players) { return seat < players ? seat : 4 + seat - players; }
+// The seat of game slot `slot`, -1 for a player slot the game does not have
+inline int seatOfSlot(int slot, int players)
+{
+    if (slot < 0)
+        return -1;
+    if (slot < 4)
+        return slot < players ? slot : -1;
+    return players + slot - 4;
+}
+// The game's players from WOTM_NETPARK (a parked world fight: its starters, 1 to 4, docs/ONLINE.md "The global world"); anything else 4
+inline int gamePlayers(const char *park)
+{
+    const int n = park ? std::atoi(park) : 0;
+    return n >= 1 && n <= 4 ? n : 4;
+}
+// This process's game players (its WOTM_NETPARK, read once): every PC of a fight and its copy get the same from the MATCH line
+inline int envGamePlayers()
+{
+    static const int n = gamePlayers(std::getenv("WOTM_NETPARK"));
+    return n;
+}
+
 constexpr uint32_t kOne = 0x3F800000u;   // 1.0f: a player's damage factor (the AI's is its own, set by Monster::aiInit)
 
 // One seat's host state (a rollback snapshot piece): who drives it now, and the AI's damage factor from when a player took it over

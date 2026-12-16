@@ -264,3 +264,23 @@ pad-seat machinery that the synctests and the native and browser runs already pr
 
 Option A is worth it only if joiners must get the modern orbit camera. Letting pad seats use the orbit camera may be smaller than
 switching player seats (`wotm_orbit enabled()` limits it to slots 0 to 3; not verified).
+
+### 5.5 Decision and what was built (2026-12-16)
+
+Lane chose option B, folded into #507's release; option A is not done.
+
+Section 5.3 was wrong about 16 seats. The game keeps its AIs in `TheGame::m_monsters[4..15]`, 12 of them, so a fight holds at most
+(game players) + 12 monsters (`wotm_monsters::maxInFight`). A solo start on 16 seats with 1 game player would need 15 AIs; slots past
+15 exist only with `WOTM_PAST16` in a 128 MB runtime (the server's copy), never in a 64 MB member. So the game's players are
+`max(starters, seats - 12)`, 1 to 4 (`proto::parkedGamePlayers`): 8 of 8 humans on 8 seats after a solo start, and still 13 of 16 on
+16 seats. Lane accepted that limit for this release.
+
+What changed:
+- **Server:** `Match::gamePlayers`, sent as `MATCH park=<n>` and the copy's `WOTM_NETPARK=<n>`; `takeableSeat` starts at seat n + 1
+  in a parked fight (`Server::firstTakeableSeat`).
+- **Runtime:** `WOTM_NETPARK=<n>` sets the game's players (`g_matchPlayers`), so a solo start is `m_mode` 2. Pad AI k is driven by
+  seat n + 1 + k (`wotm_multi::padSeat`) and stays on the game's slot 4 + k. Every place that turned a seat into a monster or a
+  view goes through `wotm::seats::slotOfSeat`: parking (`wotm_world.inc`), the chase HUD, the local view (`wotm_netstatus::localSlot`;
+  `g_localView` stays the seat), the copy's thin seat frames (`wotm_thin.inc`), the result card and the voice positions. With 4 game
+  players the mapping is the identity, so every other fight is unchanged.
+- **Page and tools:** `lobby.js` `matchEnv` and `net_lobby.py` pass `park=1` to `4` through.

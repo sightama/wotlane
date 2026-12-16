@@ -65,8 +65,9 @@ template <class R> bool screenRight(const R &ram, uint32_t matrix, const float f
     return true;
 }
 
-// `R` is wotm::Ram (u32, f32, ok); `cam` is the local view's camera (readGameCamera). Pointers are KSEG-masked like the game's own code
-template <class R> Frame read(const R &ram, const GameCamera &cam)
+// `R` is wotm::Ram (u32, f32, ok); `cam` is the local view's camera (readGameCamera). Pointers are KSEG-masked like the game's own code.
+// Slot i of the cells is seat i: its monster's slot in a game of `players` players (wotm::seats::slotOfSeat; the AIs from slot 4)
+template <class R> Frame read(const R &ram, const GameCamera &cam, int players = 4)
 {
     Frame f;
     f.cam = cam;
@@ -76,7 +77,7 @@ template <class R> Frame read(const R &ram, const GameCamera &cam)
     f.count = int(n < uint32_t(kSlots) ? n : uint32_t(kSlots));
     for (int i = 0; i < f.count; ++i)
     {
-        const uint32_t m = ram.u32(matchresult::kMonsters + 4 * uint32_t(i)) & 0x1FFFFFFFu;
+        const uint32_t m = ram.u32(matchresult::kMonsters + 4 * uint32_t(seats::slotOfSeat(i, players))) & 0x1FFFFFFFu;
         if (!m || !ram.ok(m + kCs))
             continue;
         if (ram.ok(m + kHeightAboveCog))

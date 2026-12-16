@@ -1,6 +1,6 @@
-// ABOUTME: Per-player views for 2 players with WOTM_LOCALPLAYER (both views in viewport 0), and players 5..16 as AIs driven by
-// ABOUTME: pads 4..15 (WOTM_PLAYERS=5..16; past 8 through the input library's port 7). The 3- and 4-player quadrants are in
-// wotm_split4.inc. Included by wotm_overrides.cpp.
+// ABOUTME: Per-player views for 2 players with WOTM_LOCALPLAYER (both views in viewport 0), and the seats past the game's players as AIs
+// ABOUTME: driven by their pads (WOTM_PLAYERS=5..16, or a parked fight's; past 8 through the input library's port 7).
+// The 3- and 4-player quadrants are in wotm_split4.inc. Included by wotm_overrides.cpp.
 //
 // 2 players with WOTM_LOCALPLAYER (each on their own PC sees their own view fullscreen): TheGame::gameReestablishViews in mode 3 becomes
 // viewSetNumViews(2) and viewCreate(0, v) for both, like retail mode 8 does with two views in viewport 0; the fullscreen view keeps the
@@ -45,9 +45,10 @@ namespace wotm_multi
         ctx->pc = GPR_U32(ctx, 31);
     }
 
-    // ---- Players 5..16 (WOTM_PLAYERS=5..16, g_padAIs): monsters in AIs m_monsters[4..15] driven by pads 4..15 ----
+    // ---- Players 5..16 (WOTM_PLAYERS=5..16, g_padAIs): monsters in AIs m_monsters[4..15] driven by pads 4..15 (in a parked fight, the
+    // seats after the game's players: padSeat) ----
     // Human and AI fill the same monster GamePad (+0x5024, 0x1C bytes) and PadFlags::interpretInputs reads both the same way; the
-    // Ai::updateInputs of these AIs becomes the game's own GamePad::loadPadInputs(pad, 4 + m_index) (retail debug mode Ai::s_mode 3
+    // Ai::updateInputs of these AIs becomes the game's own GamePad::loadPadInputs(pad, padSeat(m_index)) (retail debug mode Ai::s_mode 3
     // does the same with pad 0). They stay marked as AI (m_playerNum 2): as players they would fall into tables sized for 4 and
     // for 2 (PlayerDat, sound events, tokens, HUD and camera). What only the AI has is corrected: aiInit clears the special weapon (we keep
     // the one Monster::init gave, as in playerInit), the Ai damage factor (+0x152C) becomes 1, and updateAirMotion doesn't double the
@@ -62,6 +63,10 @@ namespace wotm_multi
     uint32_t g_padInitMonster = 0;   // aiInit in progress for a player AI: Monster::init stores the special weapon it gave
     uint8_t g_padInitSpecial = 0;
 
+    // the seat (from 0) whose pad drives player AI k: the seats after the game's players (seats 5 to 16, or a parked fight's from its
+    // starters on: wotm::seats::slotOfSeat)
+    int padSeat(int k) { return g_matchPlayers + k; }
+
     // index (0..g_padAIs-1) of the player AI that this monster is, or -1
     int padAI(uint8_t *rdram, uint32_t m)
     {
@@ -71,12 +76,12 @@ namespace wotm_multi
         return k < static_cast<uint32_t>(g_padAIs) && FAST_READ32(kMonsters + 4 * (4 + k)) == m ? static_cast<int>(k) : -1;
     }
 
-    // A world fight (WOTM_NETBOTS, wotm_dropin.inc): seats 5 to 16 change hands between the game's AI and a player at a frame. Each
+    // A world fight (WOTM_NETBOTS, wotm_dropin.inc): the pad seats (5 to 16, or a parked fight's: padSeat) change hands between the game's AI and a player at a frame. Each
     // frame, a seat's Ai::updateInputs follows the bot mark of the seat's input for that frame (the server's bot inputs carry it, a
     // player's never do): the AI's own updateInputs while it does, the pad's otherwise, and the AI-only damage factor goes with it
     // (native/wotm_seats.hpp). Every PC reads the same inputs, so every PC switches the seat at the same frame. The seats are host
     // state in the rollback snapshot (seatsPiece), which a late joiner gets with the rest.
-    constexpr int kPadSeats = 12;   // pad AIs: seats 5 to 16 in m_monsters[4..15]
+    constexpr int kPadSeats = 12;   // pad AIs, in m_monsters[4..15]
     bool g_takeable = false;
     wotm::seats::Seat g_seats[kPadSeats];
 
@@ -88,7 +93,7 @@ namespace wotm_multi
         g_takeable = true;
         const std::vector<bool> seats = wotm_net::proto::seatList(bots, wotm_sync::kControllers);
         for (int k = 0; k < kPadSeats; ++k)
-            g_seats[k] = seats[4 + k] ? wotm::seats::Seat::bot() : wotm::seats::Seat::player();
+            g_seats[k] = seats[static_cast<size_t>(padSeat(k))] ? wotm::seats::Seat::bot() : wotm::seats::Seat::player();
     }
 
     // the player AI this monster is, when a pad drives it now (a takeable seat under the AI is the game's AI in every way), or -1
@@ -138,8 +143,8 @@ namespace wotm_multi
             return;
         pm.done = true;
         const float dx = pos[0] - pm.start[0], dy = pos[1] - pm.start[1], dz = pos[2] - pm.start[2];
-        std::fprintf(stderr, "[multi] player %d moved %.0f units in %u frames since the first input on pad %d\n", 5 + k,
-                     std::sqrt(dx * dx + dy * dy + dz * dz), g - pm.startFrame, 5 + k);
+        std::fprintf(stderr, "[multi] player %d moved %.0f units in %u frames since the first input on pad %d\n", padSeat(k) + 1,
+                     std::sqrt(dx * dx + dy * dy + dz * dz), g - pm.startFrame, padSeat(k) + 1);
     }
 
     // ---- Seats 9 to 16: the input library has 8 ports (native/wotm_padports.hpp). Their loadPadInputs borrows port 7: the seat's own
@@ -248,23 +253,23 @@ namespace wotm_multi
             const uint32_t ai = GPR_U32(ctx, 4), m = FAST_READ32(ai);
             if (const int seat = padAI(rdram, m); seat >= 0 && g_takeable)
             {
-                const bool bot = wotm_sync::inputFor(4 + seat, wotm_sync::g_index).bot();
+                const bool bot = wotm_sync::inputFor(padSeat(seat), wotm_sync::g_index).bot();
                 const uint8_t was = g_seats[seat].ai;
                 const wotm::seats::Change c = wotm::seats::update(g_seats[seat], bot, FAST_READ32(m + kMonAi + kAiDamageFactor));
                 if (c.write)
                     FAST_WRITE32(m + kMonAi + kAiDamageFactor, c.damage);
                 if (g_seats[seat].ai != was && !wotm_rollback::resimulating())
-                    std::fprintf(stderr, "[multi] seat %d: %s from frame %u\n", 5 + seat, bot ? "the AI's" : "a player's", wotm_sync::g_index);
+                    std::fprintf(stderr, "[multi] seat %d: %s from frame %u\n", padSeat(seat) + 1, bot ? "the AI's" : "a player's", wotm_sync::g_index);
             }
             if (const int k = padDriven(rdram, m); k >= 0)
             {   // loadPadInputs in place of the body of updateInputs: returns straight to Monster::update
                 const uint32_t pad = FAST_READ32(ai + kAiPad), ra = GPR_U32(ctx, 31);
-                if (pp::borrows(k) || (g_padCheck.on && k == 3))
+                if (pp::borrows(padSeat(k)) || (g_padCheck.on && padSeat(k) == static_cast<int>(pp::kPort)))
                 {
-                    if (pp::borrows(k))
+                    if (pp::borrows(padSeat(k)))
                     {
                         checkInputMode(rdram, ctx);
-                        loadBorrowed(rdram, ctx, runtime, pad, 4 + k, g_padPorts[k]);
+                        loadBorrowed(rdram, ctx, runtime, pad, padSeat(k), g_padPorts[k]);
                     }
                     else
                         padCheck(rdram, ctx, runtime, pad);
@@ -273,7 +278,7 @@ namespace wotm_multi
                     return;
                 }
                 SET_GPR_U32(ctx, 4, pad);
-                SET_GPR_U32(ctx, 5, 4u + static_cast<uint32_t>(k));
+                SET_GPR_U32(ctx, 5, static_cast<uint32_t>(padSeat(k)));
                 ctx->pc = kLoadPadInputs;
                 g_loadPadInputs(rdram, ctx, runtime);
                 if (ctx->pc == ra)
@@ -388,7 +393,7 @@ namespace wotm_multi
     void install(PS2Runtime &runtime)
     {
         initSeats();
-        if (const char *e = std::getenv("WOTM_PADCHECK"); e && std::strcmp(e, "1") == 0 && g_padAIs >= 4)
+        if (const char *e = std::getenv("WOTM_PADCHECK"); e && std::strcmp(e, "1") == 0 && padSeat(g_padAIs) > static_cast<int>(pp::kPort))
             g_padCheck.on = true;
         if (g_padAIs > 0 && (g_origAiUpdateInputs = runtime.lookupFunction(kAiUpdateInputs)) &&
             (g_loadPadInputs = runtime.lookupFunction(kLoadPadInputs)) && (g_origMonsterInit = runtime.lookupFunction(kMonsterInit)) &&
@@ -398,7 +403,8 @@ namespace wotm_multi
             runtime.registerFunction(kMonsterInit, &monsterInitKeepsSpecial);
             runtime.registerFunction(kAirMotion, &airMotionAsPlayer);
             runtime.registerFunction(kAiInit, &aiInitKeepsPadPlayers);
-            std::fprintf(stderr, "[multi] players 5 to %d on AIs 1 to %d, via pads 5 to %d\n", 4 + g_padAIs, g_padAIs, 4 + g_padAIs);
+            std::fprintf(stderr, "[multi] players %d to %d on AIs 1 to %d, via pads %d to %d\n", padSeat(0) + 1, padSeat(g_padAIs), g_padAIs,
+                         padSeat(0) + 1, padSeat(g_padAIs));
         }
         if (!perPlayerViews())
             return;

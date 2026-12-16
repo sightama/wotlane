@@ -285,7 +285,7 @@ else
     check "the copy reported the kills and deaths (Score)" "$(yes_if 'event=score' "$out"/diag/*)"
 fi
 if [ -n "$park" ]; then
-    check "the members' fight parks its free seats (WOTM_NETPARK)" "$(yes_if '^WOTM_NETPARK=1' "$out/Ana.env")"
+    check "the members' fight parks its free seats (WOTM_NETPARK: the game's players)" "$(yes_if '^WOTM_NETPARK=[1-4]$' "$out/Ana.env")"
     check "Ana's game parked the free seats from the first frame" "$(yes_if '^\[world\] seat [0-9]+ parked from frame 0 ' "$out/Ana.err.log")"
     check "nobody's join restarted the fight" "$(no_if 'restarting the fight' "$out/server.log")"
     if [ "$join_after" -gt 0 ]; then

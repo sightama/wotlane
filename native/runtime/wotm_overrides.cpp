@@ -2715,23 +2715,24 @@ namespace
         }
     }
 
-    // HUD for player 5..16 on their own PC (WOTM_LOCALPLAYER): the game has no HUD for the AIs, so the chase view (bars 4 + k) shows
-    // the emitBars block (portrait, health, special, energy) of the monster itself (AI m_monsters[4 + k]), bigger, in the top-left
+    // HUD for a pad seat's player on their own PC (WOTM_LOCALPLAYER): the game has no HUD for the AIs, so the chase view (bars 4 + k)
+    // shows the emitBars block (portrait, health, special, energy) of the monster itself (AI m_monsters[4 + k]), bigger, in the top-left
     // corner, like player 1's. On the server's copy, for every such seat a thin spectator follows too (wotmThinSeats). Once per
     // frame, at the frame boundary (before the capture).
     void emitChaseHud(uint8_t *rdram)
     {
-        const int local = wotm_netstatus::g_localView.load(std::memory_order_relaxed) + 1;   // WOTM_LOCALPLAYER, or the seat a spectator follows now
+        const int local = wotm_netstatus::g_localView.load(std::memory_order_relaxed);   // WOTM_LOCALPLAYER, or the seat a spectator follows now
         const uint32_t followed = wotmThinSeats();
         constexpr float kScale = 3.f, kLeft = 18.f, kTop = 10.f, kHalfW = 30.f * kScale, kHalfH = 3.6f * kScale;
         const float box[4] = {kLeft + kHalfW - 1.f, kTop + kHalfH - 1.f, kLeft + kHalfW + 1.f, kTop + kHalfH + 1.f};
-        for (int seat = 5; seat <= 4 + g_padAIs && seat <= 4 + wotm::chasecam::kSeats; ++seat)
+        for (int k = 0; k < g_padAIs && k < wotm::chasecam::kSeats; ++k)
         {
-            if (seat != local && !((followed >> (seat - 1)) & 1u))
+            const int seat = wotm_multi::padSeat(k);
+            if (seat != local && !((followed >> seat) & 1u))
                 continue;
-            if (const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * (seat - 1)))
+            if (const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * (4 + k)))
             {
-                wotmBarView(seat - 1);
+                wotmBarView(4 + k);
                 emitBars(rdram, m, box, kScale);
                 wotmBarView(0);
             }
@@ -3337,7 +3338,8 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         }
         if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) >= 2 && std::atoi(pl) <= 16)   // past 8: pad AIs of a big fight
         {
-            g_matchPlayers = std::min(std::atoi(pl), 4);
+            // a parked world fight's game has its starters as players (WOTM_NETPARK=<n>), the seats after them on the AIs' pads
+            g_matchPlayers = std::min(std::atoi(pl), wotm::seats::envGamePlayers());
             g_padAIs = std::atoi(pl) - g_matchPlayers;
         }
         if (const char *md = std::getenv("WOTM_MODE"))   // "<mode>[:<continues>]" (wotm_modes4.inc)
@@ -3417,12 +3419,12 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                     g_aiVsAiMask |= 1u << (*p - '1');
         }
     }
-    // a world fight (MATCH bots=, wotm_dropin.inc): its seats 1 to 4 nobody took are under the AI for the whole fight (seats 5 to 8
-    // change hands at a frame: wotm_multi.inc)
+    // a world fight (MATCH bots=, wotm_dropin.inc): the seats of the game's players nobody took are under the AI for the whole fight (the
+    // pad seats after them change hands at a frame: wotm_multi.inc)
     if (const char *b = std::getenv("WOTM_NETBOTS"); b && *b)
     {
         const std::vector<bool> seats = wotm_net::proto::seatList(b, 8);
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < std::min(g_matchPlayers, 4); ++i)
             if (seats[static_cast<size_t>(i)])
                 g_aiVsAiMask |= 1u << i;
     }

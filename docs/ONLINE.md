@@ -429,15 +429,19 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
   spectators still watch from any frame).
 - **Parked seats.** With `--world-park-seats` (off in prod) and every member at wire 13 (`proto::kWirePark`), a bots-off fight seats
-  every place like a bots-on one and parks the free seats (`MATCH park=1`, `WOTM_NETPARK=1`; a member below 13 keeps the restart above,
-  logged): a seat whose input carries the bot mark is hidden, out of target selection, moved far below the stage and does nothing
-  until a player takes it, then respawns at a start point (`native/runtime/wotm_world.inc`). A joiner takes a free seat 5 to N with
-  drop-in, with no restart, and a copy host that connects mid-fight starts the copy as in any drop-in fight; a joiner below wire 13 is
-  refused (`world-busy`, reload). Seats 2 to 4 stay parked (game players never change hands), so a solo start takes at most 1 + 4
-  humans on 8 seats, 1 + 12 with `--players 16`. A starter (seats 1 to 4) who leaves or whose page reloads gives its seat back to the
-  bot mark and it parks; the reloaded page comes back as a joiner and takes a free seat from 5 up (`world-busy` when every one is
-  held), never its old seat. Design: `docs/investigacoes/2026-12-07/world-bots-off/README.md` section 4; offline checks:
-  `sh tools/park_selftest.sh`.
+  every place like a bots-on one and parks the free seats (`MATCH park=<n>`, `WOTM_NETPARK=<n>`; a member below 13 keeps the restart
+  above, logged): a seat whose input carries the bot mark is hidden, out of target selection, moved far below the stage and does nothing
+  until a player takes it, then respawns at a start point (`native/runtime/wotm_world.inc`). The game's players are the starters, n of
+  them (`proto::parkedGamePlayers`: the humans at the start, at least the seats past 12, 1 to 4); every seat after them is a pad seat
+  (`wotm_multi.inc`: pad AI k is seat n + 1 + k, on the game's AI slot 4 + k, `wotm::seats::slotOfSeat`). A joiner takes a free pad
+  seat with drop-in, with no restart, and a copy host that connects mid-fight starts the copy as in any drop-in fight; a joiner below
+  wire 13 is refused (`world-busy`, reload). A solo start on 8 seats is the game's "1 player against CPUs" (`m_mode` 2) with seven pad
+  seats, so it takes 8 of 8 humans. On 16 seats it takes 13: the game keeps its AIs in `TheGame::m_monsters[4..15]`, 12 of them
+  (`wotm_monsters::maxInFight`), so 16 seats need 4 game players and seats 2 to 4 stay parked after a solo start (slots past 15 exist
+  only with `WOTM_PAST16` in a 128 MB runtime, the server's copy, never in a 64 MB member). A starter who leaves or whose page reloads
+  gives its seat back to the bot mark and it parks for good (a game player's seat never changes hands); the reloaded page comes back as
+  a joiner and takes a free pad seat (`world-busy` when every one is held), never its old seat. Design:
+  `docs/investigacoes/2026-12-07/world-bots-off/README.md` sections 4 and 5; offline checks: `sh tools/park_selftest.sh`.
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its
   match being made; then every member gets `WORLD WRLD rotating stage=<city> next=<city>`, is refused out of the match (`Reject`
   `world-rotating next=<city> ...`) and leaves the world's lobby (`LEFT WRLD`), and the empty world starts over on `next`. The cities are

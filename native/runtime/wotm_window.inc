@@ -107,9 +107,11 @@ namespace wotm_live
 static bool g_hideFps = false;   // replay (--vu1cmp, wotm_vu1check.inc): native image without the FPS counter
 static bool g_force43 = false;   // replay: 4:3 frame, like the GS reference image
 static bool g_localCollect = false;   // replay (--vu1cmp): with no game running, the present reads the snapshot's RAM itself
-// WOTM_LOCALPLAYER=<n> (1..16): the local player's view (n - 1; 4..15 = players 5..16, native chase camera, Snapshot::chase);
-// -1 without it (all views, as the game composes them). A spectator switches it with the keys (watchKeys, wotm_live.inc)
-static int localView() { return wotm_netstatus::g_localView.load(std::memory_order_relaxed); }
+// WOTM_LOCALPLAYER=<n> (1..16): the local player's view, the game slot of seat n - 1 (0..3 a game player's view, 4..15 a pad seat's
+// native chase camera, Snapshot::chase; wotm::seats::slotOfSeat); -1 without it (all views, as the game composes them). A spectator
+// switches the seat with the keys (watchKeys, wotm_live.inc); localSeat is the seat itself
+static int localView() { return wotm_netstatus::localSlot(); }
+static int localSeat() { return wotm_netstatus::g_localView.load(std::memory_order_relaxed); }
 
 // Widescreen (Hor+): the vertical FOV is the game's and the width follows the aspect ratio. The Aspect option (WOTM_ASPECT=W:H,
 // wotm_settings.hpp, live) fixes the ratio (4:3 = the original screen, with side bars); when dynamic, the ratio follows the window
