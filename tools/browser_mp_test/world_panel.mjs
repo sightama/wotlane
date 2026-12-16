@@ -1,5 +1,5 @@
 // ABOUTME: Front panel check for the global world, without the game: a local wotm_server --world and web/ served as the site, three headless
-// ABOUTME: muted pages. Checks the Join global world button, the waiting card, the free species, the fight message and the full message.
+// ABOUTME: muted pages. Checks the Join global world button, the waiting card, the free species, the K/D counter and a mid-fight join (no bots: restart).
 // Usage: node tools/browser_mp_test/world_panel.mjs [--keep-shots <dir>]   (build the server first: sh tools/test_net.sh notest)
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, openSync } from 'node:fs';
@@ -86,8 +86,9 @@ try {
 
   // the kills and deaths counter on a phone-width stage, fed a made-up score through the page's own mount (the game is not served here)
   await a.evaluate(() => {
-    const cells = new Array(30).fill(0);
-    Object.assign(cells, { 0: 1, 1: 2, 5: 3, 6: 0, 7: 5, 8: 0, 21: 1, 22: 1, 23: 0, 30: 3, 31: 1 });   // Togera: 3 kills, 1 death; Preytor: 1 kill, 0 deaths
+    const cells = new Array(54).fill(0);
+    // two seats counted (21), deaths from 22 and kills from 38 (web/kd_overlay.js): Togera 3 kills, 1 death; Preytor 1 kill, 0 deaths
+    Object.assign(cells, { 0: 1, 1: 2, 5: 3, 6: 0, 7: 5, 8: 0, 21: 2, 22: 1, 23: 0, 38: 3, 39: 1 });
     document.getElementById('stage').inert = false;
     window.wotmKd.mountKd({ doc: document, cell: (i) => cells[i], names: ['Ana', 'Bia'], you: 0, setTimer: (f) => setInterval(f, 50), clearTimer: clearInterval });
   });
@@ -102,13 +103,16 @@ try {
     (await a.locator('#kdMain').getAttribute('aria-expanded')) === 'true');
   await shot(a, 'kd');
 
+  // nobody enabled bots, so the fight seats only the five humans and a sixth page's join restarts it with them
   const c = await open('Caio');
   await c.waitForFunction(() => /fighting/.test(document.getElementById('worldStatus').textContent), null, { timeout: 8000 });
-  check('a page that arrives mid-fight is told a fight is on', /fight is on/.test(await text(c, '#worldStatus')), await text(c, '#worldStatus'));
+  check('a page that arrives mid-fight is told joining restarts the no-bots fight',
+    (await text(c, '#worldStatus')) === '5 of 8 fighting (bots off). Joining restarts the fight with you.', await text(c, '#worldStatus'));
   await c.selectOption('#monster', '1');
   await c.click('#joinWorld');
-  await c.waitForFunction(() => /fight is on in the world/.test(document.getElementById('frontMsg').textContent), null, { timeout: 5000 });
-  check('and its click gets a plain sentence', true);
+  await c.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
+  await c.waitForFunction(() => /Bots off\./.test(document.getElementById('frontMsg').textContent), null, { timeout: 5000 });
+  check('and its click puts it in the restarted fight\'s waiting card', true);
   await shot(c, 'busy');
   check('no page threw', pageErrors.length === 0, pageErrors.join('; '));
   await browser.close();
