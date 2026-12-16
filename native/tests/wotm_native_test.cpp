@@ -4546,6 +4546,26 @@ TEST(gpumesh_binder_issues_only_the_calls_that_change)
     CHECK(gl.calls == V({"program 5", "vao 9", "unit0", "tex 4", "U 11", "cull on", "draw 400+3"}));
 }
 
+// Across a flush's queue, a state change that keeps the bindings (blending, depth mask) breaks neither a run of GPU mesh draws nor the
+// stream's own bindings; any other state change breaks both, and each kind of draw breaks the other's
+TEST(gpumesh_flush_bindings_survive_blend_changes)
+{
+    wotm::gpumesh::FlushBindings b;
+    CHECK(b.meshDraw());    // the first mesh draw binds
+    CHECK(!b.meshDraw());   // the next one in the run doesn't
+    b.state(true);          // a blend change
+    CHECK(!b.meshDraw());
+    b.state(false);         // a change that may bind something else (a uniform's program, a texture)
+    CHECK(b.meshDraw());
+    CHECK(b.ownDraw());     // after a mesh draw the stream binds its own again
+    CHECK(!b.ownDraw());
+    b.state(true);
+    CHECK(!b.ownDraw());
+    b.state(false);
+    CHECK(b.ownDraw());
+    CHECK(b.meshDraw());    // after a stream draw a mesh draw binds again
+}
+
 // The shadow silhouette's key quantizes what goes into it (positions in 1/4 unit, rotations in 1/1024): the last bits that change from
 // one view's walk to the next leave it alone, a move the silhouette can show changes it (Scene::shadowKey)
 TEST(shadow_key_ignores_last_bits_and_sees_real_moves)

@@ -47,6 +47,10 @@ extern "C"
     void (*glad_glBindRenderbuffer)(unsigned, unsigned) = glBindRenderbuffer;
     void (*glad_glBindTexture)(unsigned, unsigned) = glBindTexture;
     void (*glad_glBindVertexArray)(unsigned) = bindVertexArray;
+    void (*glad_glBlendEquation)(unsigned) = glBlendEquation;
+    void (*glad_glBlendEquationSeparate)(unsigned, unsigned) = glBlendEquationSeparate;
+    void (*glad_glBlendFunc)(unsigned, unsigned) = glBlendFunc;
+    void (*glad_glBlendFuncSeparate)(unsigned, unsigned, unsigned, unsigned) = glBlendFuncSeparate;
     void (*glad_glBlitFramebuffer)(int, int, int, int, int, int, int, int, unsigned, unsigned) = glBlitFramebuffer;
     void (*glad_glBufferData)(unsigned, std::ptrdiff_t, const void *, unsigned) = glBufferData;
     void (*glad_glBufferSubData)(unsigned, std::ptrdiff_t, std::ptrdiff_t, const void *) = glBufferSubData;

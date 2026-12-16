@@ -123,6 +123,31 @@ private:
     std::vector<float> pal_;   // the palette last loaded into uniProg_
 };
 
+// What still holds of the bindings as VtxStream::flush walks its queue: the stream's own (its program, that program's uniforms, the
+// active unit) and a run of GPU mesh draws' (Binder's `fresh`). A state change that keeps the bindings (blending, depth mask) leaves
+// both; any other state change breaks both; a mesh draw breaks the stream's own and a stream draw ends a run of mesh draws
+class FlushBindings {
+public:
+    void state(bool keepsBindings) {
+        if (!keepsBindings) own_ = meshRun_ = false;
+    }
+    bool meshDraw() {   // whether this mesh draw binds afresh (Binder's `fresh`)
+        const bool fresh = !meshRun_;
+        meshRun_ = true;
+        own_ = false;
+        return fresh;
+    }
+    bool ownDraw() {   // whether this stream draw binds its program again
+        const bool rebind = !own_;
+        own_ = true;
+        meshRun_ = false;
+        return rebind;
+    }
+
+private:
+    bool own_ = false, meshRun_ = false;
+};
+
 // The palette skinning both vertex shaders run (Scene::skinVertexPM): bxf, one bone's four rows of Pal; bone, the bone code to its
 // row; skin(), mPos weighted over three bones, w1 = w, w2 = frac(w * 2048), w3 = 1 - w1 - w2. The shader declares mPos, mW, mBones and
 // Pal before it
