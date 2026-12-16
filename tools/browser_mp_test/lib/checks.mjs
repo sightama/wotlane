@@ -925,9 +925,9 @@ export { Run, Player };
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-// Volumes set on the Settings page before a match: the last player turns effects and music off, the first leaves them at 100. Once the
-// fight runs, the game of each must report its volumes and still run, the first must be heard and the last must be silent (the output
-// of the game's audio, lib/audio.mjs)
+// Volumes set on the Settings page before a match: the last player turns effects and music off, the first keeps the defaults (effects
+// 75%, music 25%). Once the fight runs, the game of each must report its volumes and still run, the first must be heard and the last
+// must be silent (the output of the game's audio, lib/audio.mjs)
 export async function audioSession(run, n) {
   const R = run.report;
   const check = 'audio';
@@ -953,14 +953,14 @@ export async function audioSession(run, n) {
     const evidence = await run.saveEvidence(n, check, players, code);
     const loud = windows.map(([a]) => a), muted = windows.map(([, b]) => b);
     const fmt = (list) => list.map((m) => `${m.rms.toFixed(4)}/${m.peak.toFixed(3)}`).join(' ');
-    const reported = (p, pct) => hasLine(p.logText, new RegExp(`\\[audio\\] this PC: effects ${pct}%, music ${pct}%`));
+    const reported = (p, sfx, music) => hasLine(p.logText, new RegExp(`\\[audio\\] this PC: effects ${sfx}%, music ${music}%`));
     // a slow start is the watchdog's business (the match session's health row); here only a game that died or a match that stopped counts
     const problems = players.filter((p) => /\[CRASH\]/.test(p.logText) || stopped(p) || p.errors.length).map((p) => `${p.name} crashed, stopped or had a page error`);
-    R.add(n, 'audio_settings_reach_the_game', reported(players[0], 100) && reported(quiet, 0) && !problems.length ? 'pass' : 'fail',
-      `${players[0].name} reports 100%: ${reported(players[0], 100)}; ${quiet.name} reports 0%: ${reported(quiet, 0)}; ${problems.join('; ') || 'no crash, stop or page error on any tab'}`, evidence);
+    R.add(n, 'audio_settings_reach_the_game', reported(players[0], 75, 25) && reported(quiet, 0, 0) && !problems.length ? 'pass' : 'fail',
+      `${players[0].name} reports the defaults, effects 75% and music 25%: ${reported(players[0], 75, 25)}; ${quiet.name} reports 0%: ${reported(quiet, 0, 0)}; ${problems.join('; ') || 'no crash, stop or page error on any tab'}`, evidence);
     const audible = loud.filter((m) => m.rms > 0.02).length;
     R.add(n, 'audio_loud_is_heard', audible >= loud.length / 2 ? 'pass' : 'fail',
-      `${players[0].name} at 100%: ${audible} of ${loud.length} windows audible, rms/peak per 5 s ${fmt(loud)}`, evidence);
+      `${players[0].name} at the defaults: ${audible} of ${loud.length} windows audible, rms/peak per 5 s ${fmt(loud)}`, evidence);
     const heard = muted.filter((m) => m.rms > 0.001 || m.peak > 0.01).length;
     R.add(n, 'audio_off_is_silent', muted.every((m) => m.buffers > 0) && !heard ? 'pass' : 'fail',
       `${quiet.name} with effects and music at 0%: rms/peak per 5 s ${fmt(muted)}; ${heard} window(s) with sound`, evidence);
