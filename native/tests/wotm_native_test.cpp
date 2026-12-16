@@ -15,6 +15,7 @@
 #include "wotm_personalpause.hpp"
 #include "wotm_pauseview.hpp"
 #include "wotm_mods.hpp"
+#include "wotm_custommoves.hpp"
 #include "wotm_detmath.hpp"
 #include "wotm_freecam.h"
 #include "wotm_glsl.hpp"
@@ -3007,6 +3008,30 @@ namespace
         e.setReader(nullptr);
     }
 
+    // Mod banks have their own kModBanks slots and handles (kModBankBase + slot), so their handles depend only on the order they load in
+    // (Registry::ownBanks, the same on every PC), never on the port's own banks a PC loaded before (the pause panel's, the narrator's)
+    TEST(sound_engine_mod_bank_handles_follow_their_load_order_only)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        const uint32_t port = e.loadBankData(testSoundBank());   // a PC that opened the pause panel first
+        std::vector<uint32_t> mods;
+        for (int i = 0; i < wotm::snd::kModBanks; ++i)
+            mods.push_back(e.loadModBank(testSoundBank()));
+        for (int i = 0; i < wotm::snd::kModBanks; ++i)
+            CHECK(mods[size_t(i)] == wotm::snd::kModBankBase + uint32_t(i) && e.bank(mods[size_t(i)]) != nullptr);
+        CHECK(e.loadModBank(testSoundBank()) == 0u);   // a 7th has no room
+        const uint32_t port2 = e.loadBankData(testSoundBank());   // the port's own still load beside them
+        CHECK(port != 0 && port2 != 0 && e.bank(port) != nullptr && e.bank(port2) != nullptr);
+        for (uint32_t h : mods)
+            e.unloadBank(h);
+        e.unloadBank(port);
+        e.unloadBank(port2);
+        CHECK(e.loadModBank(testSoundBank()) == wotm::snd::kModBankBase);   // a freed slot is taken again
+        e.unloadBank(wotm::snd::kModBankBase);
+        e.setReader(nullptr);
+    }
+
     // The game's bank handles keep counting up with every load; a bank it keeps for the whole session (the menu's) must not block the
     // loads that come after 32 others, and a rollback still brings back a bank whose table slot was taken over
     TEST(sound_engine_loads_banks_past_a_bank_that_stays_loaded)
@@ -5168,6 +5193,152 @@ TEST(snd_own_bank_swaps_nest_and_restore)
     CHECK(!sw.swap(ram.data(), kTable, 2, 0u, none));   // depth back to 0
     sw.unswap(ram.data(), kTable, none);                // an empty swap puts back nothing
     CHECK(rd32v(ram, kTable + 8) == 0x10005u);
+}
+
+// The customs' own banks in the order the engine loads them (which gives their handles): by custom id, its bank then its common bank,
+// at most kMaxOwnBanks; two PCs with the same mods (written to disk in any order) get the same list. The 7th and on are refused at scan.
+TEST(mods_custom_own_banks_order_and_cap)
+{
+    namespace fs = std::filesystem;
+    auto make = [](const fs::path &root, bool reverse) {
+        fs::remove_all(root);
+        std::vector<std::string> ids = {"a1", "b2", "c3", "d4"};
+        if (reverse)
+            std::reverse(ids.begin(), ids.end());
+        for (const std::string &id : ids)
+        {
+            const fs::path d = root / "M" / "monsters" / id;
+            fs::create_directories(d / "files");
+            std::ofstream(d / "monster.json") << R"({"id": ")" + id + R"(", "base": "togera", "files": true})";
+            std::ofstream(d / "files" / "OWN_S.BNK") << "bank";
+            std::ofstream(d / "files" / "GENAMB_S.BNK") << "common";
+        }
+    };
+    const fs::path pc1 = fs::temp_directory_path() / "wotm_test_banks1", pc2 = fs::temp_directory_path() / "wotm_test_banks2";
+    make(pc1, false);
+    make(pc2, true);
+    wotm::mods::Registry r1, r2;
+    StderrCapture err;
+    r1.scan(pc1);
+    const std::string log = err.take();
+    r2.scan(pc2);
+    err.take();
+    auto list = [](const wotm::mods::Registry &r) {
+        std::vector<std::string> v;
+        for (const wotm::mods::OwnBank &b : r.ownBanks())
+            v.push_back(b.custom->id + (b.common ? "/common" : "/bank"));
+        return v;
+    };
+    const std::vector<std::string> want = {"a1/bank", "a1/common", "b2/bank", "b2/common", "c3/bank", "c3/common"};
+    CHECK(int(want.size()) == wotm::mods::kMaxOwnBanks);
+    CHECK(list(r1) == want && list(r2) == want);
+    const wotm::mods::Custom *d4 = r1.custom("d4");
+    CHECK(d4 && d4->bank.empty() && d4->ambientBank.empty());
+    CHECK(log.find("[mods] monster d4: sound bank OWN_S.BNK refused: room for 6 custom sound banks (c3 took the last)") != std::string::npos);
+    CHECK(log.find("[mods] monster d4: common bank GENAMB_S.BNK refused: room for 6 custom sound banks (c3 took the last)") != std::string::npos);
+    fs::remove_all(pc1);
+    fs::remove_all(pc2);
+}
+
+// monster.json's move rules: "special" (another type's special; refused when it needs a model only its owner's .NGP has), "rootTurn",
+// "fallBlend", "landOnTouch"
+// The fight hooks skip the costume lookup unless some custom uses its own files for something (usesOwnFiles); each of those things
+// alone must open that gate, or a mod with only it does nothing in the fight
+TEST(mods_custom_uses_own_files)
+{
+    using wotm::mods::Custom;
+    CHECK(!wotm::mods::usesOwnFiles(Custom{}));
+    auto with = [](auto set) { Custom c; set(c); return wotm::mods::usesOwnFiles(c); };
+    CHECK(with([](Custom &c) { c.rootTurn[160] = {0.f, 90.f}; }));
+    CHECK(with([](Custom &c) { c.fallBlend = 0; }));
+    CHECK(with([](Custom &c) { c.landOnTouch = true; }));
+    CHECK(with([](Custom &c) { c.special = 1; }));
+    CHECK(with([](Custom &c) { c.specialRoar = true; }));
+    CHECK(with([](Custom &c) { c.ownChr = true; }));
+    CHECK(with([](Custom &c) { c.ownAic = true; }));
+    CHECK(with([](Custom &c) { c.bank = "A_S.BNK"; }));
+    CHECK(with([](Custom &c) { c.ambientBank = "GENAMB_S.BNK"; }));
+}
+
+TEST(mods_custom_move_rules)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_moverules";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "M" / "monsters" / "roar" / "monster.json",
+        R"({"id": "roar", "base": "togera", "special": "congar", "fallBlend": 6, "landOnTouch": true,
+            "rootTurn": {"160": [0, 45, 90], "300": [0, 1], "7": [5]}})");
+    put(root / "M" / "monsters" / "bugs" / "monster.json", R"({"id": "bugs", "base": "togera", "special": "preytor"})");
+    put(root / "M" / "monsters" / "same" / "monster.json", R"({"id": "same", "base": "congar", "special": "congar", "fallBlend": 500})");
+    put(root / "M" / "monsters" / "what" / "monster.json", R"({"id": "what", "base": "togera", "special": "godzilla"})");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    const std::string log = err.take();
+    const wotm::mods::Custom *roar = reg.custom("roar"), *bugs = reg.custom("bugs"), *same = reg.custom("same"), *what = reg.custom("what");
+    CHECK(roar && roar->special == 1 && roar->fallBlend == 6 && roar->landOnTouch);
+    CHECK(roar && roar->rootTurn.size() == 1 && roar->rootTurn.count(160) && roar->rootTurn.at(160) == std::vector<float>({0.f, 45.f, 90.f}));
+    CHECK(log.find("[mods] monster M/monsters/roar: \"rootTurn\" 300 ignored (an animation 1..299 with at least 2 frames)") != std::string::npos);
+    CHECK(log.find("[mods] monster M/monsters/roar: \"rootTurn\" 7 ignored") != std::string::npos);
+    CHECK(bugs && bugs->special == 0);   // Preytor's bugs are models of MANTIS's .NGP
+    CHECK(log.find("[mods] monster M/monsters/bugs: preytor's special uses the bugs (HomingBug, from MANTIS), which only its own model has; "
+                   "the type's stays") != std::string::npos);
+    CHECK(same && same->special == 0 && same->fallBlend == -1 && !same->landOnTouch);   // its own type's: nothing to change; 500 out of range
+    CHECK(what && what->special == 0 && log.find("\"special\" godzilla is not a monster") != std::string::npos);
+    fs::remove_all(root);
+}
+
+// "rootTurn": the monster turns by the curve's change between the animation's percent now and on the previous frame; a restart starts
+// again from the first frame, a stop forgets the animation; the memory is one fixed row per slot (it goes in every rollback snapshot)
+TEST(custom_moves_root_turn)
+{
+    namespace cm = wotm::custommoves;
+    const std::vector<float> curve = {0.f, 30.f, 90.f};   // 0..90 degrees over the clip, 30 at its middle
+    CHECK(cm::turnAt(curve, 0.f) == 0.f && cm::turnAt(curve, 0.5f) == 30.f && cm::turnAt(curve, 1.f) == 90.f);
+    CHECK(cm::turnAt(curve, 0.25f) == 15.f && cm::turnAt(curve, 2.f) == 90.f && cm::turnAt(curve, -1.f) == 0.f);
+    cm::TurnRow row{};
+    CHECK(cm::turnStep(row, 160, true, 0.25f, curve) == 15.f);   // first frame seen: from the clip's start
+    CHECK(cm::turnStep(row, 160, true, 0.5f, curve) == 15.f);
+    CHECK(cm::turnStep(row, 160, true, 0.25f, curve) == 15.f);   // went back: restarted, from the start again
+    CHECK(cm::turnStep(row, 160, false, 0.f, curve) == 0.f);     // stopped: forgotten
+    CHECK(cm::turnStep(row, 160, true, 0.5f, curve) == 30.f);
+    for (int id = 1; id <= cm::kTurnAnims; ++id)                 // a full row: one more animation turns nothing
+        cm::turnStep(row, 200 + id, true, 0.5f, curve);
+    CHECK(cm::turnStep(row, 299, true, 0.5f, curve) == 0.f);
+    static_assert(std::is_trivially_copyable_v<cm::Moves> && sizeof(cm::Moves::turn) / sizeof(cm::TurnRow) == wotm::bigfight::kMaxSlots,
+                  "a row per past-16 slot, saved as plain bytes");
+}
+
+// "fallBlend" fades the jump's rise layer over N frames from the peak (sub 6 and 8); "landOnTouch" hides the landing layer in the air
+// (sub 8) and shows it whole on touchdown (sub 9), only while the jump is still the monster's state
+TEST(custom_moves_jump_layers)
+{
+    namespace cm = wotm::custommoves;
+    cm::FallFade f{};
+    auto step = [&](uint32_t sub, float rise, int fallBlend, bool landOnTouch, bool still) {
+        return cm::jumpStep(f, 0x500000u, sub, rise, fallBlend, landOnTouch, still);
+    };
+    cm::JumpOut o = step(4, 0.8f, 4, false, true);   // rising: the game's weights
+    CHECK(!o.setRise && !o.setLand);
+    o = step(6, 0.8f, 4, false, true);   // peak: 0.8 fades by a quarter a frame
+    CHECK(o.setRise && o.rise == 0.6f && o.fallStarted);
+    o = step(6, 0.9f, 4, false, true);   // never above the fade, whatever the game wrote
+    CHECK(o.setRise && std::fabs(o.rise - 0.4f) < 1e-6f && !o.fallStarted);
+    o = step(8, 0.1f, 4, false, true);   // the game's lower weight stays
+    CHECK(!o.setRise);
+    o = step(8, 0.9f, 0, true, true);    // fallBlend 0 cuts; landOnTouch hides the landing layer in the air
+    CHECK(o.setRise && o.rise == 0.f && o.setLand && o.land == 0.f);
+    o = step(9, 0.f, 0, true, true);     // touchdown from the air: shown whole
+    CHECK(o.setLand && o.land == 1.f && o.landed);
+    o = step(10, 0.f, 0, true, true);    // out of the jump: the row is free again
+    CHECK(!o.setRise && !o.setLand && f.state == 0u);
+    step(8, 0.f, -1, true, true);
+    o = step(9, 0.f, -1, true, false);   // already Run in the same frame: not shown again (it would stay forever)
+    CHECK(!o.setLand);
 }
 
 TEST(mods_custom_reset_names)

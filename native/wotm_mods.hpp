@@ -77,6 +77,24 @@ inline int costumeOfFile(const std::string &name) {
     return b < name.size() ? std::atoi(name.c_str() + b) : -1;
 }
 
+// Another type's special ("special" in monster.json): empty = it works on any body; otherwise the model from its owner's .NGP it uses.
+// The database registers those models from the monster that brings them (effect, bugs, head, disc, projectiles); on another type's
+// body they don't exist and the special never starts, holds the monster in its wind-up or brings the game down.
+inline const char *specialNeeds(int type) {
+    switch (type) {
+    case 2: return "the shock wave (SpecFxAnim, from ROBOT)";
+    case 4: return "the hook's ball (OgreMace, from SHOGUN)";
+    case 5: return "the bugs (HomingBug, from MANTIS)";
+    case 8: return "the lava rocks (weapons, from LAVA)";
+    case 10: return "the head (pickup, from ROCK)";
+    case 11: return "the disc (attachment, from ALIEN)";
+    case 13: return "the cannon's shells (weapons, from ASSBOSS)";
+    default: return "";
+    }
+}
+
+// Custom monsters' own sound banks the sound engine has room for (wotm::snd::kModBanks; wotm_snd.inc checks they match)
+inline constexpr int kMaxOwnBanks = 6;
 // Custom monster (mods/<mod>/monsters/<folder>/monster.json; MODS.md, "Custom monsters"): a new monster on the select screen (CUSTOM
 // slot), which uses the code of one of the game's types (`base`) and that type's model and files, or its own ("files": a subfolder
 // with .NGP+.PTR(+.TEX/.RTX), .CHR and .AIC, which becomes a mod costume of its own, like an implicit skin).
@@ -99,6 +117,14 @@ struct Custom {
     std::filesystem::path bank;
     std::filesystem::path ambientBank;
     bool specialRoar = false;   // "specialRoar": its special starts with its cry (the entry cinema's sound; wotm_custom.inc)
+    int special = 0;            // the type whose special it uses ("special": "congar"; wotm_custom.inc); 0 = its own type's
+    // "rootTurn": {"<animation>": [degrees...]}: how far the character turns during the animation, cumulative from its first frame, one
+    // entry per frame (positive toward +x, like the game's heading); the game turns the monster by it (wotm_custommoves.hpp)
+    std::map<int, std::vector<float>> rootTurn;
+    // "fallBlend": frames over which the jump's rise layer (animation 33) fades after the peak, so the fall (34) shows whole (0 = cut;
+    // -1 = as the game: weighted by the vertical speed until near the ground)
+    int fallBlend = -1;
+    bool landOnTouch = false;   // "landOnTouch": the jump's landing layer (35) only on touchdown, no landing pose in the air
     std::string cameraFrom;     // MonsterLongNames of the .CHR to take the camera from ("lizard"); empty = its own type's
     float cameraScale = 1.f;    // distances for the borrowed camera
     std::string narrator;       // narrator/<name>.mp3 (empty = the type's)
@@ -107,6 +133,19 @@ struct Custom {
     int portraitTex = -1;       // portrait texId in <PREFIX><costume>.RTX
     std::string mod;
     std::filesystem::path dir;
+};
+
+// The custom has something of its own the fight hooks act on (wotm_custom.inc, wotm_snd.inc): without any, they skip it
+inline bool usesOwnFiles(const Custom &c) {
+    return c.ownChr || c.ownAic || !c.bank.empty() || !c.ambientBank.empty() || c.specialRoar || c.special || !c.rootTurn.empty() ||
+           c.fallBlend >= 0 || c.landOnTouch;
+}
+
+// A custom's own bank (Registry::ownBanks)
+struct OwnBank {
+    const Custom *custom;
+    std::filesystem::path file;
+    bool common;   // its common bank (GENAM*), not its sound bank
 };
 
 // Mod costume (mods/<mod>/skins/<folder>/skin.json)
@@ -314,6 +353,7 @@ public:
             c.costume = k->index;
             scanResetFiles(c);
         }
+        capOwnBanks();
         scanStages(mods);
         // Sector ranges in name order (stable across runs), with one spare sector between files
         uint32_t next = kFirstLsn;
@@ -474,6 +514,16 @@ public:
 
     // ---- custom monsters ----
     const std::vector<Custom> &customs() const { return m_customs; }
+    // The customs' own banks in the order the sound engine loads them, which gives their handles (wotm_snd.inc): by custom id, its bank
+    // then its common bank. The same on every PC with the same mods.
+    std::vector<OwnBank> ownBanks() const {
+        std::vector<OwnBank> v;
+        for (const Custom &c : m_customs) {
+            if (!c.bank.empty()) v.push_back({&c, c.bank, false});
+            if (!c.ambientBank.empty()) v.push_back({&c, c.ambientBank, true});
+        }
+        return v;
+    }
     const Custom *custom(const std::string &id) const {
         for (const Custom &c : m_customs)
             if (c.id == lower(id)) return &c;
@@ -716,6 +766,24 @@ private:
     // A custom's .CHR and .AIC in "files" (its own fight numbers and AI): served as RST/C_<ID>.CHR and RST/C_<ID><d>.AIC (d = difficulty
     // 0..2). An .AIC whose name ends in 0, 1 or 2 is that difficulty's; one without a digit serves the difficulties without their own;
     // a difficulty with neither takes another's.
+    // At most kMaxOwnBanks own banks in all (the sound engine's room for them): the ones past it, in ownBanks() order, are refused
+    void capOwnBanks() {
+        int n = 0;
+        std::string last;
+        for (Custom &c : m_customs)
+            for (const bool common : {false, true}) {
+                std::filesystem::path &p = common ? c.ambientBank : c.bank;
+                if (p.empty()) continue;
+                if (n < kMaxOwnBanks) {
+                    ++n;
+                    last = c.id;
+                    continue;
+                }
+                std::fprintf(stderr, "[mods] monster %s: %s %s refused: room for %d custom sound banks (%s took the last)\n", c.id.c_str(),
+                             common ? "common bank" : "sound bank", p.filename().string().c_str(), kMaxOwnBanks, last.c_str());
+                p.clear();
+            }
+    }
     void scanResetFiles(Custom &c) {
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -832,6 +900,31 @@ private:
                 }
                 if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) c.narrator = lower(na->s);
                 if (const json::Value *sr = v.get("specialRoar")) c.specialRoar = sr->asBool(false);
+                if (const json::Value *sp = v.get("special"); sp && sp->type == json::Value::Str) {
+                    const MonsterInfo *b = customBase(lower(sp->s));
+                    if (!b)
+                        std::fprintf(stderr, "[mods] monster %s: \"special\" %s is not a monster (togera, congar, ..., assboss, jelly, final); the type's stays\n",
+                                     where.c_str(), sp->s.c_str());
+                    else if (b->type != c.type && *specialNeeds(b->type))
+                        std::fprintf(stderr, "[mods] monster %s: %s's special uses %s, which only its own model has; the type's stays\n",
+                                     where.c_str(), b->name, specialNeeds(b->type));
+                    else if (b->type != c.type)
+                        c.special = b->type;
+                }
+                if (const json::Value *fb = v.get("fallBlend"); fb && fb->type == json::Value::Int && fb->i >= 0 && fb->i <= 120)
+                    c.fallBlend = int(fb->i);
+                if (const json::Value *lt = v.get("landOnTouch")) c.landOnTouch = lt->asBool(false);
+                if (const json::Value *rt = v.get("rootTurn"); rt && rt->type == json::Value::Obj)
+                    for (const auto &[k, curve] : rt->obj) {
+                        const int id = std::atoi(k.c_str());
+                        if (id <= 0 || id >= 300 || curve.type != json::Value::Arr || curve.arr.size() < 2) {
+                            std::fprintf(stderr, "[mods] monster %s: \"rootTurn\" %s ignored (an animation 1..299 with at least 2 frames)\n",
+                                         where.c_str(), k.c_str());
+                            continue;
+                        }
+                        std::vector<float> &t = c.rootTurn[id];
+                        for (const json::Value &x : curve.arr) t.push_back(float(x.asNum(0.0)));
+                    }
                 // "portrait": HUD portrait PNG (in the monster's folder or the mod root), replacing the <PREFIX><costume>.RTX image
                 // with texId "portraitTex" (default: ASSBOSS1's, 6; the last entry in the .RTX, 128x64)
                 if (const json::Value *po = v.get("portrait"); po && po->type == json::Value::Str && !po->s.empty()) {

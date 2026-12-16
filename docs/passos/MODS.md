@@ -221,11 +221,12 @@ that type's model and files, or its own (`files`, below). The first one is Golia
     monster plays from its type's bank (moves, cries, footsteps, its projectiles and Preytor's bugs) comes from it, while a game monster
     of the same type in the same fight keeps the game's; the narrator's MONSTER CRY plays its cry from it too. A `.BNK` whose name starts
     with `GENAM` (`GENAMB_S.BNK`) is its own common bank instead: the sounds it plays from the shared bank (sprint, ram, drag). The
-    banks are loaded once at boot and kept; with the pause panel's and the narrator's there is room for 6 (a bank that finds no room
-    is logged and the game's is used). Their sounds are game state (rollback, online), so every player needs the same mod, which the
+    banks are loaded once at boot and kept, at most 6 in all mods: in order of custom id, its sound bank then its common bank, the
+    7th and on are refused at boot (`[mods] monster <id>: sound bank <file> refused: room for 6 custom sound banks (...)`) and that
+    monster uses the game's. That order also gives each bank its handle, so it is the same on every PC. Their sounds are game state (rollback, online), so every player needs the same mod, which the
     mods digest already requires. A thin spectator does not hear them.
   Logs: `[mods] monster <id>: .CHR <file>, .AIC 0 <file>, ... , sound bank <file>, common bank <file> (RST/C_<ID>)` and
-  `[snd] <id>: own sound bank <file> as handle 0x4000000N` at boot, then in the fight
+  `[snd] <id>: own sound bank <file> as handle 0x5000000N` at boot, then in the fight
   `[custom] <id>: own .CHR (C_<ID> instead of <type>)` and `[custom] <id>: own .AIC (rst/C_<ID>1.aic instead of rst/<type>1.aic)`.
   The costume is read from the name of the model file the monster loaded, so it works with any number of monsters (in a fight of more
   than 8, from `wotm_bigfight.hpp`'s 32-file table). A missing folder is logged and the disc costume is used.
@@ -237,6 +238,22 @@ that type's model and files, or its own (`files`, below). The first one is Golia
 - `narrator`: `narrator/<name>.mp3`, spoken on confirmation (empty = the type's).
 - `specialRoar`: `true` makes its special start with its cry (`MonsterSound::playSignatureSound`, the entry cinema's sound; from its own
   bank when it has one). Log: `[custom] <id>: cry on the special`.
+- `special`: another type's special move (`"special": "congar"`: Congar's roar on a Togera body), by the game's name like `base`. It
+  plays the custom's own animations 160 to 162, and type checks inside the move follow the base type (the fire only sets things alight
+  on a Raptros). Specials that need a model only their owner's file has are refused at boot with the reason: Robo-47 (shock wave),
+  Ultra-V (hook ball), Preytor (bugs), Magmo (lava rocks), Agamo (head), Zorgulon (disc) and Goliath (cannon shells). A custom with
+  Jelly's or Cerebulon's shock fires it with the buttons and aims it like a playable Jelly. Needs `files` (the costume tells the custom
+  from the game's monster of the same type). Log: `[custom] <id>: <type>'s special`.
+- `rootTurn`: `{"<animation>": [degrees...]}`: how far the monster turns during one of its animations, one entry per frame, cumulative
+  from the first (positive toward +x, like the game's heading). For animations made without the body's turn (a tail swipe that spins
+  the whole character): the game turns the monster by the curve as the animation plays, and it ends facing that way. Animation ids 1
+  to 299, at least 2 entries; up to 8 turning animations at once. Log: `[custom] <id>: rootTurn turns the monster`.
+- `fallBlend`: frames (0 to 120) over which the jump's rise pose (animation 33) fades after the peak, so the fall (34) shows whole; 0
+  cuts it. Without it the game keeps the rise pose over the fall, weighted by the vertical speed, which looks wrong when the two poses
+  differ.
+- `landOnTouch`: `true` hides the landing pose (35) while still in the air and shows it whole on touchdown, instead of a pose bracing
+  for the landing near the ground. `rootTurn`, `fallBlend` and `landOnTouch` keep a row of state per monster
+  (`native/wotm_custommoves.hpp`) in every rollback snapshot.
 - `ai`: whether a CPU can use it (default no); without it the select screen shows "PLAYERS ONLY" in the CPU's frame. With `"ai": true` the CPU can
   pick it in the select screen's CUSTOM slot; the launcher only offers customs to the player. A custom with a playable base fights as a CPU
   (`WOTM_MATCH=1,moddedtogera,1`, with `"base": "togera"`: it walks, attacks, breathes fire and loses the round like a Togera), and so do Jelly and

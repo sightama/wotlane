@@ -452,6 +452,7 @@ namespace wotm_rollback
         add(rb::memoryPiece("lms: dialog camera", &wotm_lms::g_dialogCs, sizeof wotm_lms::g_dialogCs));
         add(rb::memoryPiece("lms: dialog camera calls", &wotm_lms::g_dialogCsCalls, sizeof wotm_lms::g_dialogCsCalls));
         add(rb::memoryPiece("lms: fight book", &wotm_lms::g_book, sizeof wotm_lms::g_book));
+        add(rb::memoryPiece("custom: move rules", &wotm_custom::g_moves, sizeof wotm_custom::g_moves));   // rootTurn, fallBlend, landOnTouch
         // The co-op layer that Last Monster Standing's revive and eliminate go through (also the co-op campaign's): who is out, the views
         // with whoever remains and the temporary swaps of the HUD and of InitPlayers
         add(rb::memoryPiece("co-op: players out", wotm_coop::g_out, sizeof wotm_coop::g_out));
