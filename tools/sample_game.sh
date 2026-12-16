@@ -55,7 +55,7 @@ export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X
 export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_BACKGROUND=2
 echo "sample_game: match $match, step $step, warmup ${warmup}s, sample ${seconds}s; report $out"
 # caffeinate execs the game in its own process (the assertion lives in a child), so the subshell's pid is the game's
-(cd "$rt/discroot" && exec caffeinate -d -u "$exe" "$elf" 2>"$log" >/dev/null) &
+(cd "$rt/discroot" && exec caffeinate -d -i -s "$exe" "$elf" 2>"$log" >/dev/null) &
 game=$!
 sleep "$warmup"
 case $(ps -o comm= -p "$game" 2>/dev/null) in

@@ -126,7 +126,7 @@ const children = [
   spawn(join(REPO, 'native/net/build/wotm_server'), serverArgs, { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', v.site, '--data', v.data], { stdio: ['ignore', log, log] }),
   // a native game's hidden window hangs at "opening the window" once the display sleeps: kept awake while this runs
-  spawn('caffeinate', ['-d', '-u', '-w', String(process.pid)], { stdio: 'ignore' }),
+  spawn('caffeinate', ['-d', '-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' }),
 ];
 const stop = () => children.forEach((c) => c.kill());
 process.on('exit', stop);

@@ -130,7 +130,7 @@ cleanup() {
     for p in $pids; do kill "$p" 2>/dev/null || true; done
 }
 trap cleanup EXIT INT TERM
-caffeinate -d -u -w $$ &   # hidden game windows hang at "opening the window" once the display sleeps
+caffeinate -d -i -s -w $$ &   # hidden game windows hang at "opening the window" once the display sleeps
 pids="$pids $!"
 
 echo "== server on port $port with its copy (logs in $out)"
