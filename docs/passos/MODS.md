@@ -149,6 +149,8 @@ A skin is a folder in `mods/<mod>/skins/<folder>/` with a `skin.json`:
   digit can't be picked through `WOTM_MATCH` or the online lobby (`<monster>:<skin id>`: a leading digit reads as a disc costume).
 - `name`: what the select screen shows. `base`: the disc costume (0 to 3) that supplies whatever the folder does not bring, and the costume's sounds.
   `ai`: whether randomly drawn AIs can use it (default no).
+- `narrator`: `narrator/<name>.mp3` spoken when the skin is confirmed (solo and 3-4 player select screens); without it, the custom's
+  `narrator` (for a custom's skin), then the monster's.
 - A mod skin is always unlocked: it does not go through the unlock screen.
 - What goes in the folder, from simplest to most complete:
   - **PNGs only**: model and textures of the base costume; the PNGs replace the textures. Named like the base costume's export
@@ -236,6 +238,11 @@ that type's model and files, or its own (`files`, below). The first one is Golia
   monster's. The one from `FINAL.CHR` already works. The port reads the camera from the `from` monster's `.CHR` (from `mods/` or from the disc) and puts it on the monster on every
   POV change (log `[custom] jelly: camera from RST/LIZARD.CHR, distances x3.00 (POV 0: ...)`).
 - `narrator`: `narrator/<name>.mp3`, spoken on confirmation (empty = the type's).
+- `costumeName`: its own costume's name in the select screen's costume list (with `files`; without it, "FROM MOD <mod>").
+- `logo`: a 2:1 PNG with the monster's name drawn in (like the game's 256x128 logos; larger is fine, it gets mipmaps), in the monster's
+  folder or the mod root. It is drawn where the game draws a monster's logo: under the model on the select screen and left of the save
+  list. Without it a custom shows its name in text, never its base type's logo, and a save row reads "<Name> at <stage>" with the
+  custom's name.
 - `specialRoar`: `true` makes its special start with its cry (`MonsterSound::playSignatureSound`, the entry cinema's sound; from its own
   bank when it has one). Log: `[custom] <id>: cry on the special`.
 - `special`: another type's special move (`"special": "congar"`: Congar's roar on a Togera body), by the game's name like `base`. It

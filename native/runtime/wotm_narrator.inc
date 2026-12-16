@@ -136,21 +136,24 @@ static bool cry(int monster, const std::filesystem::path &bank = {})
     return true;
 }
 
-// The monster's name (game index, m_monsterSel >> 5)
-static void announce(int monster)
+// A monster confirmed (game index, m_monsterSel >> 5) in a costume: the skin's "narrator" (skin.json), then the custom's (monster.json;
+// `cu`, or the custom the costume belongs to), then the type's (wotm::mods::narratorChain). With MONSTER CRY, the cry from the custom's
+// own bank or the type's.
+static void announceCostume(int monster, int costume, const wotm::mods::Custom *cu = nullptr)
 {
-    if (!cry(monster))
-        play(namesOf(monster));
-}
-// Custom monster: the "narrator" from monster.json and, if that file is missing, its base type's (with MONSTER CRY, the cry from its own
-// bank, else the base type's)
-static void announce(const std::string &name, int monster, const std::filesystem::path &bank = {})
-{
-    if (cry(monster, bank))
+    const wotm::mods::Registry &r = wotm::mods::Registry::get();
+    if (!cu)
+        cu = r.customOfCostume(monster, costume);
+    if (cry(monster, cu ? cu->bank : std::filesystem::path{}))
         return;
+    const std::vector<std::string> own = wotm::mods::narratorChain(costume >= 4 ? r.skinByIndex(monster, costume) : nullptr, cu);
     const char *const *t = namesOf(monster);
-    const char *names[4] = {name.empty() ? nullptr : name.c_str(), nullptr, nullptr, nullptr};
-    for (int i = 0, k = names[0] ? 1 : 0; t[i] && k < 3; ++i) names[k++] = t[i];
+    const char *names[6] = {};
+    int n = 0;
+    for (const std::string &s : own)
+        names[n++] = s.c_str();
+    for (int i = 0; t[i] && n < 5; ++i)
+        names[n++] = t[i];
     play(names);
 }
 

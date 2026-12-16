@@ -5320,6 +5320,43 @@ TEST(mods_custom_special_with_grafted_parts)
 // "fallBlend", "landOnTouch"
 // The fight hooks skip the costume lookup unless some custom uses its own files for something (usesOwnFiles); each of those things
 // alone must open that gate, or a mod with only it does nothing in the fight
+// monster.json's "costumeName" and "logo", skin.json's "narrator": the custom a costume belongs to (its own files' or a skin of it),
+// the narration chain (skin, then custom, before the type's) and a save row's title cased like the game's names
+TEST(mods_custom_names_logo_narrator)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_customnames";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "M" / "monsters" / "god" / "monster.json",
+        R"({"id": "god", "name": "GODZILLA 90S", "base": "togera", "files": true, "costumeName": "Godzilla 90s", "logo": "logo.png", "narrator": "godzilla"})");
+    put(root / "M" / "monsters" / "god" / "files" / "keep.txt", "");
+    put(root / "M" / "monsters" / "god" / "logo.png", "png");
+    put(root / "M" / "monsters" / "nologo" / "monster.json", R"({"id": "nologo", "base": "congar", "logo": "missing.png"})");
+    put(root / "M" / "skins" / "g1954" / "skin.json", R"({"monster": "god", "id": "g1954", "narrator": "Godzilla1954"})");
+    put(root / "M" / "skins" / "plain" / "skin.json", R"({"monster": "togera", "id": "plain"})");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    const std::string log = err.take();
+    const wotm::mods::Custom *god = reg.custom("god"), *nologo = reg.custom("nologo");
+    CHECK(god && god->costumeName == "Godzilla 90s" && god->logo.filename() == "logo.png");
+    CHECK(nologo && nologo->logo.empty() && log.find("[mods] monster M/monsters/nologo: \"logo\" missing.png not found") != std::string::npos);
+    const wotm::mods::Skin *g1954 = reg.skin(3, "god/g1954"), *plain = reg.skin(3, "togera/plain");
+    CHECK(g1954 && g1954->narrator == "godzilla1954" && plain && plain->narrator.empty());
+    CHECK(god && reg.customOfCostume(3, god->costume) == god);   // its own files' costume
+    CHECK(g1954 && reg.customOfCostume(3, g1954->index) == god);   // a skin of it
+    CHECK(plain && !reg.customOfCostume(3, plain->index) && !reg.customOfCostume(3, 1));   // a game monster's
+    CHECK(wotm::mods::narratorChain(g1954, god) == std::vector<std::string>({"godzilla1954", "godzilla"}));
+    CHECK(wotm::mods::narratorChain(nullptr, god) == std::vector<std::string>({"godzilla"}));
+    CHECK(wotm::mods::narratorChain(plain, nullptr).empty());
+    CHECK(wotm::mods::titleCase("GODZILLA 90S") == "Godzilla 90s" && wotm::mods::titleCase("goliath prime") == "Goliath Prime");
+    fs::remove_all(root);
+}
+
 TEST(mods_custom_uses_own_files)
 {
     using wotm::mods::Custom;

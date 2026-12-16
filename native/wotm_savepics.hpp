@@ -25,12 +25,13 @@
 
 namespace wotm::savepics {
 
-enum Kind : uint8_t { kLevel = 0, kLogo = 1, kMonster = 2 };
+enum Kind : uint8_t { kLevel = 0, kLogo = 1, kMonster = 2, kCustomLogo = 3 };
 
 // In game-screen coordinates (640 x 224, the window's 4:3 area)
 struct Pic {
     Kind kind;
-    uint32_t id;   // level (kLevels in wotm_save.inc), monster (sel >> 5) or, for kMonster, monster | costume << 8
+    uint32_t id;   // level (kLevels in wotm_save.inc), monster (sel >> 5), for kMonster monster | costume << 8, for kCustomLogo the
+                   // custom's index in Registry::customs()
     float x0, y0, x1, y1;
     uint8_t a;     // 255 = opaque
 };
@@ -121,11 +122,35 @@ inline void clear() {
 #ifndef WOTM_SAVEPICS_NO_DRAW
 #include "wotm_disc.hpp"
 #include "wotm_model.hpp"   // 3D monster (kMonster)
+#include "wotm_mods.hpp"    // a custom monster's logo (kCustomLogo)
 #include "raylib.h"
 #include <map>
 #include <memory>
 
 namespace wotm::savepics {
+
+// A custom monster's logo ("logo" in monster.json; the select screen and the save list). Window thread: loaded once per file, with
+// mipmaps (the PNG is larger than it is drawn).
+inline const Texture2D *customLogo(const std::filesystem::path &p) {
+    static std::map<std::string, Texture2D> cache;
+    if (p.empty()) return nullptr;
+    auto it = cache.find(p.string());
+    if (it == cache.end()) {
+        Texture2D t = LoadTexture(p.string().c_str());
+        if (t.id) {
+            GenTextureMipmaps(&t);
+            SetTextureFilter(t, TEXTURE_FILTER_TRILINEAR);
+        } else {
+            std::fprintf(stderr, "[mods] logo %s unreadable\n", p.string().c_str());
+        }
+        it = cache.emplace(p.string(), t).first;
+    }
+    return it->second.id ? &it->second : nullptr;
+}
+inline const Texture2D *customLogo(uint32_t index) {
+    const std::vector<mods::Custom> &cs = mods::Registry::get().customs();
+    return index < cs.size() ? customLogo(cs[index].logo) : nullptr;
+}
 
 // ---- disc reading (window thread) ----
 namespace detail {
@@ -254,6 +279,8 @@ public:
             if (p.kind == kLevel) {
                 for (size_t i = 0; i < std::size(kLevelPics); ++i)
                     if (kLevelPics[i].level == p.id) t = &level_[i];
+            } else if (p.kind == kCustomLogo) {
+                t = customLogo(p.id);
             } else {
                 for (size_t i = 0; i < std::size(kLogoPics); ++i)
                     if (kLogoPics[i].monster == p.id) t = &logo_[i];
