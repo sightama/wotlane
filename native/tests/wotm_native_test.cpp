@@ -13373,7 +13373,9 @@ TEST(bigfight_past16_table_layout_and_address_helpers)
     CHECK(bf::kExtraTableEnd == bf::kExtraInteractives + 0x38u);
     CHECK(bf::kExtraTablePageEnd == 0x7FE0000u);
     CHECK(bf::kExtraWindowLo == bf::kExtraSlots - bf::kSlotStride - 0xB80u);
-    CHECK(bf::kSpillLimit == std::min<uint32_t>(wotm::bigmap::kBase, bf::kExtraWindowLo & ~0xFFFu));
+    // spilled files stop under the level patch's big arena (wotm_levelpatch.hpp kBigArena), which ends at the super map tables
+    CHECK(bf::kSpillLimit == std::min({wotm::levelpatch::kBigArena, wotm::bigmap::kBase, bf::kExtraWindowLo & ~0xFFFu}));
+    CHECK(bf::spillCap(128u << 20) == wotm::levelpatch::kBigArena && wotm::levelpatch::kBigArenaEnd == wotm::bigmap::kBase);
     CHECK(bf::slotAddr(kGame, 0) == kGame + 0xB80u);
     CHECK(bf::slotAddr(kGame, 15) == kGame + 0xB80u + 15u * bf::kSlotStride);
     CHECK(bf::slotAddr(kGame, 16) == bf::kExtraSlots);

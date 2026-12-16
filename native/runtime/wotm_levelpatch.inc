@@ -10,12 +10,15 @@
 //   the same bytes. It is looked up by path, not through Registry::find: in the browser's OPFS folder the registry's file scan
 //   finds no files (fs::relative gives an empty path there), while the digest and this lookup see them.
 // - The arena (wotm_levelpatch.hpp kArena, 4 MB under the big-fight page) is at the same address in every build. A load whose files
-//   reach it (a fight with many monsters) gets no patch, with a line; nothing is written then.
+//   reach it (a fight with many monsters) gets no patch, with a line; nothing is written then. With the big-map gate active
+//   (g_wotmBigMap, wotm_bigmap.inc: the 128 MB server copy) the patch takes the big arena instead (kBigArena, 16 MB above the 64 MB
+//   layout, under the super map tables; spilled files stop under it), the 2048 Interactives of the moved table, and cuts the moved
+//   path nets and writes the moved texInfo (docs/investigacoes/2026-12-16/supermap-phase2-arena/README.md).
 // - A stage with a level patch skips the map creator's stage.json map for that load (wotm_stagemap.inc), with a line.
 // - The traffic and pedestrian nets (PathNet::fodder and ::ped) are ready before LoadLevelFiles and nobody points into them yet:
 //   the patch cuts them around each moved, turned or copied collision box.
-// - arenaTop() is the end of what the last load's patch wrote (kArena when it wrote nothing): the rollback snapshot and the network
-//   state hash cover [kArena, arenaTop) (wotm_rollback.inc upperRamRanges).
+// - arenaBase() is the arena of the last load, arenaTop() the end of what its patch wrote (arenaBase() when it wrote nothing): the
+//   rollback snapshot and the network state hash cover [arenaBase, arenaTop) (wotm_rollback.inc upperRamRanges).
 // WOTM_LEVELPATCH=0 turns patches off; =2 also logs each collision path redone and "no patch" for every stage load.
 // WOTM_LEVELPATCH_SHALLOW=1: shallow copies (diagnostic). WOTM_LEVELPATCH_DUMP=<path>: after a patch, the image to <path> and the
 // arena to <path>.arena.
@@ -32,7 +35,7 @@ namespace lp = wotm::levelpatch;
 
 int g_verbose = -1;            // WOTM_LEVELPATCH, read once
 bool g_shallow = false;
-uint32_t g_arenaTop = lp::kArena;
+uint32_t g_arena = lp::kArena, g_arenaTop = lp::kArena;   // the last load's arena (lp::arenaFor) and the end of what its patch wrote
 std::string g_lastPatched;     // the stage whose last load had a patch: "no patch" is logged for it (or for every stage with =2)
 std::string g_lastStage;       // stage name of the last load (wotm_levelreload.inc)
 std::atomic<unsigned> g_loads{0}, g_applied{0};   // stage loads and applied patches (mesh cache key + reload staleness)
@@ -70,6 +73,7 @@ void readEnv()
 }
 
 uint32_t arenaTop() { return g_arenaTop; }
+uint32_t arenaBase() { return g_arena; }
 
 // The child of `dir` named `name` without regard to case, a folder or a regular file as `folder` says (empty when there is none).
 // Two that differ only in case (a case-sensitive file system: Linux, the browser's) give the greatest name, so every PC picks the same
@@ -105,7 +109,7 @@ bool readInfo(const std::string &stage, const std::string &mod, const wotm::json
 }
 
 // A stage load begins (LoadLevelDB) or the menus load: no arena and no prop PNGs until the next patch is applied
-void resetArena() { g_arenaTop = lp::kArena; g_patched.store(false); clearPropTex(); }
+void resetArena() { g_arena = g_arenaTop = lp::kArena; g_patched.store(false); clearPropTex(); }
 
 // <mod>/levels/<stage>.json of the last scanned mod that has one: its path and the mod's name. False when no mod has it.
 bool findPatch(const std::string &stage, std::filesystem::path &host, std::string &mod)
@@ -132,7 +136,7 @@ void dump(const uint8_t *rdram, uint32_t imageSize)
         return;
     std::ofstream img(path, std::ios::binary), arena(std::string(path) + ".arena", std::ios::binary);
     img.write(reinterpret_cast<const char *>(rdram + lp::kBase), std::streamsize(imageSize));
-    arena.write(reinterpret_cast<const char *>(rdram + lp::kArena), std::streamsize(g_arenaTop - lp::kArena));
+    arena.write(reinterpret_cast<const char *>(rdram + g_arena), std::streamsize(g_arenaTop - g_arena));
     std::fprintf(stderr, img && arena ? "[levels] dump %s\n" : "[levels] dump %s failed\n", path);
 }
 
@@ -145,7 +149,7 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
     g_patched.store(false);
     g_lastStage = stage;
     readEnv();
-    g_arenaTop = lp::kArena;
+    g_arena = g_arenaTop = lp::arenaFor(g_wotmBigMap, PS2_RAM_SIZE).base;
     clearPropTex();
     if (g_verbose <= 0 || stage.empty())
         return false;
@@ -174,17 +178,19 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
         std::fprintf(stderr, "[levels] %s (%s): not valid JSON, no patch: %s\n", rel.c_str(), mod.c_str(), err.c_str());
         return false;
     }
-    if (!loadEnd || loadEnd > lp::kArena)
+    if (!loadEnd || loadEnd > g_arena)
     {
         std::fprintf(stderr, "[levels] %s (%s): %s (end 0x%07X, arena 0x%07X), no patch\n", rel.c_str(), mod.c_str(),
                      loadEnd ? "this load's files reach the level patch arena (too many monsters for a patched stage)"
                              : "fileStatus does not say where the load ends",
-                     loadEnd, lp::kArena);
+                     loadEnd, g_arena);
         return false;
     }
     lp::Options opt;
     opt.shallow = g_shallow;
     opt.pedReport = g_verbose >= 2;
+    opt.bigMap = g_wotmBigMap;
+    opt.ramSize = PS2_RAM_SIZE;
     const wotm::bigmap::PatchTargets tables = wotm::bigmap::patchTargets(g_wotmBigMap);   // the moved ones with the gate on
     opt.nets.fodder = tables.fodderNet;
     opt.nets.ped = tables.pedNet;
@@ -244,7 +250,8 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
         std::fprintf(stderr, "[levels]   props: nextOwnTex %u (%zu stage .TEX ids)\n", opt.props.nextOwnTex, opt.props.texIds.size());
     if (r.stats.count("props"))
         std::fprintf(stderr, "[levels]   props: arena %u of %u bytes used; load ends at 0x%07X (%u KB below the arena)\n",
-                     r.arenaTop - lp::kArena, lp::kArenaEnd - lp::kArena, loadEnd, loadEnd < lp::kArena ? (lp::kArena - loadEnd) / 1024 : 0);
+                     r.arenaTop - r.arena, lp::arenaFor(g_wotmBigMap, PS2_RAM_SIZE).end - r.arena, loadEnd,
+                     loadEnd < r.arena ? (r.arena - loadEnd) / 1024 : 0);
     if (g_verbose >= 2)
         for (const std::string &l : r.pathLines)
             std::fprintf(stderr, "[levels]   %s\n", l.c_str());

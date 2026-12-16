@@ -311,11 +311,14 @@ namespace wotm_rollback
         const uint32_t end = (g_lastLoadEnd + 0xFFFu) & ~0xFFFu, loadEnd = std::min<uint32_t>(end, wotm::stagemap::kReserve);
         if (loadEnd > kHighBase)
             r.emplace_back(kHighBase, loadEnd);
-        // a level patch's arena, as far as this load's patch wrote (wotm_levelpatch.inc refuses a patch when the load reaches kArena);
-        // from the load's end if files ever came into it after the patch (the load log says so), so the ranges never overlap
-        const uint32_t arenaFrom = std::max(wotm::levelpatch::kArena, loadEnd);
-        const uint32_t top = (wotm_levelpatch::arenaTop() + 0xFFFu) & ~0xFFFu;
-        if (wotm_levelpatch::arenaTop() > wotm::levelpatch::kArena && top > arenaFrom)
+        // a level patch's arena, as far as this load's patch wrote (wotm_levelpatch.inc refuses a patch when the load reaches it);
+        // from the load's end if files ever came into it after the patch (the load log says so), so the ranges never overlap. The
+        // big arena (the big-map gate's, above the 64 MB layout) goes after the spilled files, which stop under it
+        const uint32_t arena = wotm_levelpatch::arenaBase(), arenaUsed = wotm_levelpatch::arenaTop();
+        const bool bigArena = arena == wotm::levelpatch::kBigArena;
+        const uint32_t arenaFrom = std::max(arena, loadEnd);
+        const uint32_t top = (arenaUsed + 0xFFFu) & ~0xFFFu;
+        if (!bigArena && arenaUsed > arena && top > arenaFrom)
             r.emplace_back(arenaFrom, top);
         if (wotm_bigfight::active() && loadEnd <= wotm::bigfight::kBase)   // a big fight's tables, one page under the reserve
             r.emplace_back(wotm::bigfight::kBase, wotm::bigfight::kTablesEnd);
@@ -323,6 +326,8 @@ namespace wotm_rollback
         const uint32_t spillEnd = std::min<uint32_t>(end, wotm::bigfight::spillCap(PS2_RAM_SIZE));
         if (spillEnd > wotm::guestmem::kLayoutTop)   // files above the 64 MB layout (wotm_bigfight.hpp loadAddr)
             r.emplace_back(wotm::guestmem::kLayoutTop, spillEnd);
+        if (bigArena && arenaUsed > arena)   // the big arena (spillCap ends at it; the moved tables start where it ends)
+            r.emplace_back(arena, top);
         if (uint32_t lo, hi; wotm::bigmap::rollbackRange(g_wotmBigMap, lo, hi))   // a super map's moved tables (wotm_bigmap.hpp)
             r.emplace_back(lo, hi);
         if (wotm_bigfight::past16Active())   // past-16 extra slots, pointer arrays and widened EnemyInfo (kExtraSlots..kPast16TablePageEnd)
