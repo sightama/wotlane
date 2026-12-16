@@ -5287,16 +5287,22 @@ TEST(mods_custom_special_with_grafted_parts)
     CHECK(log.find("[mods] monster M/monsters/half: robo-47's special uses the missile and the shock dome (weapon 4005 and SpecFxAnim "
                    "0x11FF, from ROBOT), which only its own model has (copy them into its own files: tools/ngpgraft.py); the type's stays")
           != std::string::npos);
-    // a crafted .NGP whose GROUP lists itself 512 times: each node is visited once (no 512^4 walk at boot), ids capped
+    // a crafted .NGP whose GROUP lists itself as each of its children: each node is visited once (no fan-out^4 walk at boot). 24
+    // children keep a regression to 24^4 visits, a failed check in milliseconds rather than a hang.
     {
-        std::vector<uint8_t> d(0x20 + 4 * 512, 0);
-        auto w32 = [&](uint32_t off, uint32_t v) { std::memcpy(d.data() + off, &v, 4); };
+        constexpr uint32_t kKids = 24, kNode = 0x8;
+        std::vector<uint8_t> d(kNode + 0x20 + 4 * kKids, 0);   // the node, then its child pointers at node + 0x20
+        auto w32 = [&](uint32_t off, uint32_t v) {
+            CHECK(off + 4 <= d.size());
+            if (off + 4 <= d.size())
+                std::memcpy(d.data() + off, &v, 4);
+        };
         w32(0, 1);
-        w32(4, 0xA00008);
-        w32(0x8, 0x60u << 18 | 1);
-        w32(0x10, 512);
-        for (uint32_t k = 0; k < 512; ++k)
-            w32(0x28 + 4 * k, 0xA00008);
+        w32(4, 0xA00000 + kNode);
+        w32(kNode, 0x60u << 18 | 1);
+        w32(kNode + 8, kKids);
+        for (uint32_t k = 0; k < kKids; ++k)
+            w32(kNode + 0x20 + 4 * k, 0xA00000 + kNode);
         put(root / "loop.NGP", std::string(d.begin(), d.end()));
         const auto t0 = std::chrono::steady_clock::now();
         const std::vector<uint32_t> ids = wotm::mods::ngpNodeIds(root / "loop.NGP");
