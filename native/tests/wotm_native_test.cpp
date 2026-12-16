@@ -5657,6 +5657,70 @@ TEST(mecha_turret)
     CHECK(n < 1000 && s.yaw == 0.5f && s.pitch == 0.5f && !mc::turretRelax(s));
 }
 
+// A player's aim during the laser (the turret camera): the stick's dead zone, the stick and mouse steps with that player's sensitivity
+// and invert, the heading wrapped and the pitch held between its limits; leaving the special's state ends the aim
+TEST(mecha_aim)
+{
+    namespace mc = wotm::mecha;
+    float x = 1.f, y = 1.f;
+    mc::stickAxis(0.1f, 0.1f, x, y);   // inside the dead zone
+    CHECK(x == 0.f && y == 0.f);
+    mc::stickAxis(1.f, 0.f, x, y);     // full tilt
+    CHECK(std::fabs(x - 1.f) < 1e-6f && y == 0.f);
+    mc::stickAxis(0.6f, 0.f, x, y);    // halfway past the dead zone
+    CHECK(std::fabs(x - 0.5f) < 1e-6f);
+    mc::Mecha s{};
+    const float fwd[3] = {1.f, 0.f, 0.f};   // the game camera looks toward +x
+    mc::aimStart(s, fwd);
+    CHECK(s.aiming && std::fabs(s.aimHead - 1.5707964f) < 1e-5f && std::fabs(s.aimPitch + 0.1f) < 1e-6f);
+    mc::aimStick(s, 1.f, 1.f, 1.f, -1.f);   // sensitivity 5 (1x), inverted: stick up looks down
+    CHECK(std::fabs(s.aimHead - (1.5707964f + mc::kAimYawRate)) < 1e-5f && std::fabs(s.aimPitch - (-0.1f - mc::kAimPitchRate)) < 1e-6f);
+    mc::aimMouse(s, 100.f, -100.f, 1.f, 1.f);   // right and up
+    CHECK(std::fabs(s.aimHead - (1.5707964f + mc::kAimYawRate + 0.25f)) < 1e-5f && std::fabs(s.aimPitch - (-0.1f - mc::kAimPitchRate + 0.25f)) < 1e-5f);
+    for (int i = 0; i < 400; ++i)
+        mc::aimStick(s, 1.f, -1.f, 2.f, 2.f);
+    CHECK(s.aimPitch == mc::kAimPitchMin && s.aimHead <= mc::kPi && s.aimHead >= -mc::kPi);
+    for (int i = 0; i < 400; ++i)
+        mc::aimMouse(s, 0.f, -1000.f, 2.f, 2.f);
+    CHECK(s.aimPitch == mc::kAimPitchMax);
+    mc::step(s, true);
+    CHECK(s.aiming);
+    mc::step(s, false);
+    CHECK(!s.aiming);
+}
+
+// The turret camera: it eases in over 12 frames and out again (smoothstep weight, reticle in its last 40%); its eye sits above the
+// mouth on the aim's side of the body, the gun's radius eased by 10% a frame; the beam's direction is the aim's
+TEST(mecha_turret_camera)
+{
+    namespace mc = wotm::mecha;
+    mc::Mecha s{};
+    CHECK(mc::camWeight(s) == 0.f && mc::reticle(s) == 0.f);
+    for (int i = 0; i < 12; ++i)
+        mc::camStep(s, true);
+    CHECK(std::fabs(s.camW - 1.f) < 1e-5f && std::fabs(mc::camWeight(s) - 1.f) < 1e-5f && std::fabs(mc::reticle(s) - 1.f) < 1e-4f);
+    mc::camStep(s, true);
+    CHECK(s.camW == 1.f);
+    for (int i = 0; i < 6; ++i)
+        mc::camStep(s, false);
+    CHECK(std::fabs(mc::camWeight(s) - 0.5f) < 1e-4f && mc::reticle(s) == 0.f);
+    const float body[3] = {100.f, 200.f, 0.f}, mouth[3] = {100.f, 260.f, 300.f};
+    mc::gunRadius(s, body, mouth);
+    CHECK(std::fabs(s.gunR - 60.f) < 1e-4f);   // the first frame takes it whole
+    const float mouth2[3] = {100.f, 360.f, 300.f};
+    mc::gunRadius(s, body, mouth2);
+    CHECK(std::fabs(s.gunR - 70.f) < 1e-3f);   // then 10% of the way
+    s.aimHead = 0.f;   // toward +y
+    s.aimPitch = 0.f;
+    float eye[3], dir[3];
+    mc::laserEye(s, body, mouth, eye);
+    CHECK(std::fabs(eye[0] - 100.f) < 1e-3f && std::fabs(eye[1] - 270.f) < 1e-3f && std::fabs(eye[2] - (300.f + mc::kCamUp)) < 1e-3f);
+    s.aimHead = 1.5707964f;
+    s.aimPitch = -0.5f;
+    mc::aimDir(s, dir);
+    CHECK(std::fabs(dir[0] - std::cos(0.5f)) < 1e-5f && std::fabs(dir[1]) < 1e-5f && std::fabs(dir[2] + std::sin(0.5f)) < 1e-5f);
+}
+
 TEST(mods_custom_move_rules)
 {
     namespace fs = std::filesystem;

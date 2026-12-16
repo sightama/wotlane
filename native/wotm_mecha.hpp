@@ -49,9 +49,12 @@ struct Mecha
     uint32_t lastTarget = 0;          // the last monster the beam hit (its impact loop is stopped at the end)
     uint32_t hitMon = 0, hitObj = 0;  // frames of the burst on a monster and on objects (log)
     float dealt = 0.f;                // health the burst took from monsters (log)
-    uint8_t down = 0, fired = 0, wasTazer = 0, pad = 0;
+    float aimHead = 0.f, aimPitch = 0.f;   // a player's aim during the laser (heading and pitch, radians; the turret camera)
+    float camW = 0.f;                 // the turret camera's weight (0 = the game's camera, 1 = the turret's)
+    float gunR = 0.f;                 // the mouth's distance from the body's axis, eased (the turret camera's eye)
+    uint8_t down = 0, fired = 0, wasTazer = 0, aiming = 0;   // aiming: a player aims this laser (aimHead, aimPitch)
 };
-static_assert(sizeof(Mecha) == 12 * 4, "no padding");
+static_assert(sizeof(Mecha) == 16 * 4, "no padding");
 
 // A Mecha taking slot `s` for monster `m` (root node `ep`): the shield starts raising
 inline void start(Mecha &s, uint32_t m, uint32_t ep)
@@ -98,6 +101,8 @@ inline Step step(Mecha &s, bool inTazer)
         s.raise = 0;
     }
     s.wasTazer = inTazer ? 1 : 0;
+    if (!inTazer)
+        s.aiming = 0;
     return o;
 }
 
@@ -136,5 +141,78 @@ inline void aimAhead(const float *mouth, float heading, float *aim)
     aim[0] = mouth[0] + detmath::sinf(heading) * kLaserLen;
     aim[1] = mouth[1] + detmath::cosf(heading) * kLaserLen;
     aim[2] = mouth[2] - 400.f;
+}
+
+// ---- A player's aim during the laser (the turret camera). Every input is the player's own: the GamePad's sticks, the mouse motion and
+// the camera settings that travel in their per-frame input (wotm_mechacam.inc), so every PC aims a player's laser alike.
+constexpr float kAimYawRate = 0.03f, kAimPitchRate = 0.022f;   // radians per frame at full tilt and sensitivity 5
+constexpr float kAimPitchMin = -1.1f, kAimPitchMax = 0.35f;
+constexpr float kMousePx = 0.0025f;                             // radians per pixel at sensitivity 5 (as the orbit camera's)
+constexpr float kCamUp = 220.f, kCamRate = 1.f / 12.f;          // the eye above the mouth; the camera eases in and out in 12 frames
+
+// A stick (each axis -1..1) past a 0.2 dead zone, rescaled so full tilt stays 1
+inline void stickAxis(float x, float y, float &ox, float &oy)
+{
+    const float mag = std::sqrt(x * x + y * y), k = mag > 0.2f ? std::fmin(1.f, (mag - 0.2f) / 0.8f) / mag : 0.f;
+    ox = x * k;
+    oy = y * k;
+}
+inline void aimClamp(Mecha &s)
+{
+    while (s.aimHead > kPi)
+        s.aimHead -= 2.f * kPi;
+    while (s.aimHead < -kPi)
+        s.aimHead += 2.f * kPi;
+    s.aimPitch = std::fmin(kAimPitchMax, std::fmax(kAimPitchMin, s.aimPitch));
+}
+// The aim starts where the game camera looked (`fwd`, its forward row), a little lower
+inline void aimStart(Mecha &s, const float *fwd)
+{
+    s.aimHead = detmath::atan2f(fwd[0], fwd[1]);
+    s.aimPitch = detmath::atan2f(fwd[2], std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1])) - 0.1f;
+    s.aiming = 1;
+    aimClamp(s);
+}
+// One frame of the stick (x right, y up, after stickAxis); sens and vsens: the player's sensitivity (5 = 1) and its vertical one
+// (negative with the axis inverted), wotm::orbitturn::sensitivity and verticalSensitivity
+inline void aimStick(Mecha &s, float sx, float sy, float sens, float vsens)
+{
+    s.aimHead += sx * kAimYawRate * sens;
+    s.aimPitch += sy * kAimPitchRate * vsens;
+    aimClamp(s);
+}
+// One frame of the mouse (pixels; y down): up looks up, like the stick
+inline void aimMouse(Mecha &s, float mx, float my, float sens, float vsens)
+{
+    s.aimHead += mx * kMousePx * sens;
+    s.aimPitch -= my * kMousePx * vsens;
+    aimClamp(s);
+}
+// The aim's unit direction
+inline void aimDir(const Mecha &s, float *dir)
+{
+    const float cp = detmath::cosf(s.aimPitch);
+    dir[0] = detmath::sinf(s.aimHead) * cp;
+    dir[1] = detmath::cosf(s.aimHead) * cp;
+    dir[2] = detmath::sinf(s.aimPitch);
+}
+
+// The turret camera eases toward the turret's pose while a player aims (`on`) and back to the game's after
+inline void camStep(Mecha &s, bool on) { s.camW = std::fmin(1.f, std::fmax(0.f, s.camW + (on ? kCamRate : -kCamRate))); }
+inline float camWeight(const Mecha &s) { return s.camW * s.camW * (3.f - 2.f * s.camW); }
+inline float reticle(const Mecha &s) { return std::fmin(1.f, std::fmax(0.f, (camWeight(s) - 0.6f) / 0.4f)); }
+// The mouth's distance from the body's axis (it turns with the turret, so the eye would sway): the first frame whole, then 10% a frame
+inline void gunRadius(Mecha &s, const float *body, const float *mouth)
+{
+    const float r = std::sqrt((mouth[0] - body[0]) * (mouth[0] - body[0]) + (mouth[1] - body[1]) * (mouth[1] - body[1]));
+    s.gunR = s.gunR > 0.f ? s.gunR + (r - s.gunR) * 0.1f : r;
+}
+// The turret camera's eye: on the aim's side of the body's axis at the gun's radius, kCamUp above the mouth. The player's beam goes
+// along aimDir from it, so the screen's center is where it lands.
+inline void laserEye(const Mecha &s, const float *body, const float *mouth, float *eye)
+{
+    eye[0] = body[0] + detmath::sinf(s.aimHead) * s.gunR;
+    eye[1] = body[1] + detmath::cosf(s.aimHead) * s.gunR;
+    eye[2] = mouth[2] + kCamUp;
 }
 }
