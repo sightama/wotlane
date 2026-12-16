@@ -17,6 +17,10 @@
 
 #include "wotm_disc.hpp"   // .CHR of the base monster for the camera (camTable)
 #include "wotm_custommoves.hpp"   // "rootTurn", "fallBlend", "landOnTouch"
+#include "wotm_firecolor.hpp"    // "fireColor", "shotColor"
+
+extern std::atomic<uint32_t> g_wotmFxTint[100];                     // wotm_overrides.cpp: each fx[i]'s color tag (wotm_fx.hpp reads it)
+uint32_t wotmObjectMainColor(const uint8_t *rdram, uint32_t node);   // wotm_live.inc (another TU): a model's main vertex color
 
 #include <set>
 
@@ -869,20 +873,177 @@ namespace wotm_custom
                 }
         return 0;
     }
+    void tintShot(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t w);
     void initWeapon(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t w = ctx->pc == kInitWeapon ? GPR_U32(ctx, 4) : 0;
         const uint32_t type = w ? READ32(w + kWeaponType) : 0, own = w && type < 45 ? ownWeaponNode(rdram, weaponOwner(rdram, w), type) : 0;
         if (!own)
-        {
             g_origInitWeapon(rdram, ctx, runtime);
-            return;
+        else
+        {
+            const uint32_t slot = kGameObj + kWeapons + 4 * type, prev = READ32(slot), ra = GPR_U32(ctx, 31);
+            WRITE32(slot, own);
+            g_origInitWeapon(rdram, ctx, runtime);
+            wotmFinishGuestCall(rdram, ctx, runtime, ra);
+            WRITE32(slot, prev);
         }
-        const uint32_t slot = kGameObj + kWeapons + 4 * type, prev = READ32(slot), ra = GPR_U32(ctx, 31);
-        WRITE32(slot, own);
-        g_origInitWeapon(rdram, ctx, runtime);
-        wotmFinishGuestCall(rdram, ctx, runtime, ra);
-        WRITE32(slot, prev);
+        if (w)
+            tintShot(rdram, ctx, runtime, w);
+    }
+
+    // "fireColor" and "shotColor" (skin or custom; MODS.md, wotm_firecolor.hpp). The hooks of what creates the effects keep their monster
+    // (g_fxOwner): FireBreath::Activate and TestCollis (the breath and its hit), Weapon::DetonateWeapon (a shot's explosion; its owner by
+    // m_ownerId) and StateCrowdControl::transitionInto. The two particleCreateFx hooks tag the fx[] index they return with the preset
+    // and the color (g_wotmFxTint, presentation only: the drawing, wotm_fx.hpp, tints while fx[i] still holds that preset). Fire takes
+    // Togera's presets only; a standard shot's explosion takes every effect it makes. The shot's own light and body are game state
+    // (tintShot: Weapon::InitWeapon).
+    constexpr uint32_t kFxPos = wotm::fn::particleCreateFx__FP8_fvectorifPA3_ff, kFxMat = wotm::fn::particleCreateFx__FP8_fvectorPA3_fifT0T1bf;
+    constexpr uint32_t kBreathActivate = wotm::fn::Activate__10FireBreathfffffff, kBreathCollis = wotm::fn::TestCollis__10FireBreath,
+                       kDetonate = wotm::fn::DetonateWeapon__6WeaponR9_hdResult, kCrowdInto = wotm::fn::transitionInto__17StateCrowdControl;
+    constexpr uint32_t kBreathOwner = 0x4, kCrowdOwner = 0xC;
+    constexpr uint32_t kWeaponCs = 0x150, kWeaponLight = 0x160, kShotType = 0x6878, kPointLights = wotm::sym::pointLights,
+                       kLightColor = 0x20, kCsEpNode = 0x0, kCsColorQuad = 0x70;   // Weapon, Monster::m_shotType, the lights, _cs
+    PS2Runtime::RecompiledFunction g_origFxPos = nullptr, g_origFxMat = nullptr, g_origBreathActivate = nullptr, g_origBreathCollis = nullptr,
+                                   g_origDetonate = nullptr, g_origCrowdInto = nullptr;
+    uint32_t g_fxOwner = 0;   // the monster whose effects are being created now (0 = none)
+    bool g_fxShot = false;    // the effects being created now are its standard shot's explosion
+    // Some skin or custom has a color (skins can be added after boot: rechecked when their count changes)
+    bool anyColors()
+    {
+        static size_t s_skins = size_t(-1);
+        static bool s_any = false;
+        const wotm::mods::Registry &r = wotm::mods::Registry::get();
+        if (r.skins().size() != s_skins)
+        {
+            s_skins = r.skins().size();
+            s_any = std::any_of(r.customs().begin(), r.customs().end(), [](const wotm::mods::Custom &c) { return c.fireColor || c.shotColor; }) ||
+                    std::any_of(r.skins().begin(), r.skins().end(), [](const wotm::mods::Skin &k) { return k.fireColor || k.shotColor; });
+        }
+        return s_any;
+    }
+    // A color of fight Monster m in its costume (its model's NGP gives the costume, as in ownFilesCustom); 0 = the game's
+    uint32_t colorOf(uint8_t *rdram, uint32_t m, uint32_t wotm::mods::Skin::*skinKey, uint32_t wotm::mods::Custom::*customKey)
+    {
+        const uint32_t cs = m ? FAST_READ32(m + kCs) & 0x1FFFFFFFu : 0;
+        const int costume = cs ? wotm::mods::costumeOfFile(wotm::bigfight::ngpHolding(rdram, FAST_READ32(cs))) : -1;
+        return costume >= 4 ? wotm::mods::Registry::get().colorOf(int(FAST_READ32(m + kTypeBits) >> 5), costume, skinKey, customKey) : 0;
+    }
+    uint32_t fireColorOf(uint8_t *rdram, uint32_t m) { return colorOf(rdram, m, &wotm::mods::Skin::fireColor, &wotm::mods::Custom::fireColor); }
+    uint32_t shotColorOf(uint8_t *rdram, uint32_t m) { return colorOf(rdram, m, &wotm::mods::Skin::shotColor, &wotm::mods::Custom::shotColor); }
+    // A Weapon's shot color: its owner's "shotColor" when the Weapon is that owner's standard shot; 0 = the game's
+    uint32_t weaponShotColor(uint8_t *rdram, uint32_t w, uint32_t owner)
+    {
+        return owner && FAST_READ32(w + kWeaponType) == FAST_READ32(owner + kShotType) ? shotColorOf(rdram, owner) : 0;
+    }
+    void fxCreate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t entry, PS2Runtime::RecompiledFunction orig)
+    {
+        const int presetReg = entry == kFxPos ? 5 : 6;   // (pos, id, ...) / (pos, mat, id, ...); outside GPR_U32, which adds no parentheses
+        const uint32_t preset = ctx->pc == entry ? GPR_U32(ctx, presetReg) : ~0u;
+        const uint32_t owner = g_fxOwner;
+        const bool shot = g_fxShot;
+        orig(rdram, ctx, runtime);
+        const uint32_t idx = GPR_U32(ctx, 2);
+        if (preset == ~0u || idx >= 100)
+            return;
+        const uint32_t shotColor = owner && shot ? shotColorOf(rdram, owner) : 0;
+        const uint32_t color = shotColor ? shotColor : owner && wotm::firecolor::togeraFire(preset) ? fireColorOf(rdram, owner) : 0;
+        g_wotmFxTint[idx].store(wotm::firecolor::tag(preset, color), std::memory_order_relaxed);
+        if (color)
+        {
+            static std::set<uint64_t> logged;   // one line per preset and color
+            if (logged.insert(uint64_t(preset) << 32 | color).second)
+                std::fprintf(stderr, "[custom] %s: preset %u in color #%06X\n", shotColor ? "shot" : "fire", preset, color & 0xFFFFFFu);
+        }
+    }
+    void fxPos(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (!anyColors())
+            return g_origFxPos(rdram, ctx, runtime);
+        fxCreate(rdram, ctx, runtime, kFxPos, g_origFxPos);
+    }
+    void fxMat(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (!anyColors())
+            return g_origFxMat(rdram, ctx, runtime);
+        fxCreate(rdram, ctx, runtime, kFxMat, g_origFxMat);
+    }
+    // Runs `orig` with g_fxOwner = m (the previous one comes back at the end: the calls nest)
+    void withFxOwner(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m, bool shot, PS2Runtime::RecompiledFunction orig)
+    {
+        const uint32_t prev = g_fxOwner;
+        const bool prevShot = g_fxShot;
+        g_fxOwner = m, g_fxShot = shot;
+        orig(rdram, ctx, runtime);
+        g_fxOwner = prev, g_fxShot = prevShot;
+    }
+    void breathActivate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t m = ctx->pc == kBreathActivate && anyColors() ? READ32(GPR_U32(ctx, 4) + kBreathOwner) : 0;
+        withFxOwner(rdram, ctx, runtime, m, false, g_origBreathActivate);
+    }
+    void breathCollis(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t m = ctx->pc == kBreathCollis && anyColors() ? READ32(GPR_U32(ctx, 4) + kBreathOwner) : 0;
+        withFxOwner(rdram, ctx, runtime, m, false, g_origBreathCollis);
+    }
+    void crowdInto(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t m = ctx->pc == kCrowdInto && anyColors() ? READ32(GPR_U32(ctx, 4) + kCrowdOwner) : 0;
+        withFxOwner(rdram, ctx, runtime, m, false, g_origCrowdInto);
+    }
+    void detonate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t w = ctx->pc == kDetonate && anyColors() ? GPR_U32(ctx, 4) : 0;
+        const uint32_t m = w ? weaponOwner(rdram, w) : 0;   // a fight monster only (the owner can be a vehicle, a turret)
+        withFxOwner(rdram, ctx, runtime, m, m && weaponShotColor(rdram, w, m) != 0, g_origDetonate);
+    }
+    // A color `in` (rgb) in the hue of `color` (0x01RRGGBB), as the particles' recolor (wotm::firecolor::recolor): same brightness, the
+    // white part stays white
+    void tintRgb(const float in[3], uint32_t color, float out[3])
+    {
+        const float v = std::max({in[0], in[1], in[2]}), mn = std::min({in[0], in[1], in[2]});
+        const float s = v > 0.f ? (v - mn) / v : 0.f;
+        const float T[3] = {float((color >> 16) & 255), float((color >> 8) & 255), float(color & 255)};
+        const float tm = std::max({T[0], T[1], T[2], 1.f});
+        for (int k = 0; k < 3; ++k)
+            out[k] = v * (1.f - s + s * T[k] / tm);
+    }
+    // The standard shot of a monster with "shotColor" (after Weapon::InitWeapon): the point light it carries (red on Ultra-V) and its body
+    // (the type's Weapons::m_epNodes model: on Ultra-V id 4012, vertex color 255,64,64) take the hue. The body through its _cs colorQuad
+    // (the multiplier the hier applies to the vertex color; the next csActivate's hierInitCs sets it back to 1): per channel, the
+    // recolored vertex color over the original.
+    void tintShot(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t w)
+    {
+        const uint32_t color = anyColors() ? weaponShotColor(rdram, w, weaponOwner(rdram, w)) : 0;
+        if (!color)
+            return;
+        auto rdF = [&](uint32_t a) { const uint32_t u = READ32(a); float f; std::memcpy(&f, &u, 4); return f; };
+        auto wrF = [&](uint32_t a, float f) { uint32_t u; std::memcpy(&u, &f, 4); WRITE32(a, u); };
+        if (const int32_t light = int32_t(READ32(w + kWeaponLight)); light >= 0 && light < 32)
+        {
+            const uint32_t c = kPointLights + 0x40 * uint32_t(light) + kLightColor;
+            const float in[3] = {rdF(c), rdF(c + 4), rdF(c + 8)};
+            float out[3];
+            tintRgb(in, color, out);
+            for (int k = 0; k < 3; ++k)
+            {
+                wrF(c + 4 * k, out[k]);
+                wrF(w + 4 * k, out[k]);   // m_dyn.r/g/b, where the light came from
+            }
+        }
+        const uint32_t cs = READ32(w + kWeaponCs), ep = cs ? READ32(cs + kCsEpNode) : 0;
+        const uint32_t body = ep ? wotmObjectMainColor(rdram, ep) : 0;   // 0x01BBGGRR
+        if (!body)
+            return;
+        const float in[3] = {float(body & 255), float((body >> 8) & 255), float((body >> 16) & 255)};
+        float out[3];
+        tintRgb(in, color, out);
+        for (int k = 0; k < 3; ++k)
+            wrF(cs + kCsColorQuad + 4 * k, out[k] / std::max(in[k], 1.f));
+        static std::set<uint32_t> logged;   // one line per color
+        if (logged.insert(color).second)
+            std::fprintf(stderr, "[custom] shot: light and body in color #%06X\n", color & 0xFFFFFFu);
     }
 } // namespace wotm_custom
 
@@ -932,6 +1093,18 @@ void wotmCustomInstall(PS2Runtime &runtime)
         runtime.registerFunction(kFxGet, &fxFind<kFxGet, &g_origFxGet>);
     if ((g_origInitWeapon = runtime.lookupFunction(kInitWeapon)))
         runtime.registerFunction(kInitWeapon, &initWeapon);
+    if ((g_origFxPos = runtime.lookupFunction(kFxPos)))
+        runtime.registerFunction(kFxPos, &fxPos);
+    if ((g_origFxMat = runtime.lookupFunction(kFxMat)))
+        runtime.registerFunction(kFxMat, &fxMat);
+    if ((g_origBreathActivate = runtime.lookupFunction(kBreathActivate)))
+        runtime.registerFunction(kBreathActivate, &breathActivate);
+    if ((g_origBreathCollis = runtime.lookupFunction(kBreathCollis)))
+        runtime.registerFunction(kBreathCollis, &breathCollis);
+    if ((g_origDetonate = runtime.lookupFunction(kDetonate)))
+        runtime.registerFunction(kDetonate, &detonate);
+    if ((g_origCrowdInto = runtime.lookupFunction(kCrowdInto)))
+        runtime.registerFunction(kCrowdInto, &crowdInto);
     if ((g_origInitDynamics = runtime.lookupFunction(kInitDynamics)))
         runtime.registerFunction(kInitDynamics, &initDynamics);
     if ((g_origJumpUpdate = runtime.lookupFunction(kJumpUpdate)))

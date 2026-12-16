@@ -175,6 +175,7 @@ std::atomic<uint32_t> g_wotmCheatKill{0};
 #include "ps2_stubs.h"   // the runtime's host state the game reads back (wotm_rollback.inc)
 #include "wotm_vu0_native.h"   // wotmVu0UseBase, for WOTM_SIMAB (wotm_simab.inc)
 std::atomic<bool> g_wotmFreeCam{false};
+std::atomic<uint32_t> g_wotmFxTint[100];   // each fx[i]'s "fireColor"/"shotColor" tag (wotm_custom.inc writes, Particles::tintTags reads)
 std::atomic<bool> g_wotmFreeCamPad{false};
 std::mutex g_wotmFreeCamM;
 WotmFreeCamPose g_wotmFreeCamPose;

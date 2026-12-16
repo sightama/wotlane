@@ -98,7 +98,7 @@ template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
         halfOr(a, s.ptRel[i]), half(a, s.ptCol[i]), halfOr(a, s.ptFall[i]);
     a(s.palBlk);
 }
-template <class A, class S> IfIs<S, FxSystem> io(A &a, S &s) { a(s.base), a(s.index), a(s.type), a(s.n), a(s.key); }
+template <class A, class S> IfIs<S, FxSystem> io(A &a, S &s) { a(s.base), a(s.index), a(s.type), a(s.n), a(s.key), a(s.tint); }
 namespace orbitturn
 {
 template <class A, class S> IfIs<S, Report> io(A &a, S &s)
@@ -132,7 +132,7 @@ WOTM_THIN_FIELDS(HudAnchor, 24);
 WOTM_THIN_FIELDS(Sprite, 96);
 WOTM_THIN_FIELDS(TextQuad, 56);
 WOTM_THIN_FIELDS(ScreenRect, 56);
-WOTM_THIN_FIELDS(FxSystem, 20);
+WOTM_THIN_FIELDS(FxSystem, 24);
 WOTM_THIN_FIELDS(orbitturn::Report, 40);
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu   // with a shared_ptr or a vector inside: the 64-bit builds (wasm32 has the same fields)
 WOTM_THIN_FIELDS(DrawItem, 296);

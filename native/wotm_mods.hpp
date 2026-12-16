@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "wotm_firecolor.hpp"   // "fireColor" and "shotColor"
 #include "wotm_json.hpp"
 #include "wotm_stagemap.hpp"
 
@@ -60,6 +61,48 @@ inline const MonsterInfo *customBase(const std::string &s) {
     for (const MonsterInfo &m : kCustomBases)
         if (s == m.name || s == m.prefix) return &m;
     return nullptr;
+}
+
+// A name a mod gives for a file the port looks up by name (a narrator's narrator/<name>.mp3): lowercase letters, digits, _ and -, up to
+// 32, so it can't climb out of the folder it is looked up in
+inline bool plainName(const std::string &s) {
+    return !s.empty() && s.size() <= 32 && s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos;
+}
+// A file a mod names in its JSON ("logo", "portrait"): `rel` looked up in `folder` (the monster's), then in the mod root `mod`, and only
+// inside `mod`: an absolute path, '..' climbing out or a link that leads out of the mod finds nothing. The path found (normalized), or
+// empty.
+// `p` is below folder `root`, by their components alone (no file system lookup: canonical and relative paths come out empty in the
+// browser's OPFS folder). The components of p below root, in `below` when given.
+inline bool lexicallyInside(const std::filesystem::path &root, const std::filesystem::path &p, std::vector<std::filesystem::path> *below = nullptr) {
+    namespace fs = std::filesystem;
+    auto parts = [](const fs::path &x) {
+        std::vector<fs::path> v;
+        for (const fs::path &c : x.lexically_normal())
+            if (!c.empty()) v.push_back(c);
+        return v;
+    };
+    const std::vector<fs::path> a = parts(root), b = parts(p);
+    if (b.size() <= a.size() || !std::equal(a.begin(), a.end(), b.begin())) return false;
+    if (std::any_of(b.begin() + std::ptrdiff_t(a.size()), b.end(), [](const fs::path &c) { return c == ".."; })) return false;
+    if (below) below->assign(b.begin() + std::ptrdiff_t(a.size()), b.end());
+    return true;
+}
+inline std::filesystem::path insideMod(const std::filesystem::path &mod, const std::filesystem::path &folder, const std::string &rel) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path r = fs::u8path(rel);
+    if (rel.empty() || r.is_absolute() || r.has_root_name() || r.has_root_directory()) return {};
+    for (const fs::path &base : {folder, mod}) {
+        const fs::path p = (base / r).lexically_normal();
+        std::vector<fs::path> below;
+        if (!lexicallyInside(mod, p, &below) || !fs::is_regular_file(p, ec)) continue;
+        fs::path at = mod.lexically_normal();   // no link on the way down from the mod (where the file system has links)
+        bool link = false;
+        for (const fs::path &c : below)
+            link = link || fs::is_symlink(at /= c, ec);
+        if (!link) return p;
+    }
+    return {};
 }
 
 // AiReset::setAi's file name ("rst/lizard1.aic", or "<stage>/lizard1.aic" in the adventure) for a custom with its own .AIC:
@@ -183,6 +226,8 @@ struct Custom {
     std::string cameraFrom;     // MonsterLongNames of the .CHR to take the camera from ("lizard"); empty = its own type's
     float cameraScale = 1.f;    // distances for the borrowed camera
     std::string narrator;       // narrator/<name>.mp3 (empty = the type's)
+    uint32_t fireColor = 0;     // "fireColor" (0x01RRGGBB; wotm_firecolor.hpp): Togera's fire effects it makes, in that color; 0 = the game's
+    uint32_t shotColor = 0;     // "shotColor": its type's standard shot (light, body, explosion) in that color; 0 = the game's
     std::string costumeName;    // its own costume's name in the select screen's costume list ("costumeName"; empty = "FROM MOD <mod>")
     std::filesystem::path logo;   // a 2:1 PNG with its name ("logo"): the select screen and the save list; empty = the name in text
     bool ai = false;            // a CPU can use it (CPU slot on the select screen)
@@ -250,6 +295,8 @@ struct Skin {
     bool ai = false;            // randomly picked AIs can use it
     int index = 0;              // in-game costume (4..99), for this run only
     bool own = false;           // a custom's own files ("files"): its default costume, not a skin in its list
+    uint32_t fireColor = 0;     // "fireColor"/"shotColor" of the skin; 0 = its custom's, or the game's
+    uint32_t shotColor = 0;
     std::string narrator;       // narrator/<name>.mp3 when the skin is confirmed ("narrator"; empty = the custom's or the type's)
     std::string mod;
     std::filesystem::path dir;
@@ -507,6 +554,14 @@ public:
             if (k.monster == monster && k.index == index) return &k;
         return nullptr;
     }
+    // A color of a monster in a costume ("fireColor", "shotColor"): the skin's, or its custom's; 0 = the game's
+    uint32_t colorOf(int monster, int costume, uint32_t Skin::*skinKey, uint32_t Custom::*customKey) const {
+        const Skin *k = costume >= 4 ? skinByIndex(monster, costume) : nullptr;
+        if (!k) return 0;
+        if (k->*skinKey) return k->*skinKey;
+        const Custom *cu = k->custom.empty() ? nullptr : custom(k->custom);
+        return cu ? cu->*customKey : 0;
+    }
     // The custom a costume belongs to (its own files' costume or one of its skins); nullptr for a game monster's costume
     const Custom *customOfCostume(int monster, int costume) const {
         const Skin *k = costume >= 4 ? skinByIndex(monster, costume) : nullptr;
@@ -660,6 +715,15 @@ private:
         return s;
     }
     // Child of `dir` with this name, case-insensitive
+    // "fireColor" or "shotColor" of a JSON (`what`: where, for the log): 0x01RRGGBB, or 0 when absent or not #RRGGBB (logged)
+    static uint32_t colorKey(const json::Value &v, const char *key, const std::string &what) {
+        const json::Value *c = v.get(key);
+        if (!c) return 0;
+        const uint32_t rgb = c->type == json::Value::Str ? firecolor::parse(c->s) : 0;
+        if (!rgb)
+            std::fprintf(stderr, "[mods] %s: \"%s\" %s is not #RRGGBB\n", what.c_str(), key, c->type == json::Value::Str ? c->s.c_str() : "(not a string)");
+        return rgb;
+    }
     static std::filesystem::path child(const std::filesystem::path &dir, const std::string &name) {
         std::error_code ec;
         for (const auto &e : std::filesystem::directory_iterator(dir, ec))
@@ -780,7 +844,14 @@ private:
         }
         const json::Value *ai = v.get("ai");
         k.ai = ai && ai->asBool(false);
-        if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) k.narrator = lower(na->s);
+        k.fireColor = colorKey(v, "fireColor", "skin " + where);
+        k.shotColor = colorKey(v, "shotColor", "skin " + where);
+        if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str && !na->s.empty()) {
+            if (plainName(lower(na->s)))
+                k.narrator = lower(na->s);
+            else
+                std::fprintf(stderr, "[mods] skin %s: \"narrator\" %s may only use letters, digits, _ and -\n", where.c_str(), na->s.c_str());
+        }
         k.mod = mod;
         k.dir = folder;
         return true;
@@ -984,16 +1055,21 @@ private:
                     if (const json::Value *sc = cam->get("scale"); sc && sc->type == json::Value::Int && sc->i >= 10 && sc->i <= 1000)   // in %
                         c.cameraScale = float(sc->i) / 100.f;
                 }
-                if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) c.narrator = lower(na->s);
+                if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str && !na->s.empty()) {
+                    if (plainName(lower(na->s)))
+                        c.narrator = lower(na->s);
+                    else
+                        std::fprintf(stderr, "[mods] monster %s: \"narrator\" %s may only use letters, digits, _ and -\n", where.c_str(), na->s.c_str());
+                }
                 if (const json::Value *cn = v.get("costumeName"); cn && cn->type == json::Value::Str) c.costumeName = cn->s;
+                c.fireColor = colorKey(v, "fireColor", "monster " + where);
+                c.shotColor = colorKey(v, "shotColor", "monster " + where);
                 // "logo": a 2:1 PNG with the name drawn in (like SHELL.TEX's 256x128 logos), in the monster's folder or the mod root
                 if (const json::Value *lo = v.get("logo"); lo && lo->type == json::Value::Str && !lo->s.empty()) {
-                    fs::path p = s / fs::u8path(lo->s);
-                    if (!fs::is_regular_file(p, ec)) p = m / fs::u8path(lo->s);
-                    if (fs::is_regular_file(p, ec))
+                    if (const fs::path p = insideMod(m, s, lo->s); !p.empty())
                         c.logo = p;
                     else
-                        std::fprintf(stderr, "[mods] monster %s: \"logo\" %s not found\n", where.c_str(), lo->s.c_str());
+                        std::fprintf(stderr, "[mods] monster %s: \"logo\" %s not found in the mod\n", where.c_str(), lo->s.c_str());
                 }
                 if (const json::Value *sr = v.get("specialRoar")) c.specialRoar = sr->asBool(false);
                 if (const json::Value *sp = v.get("special"); sp && sp->type == json::Value::Str) {
@@ -1029,12 +1105,11 @@ private:
                 // "portrait": HUD portrait PNG (in the monster's folder or the mod root), replacing the <PREFIX><costume>.RTX image
                 // with texId "portraitTex" (default: ASSBOSS1's, 6; the last entry in the .RTX, 128x64)
                 if (const json::Value *po = v.get("portrait"); po && po->type == json::Value::Str && !po->s.empty()) {
-                    fs::path p = s / fs::u8path(po->s);
-                    if (!fs::is_regular_file(p, ec)) p = m / fs::u8path(po->s);
+                    const fs::path p = insideMod(m, s, po->s);
                     const json::Value *pt = v.get("portraitTex");
                     c.portraitTex = pt && pt->type == json::Value::Int ? int(pt->i) : (c.type == 13 && c.costume == 1 ? 6 : -1);
-                    if (!fs::is_regular_file(p, ec))
-                        std::fprintf(stderr, "[mods] monster %s: \"portrait\" %s not found\n", where.c_str(), po->s.c_str());
+                    if (p.empty())
+                        std::fprintf(stderr, "[mods] monster %s: \"portrait\" %s not found in the mod\n", where.c_str(), po->s.c_str());
                     else if (c.portraitTex < 0)
                         std::fprintf(stderr, "[mods] monster %s: \"portrait\" without \"portraitTex\" (portrait texId in the .RTX)\n", where.c_str());
                     else
@@ -1194,7 +1269,7 @@ private:
                         continue;
                     }
                     const std::string nl = lower(na->s);
-                    if (!nl.empty() && (nl.size() > 32 || nl.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)) {
+                    if (!nl.empty() && !plainName(nl)) {
                         stageNote("[stages] " + where + " ignored: \"narrator\" \"" + na->s + "\" may only use letters, digits, _ and -");
                         continue;
                     }

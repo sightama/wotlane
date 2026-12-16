@@ -151,6 +151,7 @@ A skin is a folder in `mods/<mod>/skins/<folder>/` with a `skin.json`:
   `ai`: whether randomly drawn AIs can use it (default no).
 - `narrator`: `narrator/<name>.mp3` spoken when the skin is confirmed (solo and 3-4 player select screens); without it, the custom's
   `narrator` (for a custom's skin), then the monster's.
+- `fireColor` and `shotColor`: `"#RRGGBB"`, as in `monster.json` (below); a skin's own wins over its custom's.
 - A mod skin is always unlocked: it does not go through the unlock screen.
 - What goes in the folder, from simplest to most complete:
   - **PNGs only**: model and textures of the base costume; the PNGs replace the textures. Named like the base costume's export
@@ -238,6 +239,13 @@ that type's model and files, or its own (`files`, below). The first one is Golia
   monster's. The one from `FINAL.CHR` already works. The port reads the camera from the `from` monster's `.CHR` (from `mods/` or from the disc) and puts it on the monster on every
   POV change (log `[custom] jelly: camera from RST/LIZARD.CHR, distances x3.00 (POV 0: ...)`).
 - `narrator`: `narrator/<name>.mp3`, spoken on confirmation (empty = the type's).
+- `fireColor`: `"#RRGGBB"`. Togera's fire effects this monster makes (breath, its hit and sparks, the fireball's flash and hit, the
+  special's hit, crowd control) take that color with the same brightness; the white core stays white. Only the drawing changes: the
+  effects themselves are the game's. Log: `[custom] fire: preset <n> in color #RRGGBB`. Skins of the custom without their own take it.
+- `shotColor`: `"#RRGGBB"`. The type's standard shot (the Weapon of `Monster::m_shotType`, Ultra-V's energy shot) in that color: the
+  point light it carries and its body (through the shot's `colorQuad`, which is game state: every player needs the same mod, as the
+  mods digest requires), and every effect its explosion makes. Logs: `[custom] shot: light and body in color #RRGGBB`,
+  `[custom] shot: preset <n> in color #RRGGBB`. Thin spectators get the particles' colors with the scene (`FxSystem::tint` in the stream).
 - `costumeName`: its own costume's name in the select screen's costume list (with `files`; without it, "FROM MOD <mod>").
 - `logo`: a 2:1 PNG with the monster's name drawn in (like the game's 256x128 logos; larger is fine, it gets mipmaps), in the monster's
   folder or the mod root. It is drawn where the game draws a monster's logo: under the model on the select screen and left of the save
