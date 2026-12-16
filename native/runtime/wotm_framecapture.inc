@@ -1,5 +1,14 @@
 // ABOUTME: What the window draws, collected on the EE thread: the HUD, text and fade hooks, the chase camera, the scene and
 // ABOUTME: frame capture and the damage numbers; included by wotm_live.inc (presentation: keeps the simulation id).
+#include "wotm_frameshots.hpp"   // WOTM_FRAMESHOTS: which presented frames to capture (frameShot)
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_js.h>
+// WOTM_FRAMESHOTS in the browser: the page can't read the game's files, so the frame goes to window.wotmFrameShots[want] (the present
+// runs on the page's thread), for tools/browser_mp_test/drawbench.mjs --frameshots
+EM_JS(void, wotm_web_frameshot, (unsigned want, unsigned frame, const unsigned char *rgba, int w, int h), {
+    (globalThis.wotmFrameShots = globalThis.wotmFrameShots || {})[want] = {frame: frame, w: w, h: h, rgba: HEAPU8.slice(rgba, rgba + w * h * 4)};
+});
+#endif
 namespace wotm_live
 {
 // Frame interpolation (INTERPOLATE FRAMES option, WOTM_INTERP; NATIVO.md, "Presentation rate"): a clock shared by the
@@ -24,6 +33,31 @@ static bool exportFrame(const char *path)
     Image img = LoadImageFromTexture(g_state->rts[g_state->cur].texture);
     ImageFlipVertical(&img);
     const bool ok = ExportImage(img, path);
+    UnloadImage(img);
+    return ok;
+}
+// WOTM_FRAMESHOTS: the last native frame drawn as raw RGBA, top row first, captured for the listed fight frame `want` while the presented
+// frame is `frame`. Natively to frameshot_<want>_<frame>_<w>x<h>.rgba in the current folder; in the browser to window.wotmFrameShots
+static bool frameShot(uint32_t want, uint32_t frame)
+{
+    if (!g_state || g_state->rts[g_state->cur].id == 0)
+        return false;
+    Image img = LoadImageFromTexture(g_state->rts[g_state->cur].texture);
+    ImageFlipVertical(&img);
+    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    const size_t bytes = size_t(img.width) * size_t(img.height) * 4;
+    bool ok = img.data != nullptr;
+#ifdef __EMSCRIPTEN__
+    if (ok) wotm_web_frameshot(want, frame, static_cast<const unsigned char *>(img.data), img.width, img.height);
+#else
+    char name[96];
+    std::snprintf(name, sizeof name, "frameshot_%u_%u_%dx%d.rgba", want, frame, img.width, img.height);
+    if (ok) {
+        FILE *f = std::fopen(name, "wb");
+        ok = f && std::fwrite(img.data, 1, bytes, f) == bytes;
+        if (f) std::fclose(f);
+    }
+#endif
     UnloadImage(img);
     return ok;
 }

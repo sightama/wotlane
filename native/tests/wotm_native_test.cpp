@@ -60,6 +60,7 @@
 #include "net/wotm_confighash.hpp"
 #include "wotm_dust.hpp"
 #include "wotm_gpumesh.hpp"
+#include "wotm_frameshots.hpp"
 #include "wotm_shadowkey.hpp"
 #include "wotm_flare_gpu.hpp"
 #include "wotm_part_gpu.hpp"
@@ -4644,6 +4645,27 @@ TEST(dust_texture_same_bits_on_every_machine)
 // A run of GPU mesh draws binds only what changes from one draw to the next: the program, vertex array and texture once, the MVP and
 // the palette when their values change (GL keeps a program's uniforms), the culling at the edges of the runs. After another GL user
 // (fresh) the bindings are made again, the uniforms are not.
+// WOTM_FRAMESHOTS: the listed fight frames (g_frame) are each taken once, the first time the presented frame reaches them; a frame the
+// presentation skips is taken at the next one it presents (the caller logs which frame it got)
+TEST(frameshots_take_each_listed_frame_once)
+{
+    wotm::FrameShots none(nullptr), empty("");
+    CHECK(!none.any() && !empty.any());
+    CHECK(none.take(0) == wotm::FrameShots::kNone);
+    wotm::FrameShots s("300,600,900x");   // what doesn't parse ends the list
+    CHECK(s.any());
+    CHECK(s.take(298) == wotm::FrameShots::kNone);
+    CHECK(s.take(300) == 300);
+    CHECK(s.take(300) == wotm::FrameShots::kNone);   // once
+    CHECK(s.take(604) == 600);                        // 600 skipped: taken at 604
+    CHECK(s.take(900) == 900);
+    CHECK(s.take(900) == wotm::FrameShots::kNone);
+    CHECK(s.take(0) == wotm::FrameShots::kNone);      // the next round's frames start over: nothing left
+    wotm::FrameShots twoLate("10,20");
+    CHECK(twoLate.take(25) == 10);   // two listed frames passed at once: one a call, in order
+    CHECK(twoLate.take(26) == 20);
+}
+
 TEST(gpumesh_binder_issues_only_the_calls_that_change)
 {
     namespace gm = wotm::gpumesh;

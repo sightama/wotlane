@@ -794,6 +794,16 @@ static bool wotmDrawNative(const uint8_t *rdram)
                 ++next;
             }
         }
+        {   // WOTM_FRAMESHOTS=<g_frame>[,...]: the native frame of those fight frames (wotm_frameshots.hpp, frameShot), so two builds of the
+            // same deterministic fight (WOTM_FIXEDSTEP, WOTM_INTERP=0) can be compared pixel for pixel
+            static wotm::FrameShots frameShots(std::getenv("WOTM_FRAMESHOTS"));
+            if (frameShots.any()) {
+                const uint32_t frame = ram.u32(wotm::sym::g_frame);
+                const uint32_t want = frameShots.take(frame);
+                if (want != wotm::FrameShots::kNone)
+                    std::fprintf(stderr, "[frameshot] %u at g_frame %u: %s\n", want, frame, wotm_live::frameShot(want, frame) ? "taken" : "failed");
+            }
+        }
     }
 
     // frame in the window, keeping the aspect ratio (bars only if the window leaves 4:3..32:9 or with a fixed WOTM_ASPECT)
