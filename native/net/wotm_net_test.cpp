@@ -12538,7 +12538,7 @@ namespace
                 {
                     if (client.takeoverFrame() == MatchClient::kNoFrame && client.firstMissing() / 15u != readyAt)
                         client.ready(client.firstMissing()), readyAt = client.firstMissing() / 15u;
-                    if (frame == stallAt)
+                    if (frame >= stallAt)   // (reached or passed: a stall set for a frame already gone still happens, once)
                     {
                         std::this_thread::sleep_for(std::chrono::milliseconds(stallMs));
                         stallAt = MatchClient::kNoFrame;
@@ -12662,9 +12662,11 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
-        const uint32_t stall = tia.client.firstMissing() + 5u;
+        // the start and the stall from one read: sealed frames arriving in a burst between two reads would put the start past the stall,
+        // which would then never come, and the lead would never be measured
+        const uint32_t first = tia.client.firstMissing(), stall = first + 5u;
         tia.stallAt = stall, tia.stallMs = 700;   // 21 frames at 30 Hz
-        tia.play(tia.client.firstMissing());
+        tia.play(first);
         CHECK(waitFor([&] { return tia.lead > 0u && tia.frame > stall + 120u; }, 15000));
         CHECK(tia.lead <= tia.delay + 1u && !ana->failed && !copy->failed);
     }
