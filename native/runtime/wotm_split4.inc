@@ -56,7 +56,8 @@ namespace wotm_split4
                        kCamCs = 0xCF0, kCamMonster = 0xCF4, kCamPov = 0xCF8;
     constexpr uint32_t kDefSize = 0xC0, kDbSize = 0x360;
     constexpr uint32_t kDbScissor[4] = {0xC0, 0x140, 0x230, 0x2B0};
-    constexpr uint32_t kQuadDefs = wotm::guestmem::kLayoutTop - 0x1000;   // the 4 quadrant ViewDefs
+    constexpr uint32_t kQuadDefs = wotm::guestmem::kQuadViewDefs;   // the 4 quadrant ViewDefs
+    static_assert(kQuadDefs + 4u * kDefSize == wotm::guestmem::kQuadViewDefsEnd);
 
     constexpr uint32_t kReestablish = wotm::fn::gameReestablishViews__7TheGame, kGrapple = wotm::fn::viewGrappleConfig__Fv,
                        kOkToUnify = wotm::fn::SetOkToUnify__7TheGame, kResetLevel = wotm::fn::ResetLevel__7TheGame,

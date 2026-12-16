@@ -55,7 +55,7 @@ constexpr uint32_t kTokens = kGame + 0x11C370, kTokenStride = 0x1004;
 constexpr uint32_t kSelectMode = wotm::sym::monsterSelectMode, kSelectCol = 0xB0;   // SelectSlot (column 0xB0, costume 0x2C): taken +0
 constexpr uint32_t kDodge = wotm::sym::x_14DodgeBallLevel_instance, kCrush = wotm::sym::x_10CrushLevel_instance,
                    kBigShot = wotm::sym::x_12BigShotLevel_instance;
-constexpr uint32_t kScratch = wotm::guestmem::kLayoutTop - 0x800;   // text for the font functions (8 x 0x80; split4's ViewDefs sit below)
+constexpr uint32_t kScratch = wotm::guestmem::kFontText;   // text for the font functions (8 x 0x80; the Mecha's block and split4's ViewDefs sit below)
 constexpr uint32_t kTramp = wotm::fn::EvaluateOnlineBattleStatus__5Shelli + 4;   // mode 11 (online) never runs; +4 is the nop after jr ra
 
 namespace fn = wotm::fn;
