@@ -319,3 +319,65 @@ test('storing the 128 MB build keeps the 64 MB one named in keep, and the other 
   assert.equal((await loadWasm({ caches, fetchWasm: other, sha: otherSha, subtle: crypto.subtle, estimate: roomy, keep: [SHA] })).source, 'cache');
   assert.equal(other.calls, 0);
 });
+
+// a network answer whose body read fails as an aborted fetch's does (AbortController.abort mid-download)
+function abortedNetwork() {
+  const fn = async () => {
+    fn.calls++;
+    const body = new ReadableStream({ pull(c) { c.error(new DOMException('The operation was aborted.', 'AbortError')); } });
+    return new Response(body, { status: 200, headers: { 'content-type': 'application/wasm' } });
+  };
+  fn.calls = 0;
+  return fn;
+}
+
+test('an aborted download stores nothing and drops no cached copy, the other build\'s included', async () => {
+  const caches = fakeCaches();
+  const OTHER = Uint8Array.from({ length: 64 }, (_, i) => (i * 11) % 251);
+  const otherSha = await hex(OTHER);
+  await (await loadWasm({ caches, fetchWasm: fakeNetwork(OTHER), sha: otherSha, subtle: crypto.subtle, estimate: roomy, keep: [SHA] })).stored;
+  const r = await load(abortedNetwork(), caches, { keep: [otherSha] });
+  assert.equal(await r.stored, false);
+  const other = fakeNetwork(OTHER);
+  assert.equal((await loadWasm({ caches, fetchWasm: other, sha: otherSha, subtle: crypto.subtle, estimate: roomy })).source, 'cache');
+  assert.equal(other.calls, 0);
+});
+
+test('a failure to store keeps the copies named in keep', async () => {
+  const OTHER = Uint8Array.from({ length: 64 }, (_, i) => (i * 11) % 251);
+  const otherSha = await hex(OTHER);
+  const caches = fakeCaches();
+  await (await loadWasm({ caches, fetchWasm: fakeNetwork(OTHER), sha: otherSha, subtle: crypto.subtle, estimate: roomy })).stored;
+  // the same cache, now full
+  const full = { async open(name) { return { ...await caches.open(name), async put() { throw new DOMException('full', 'QuotaExceededError'); } }; } };
+  const r = await load(fakeNetwork(), full, { keep: [otherSha] });
+  assert.equal(await r.stored, false);
+  assert.deepEqual([...[...caches.store.values()][0].keys()].map((u) => u.endsWith(otherSha)), [true]);
+});
+
+test('a prefetch aborted while its copy came from the cache hands over no copy', async () => {
+  const { warmCopy } = createRequire(import.meta.url)('./wasm_cache.js');
+  const caches = fakeCaches();
+  await (await load(fakeNetwork(), caches)).stored;
+  const abort = new AbortController();
+  const warm = warmCopy({ caches, fetch: fakeNetwork(), dir: '', sha: SHA, subtle: crypto.subtle, estimate: roomy, signal: abort.signal });
+  abort.abort();   // a big-map match starts while the 64 MB copy is being read and verified
+  const got = await warm;
+  assert.equal(got.response, null);
+  assert.equal(got.sha, SHA);
+});
+
+test('a warm prefetch hands over its cached copy with its hash, or null once the network\'s copy is down', async () => {
+  const { warmCopy } = createRequire(import.meta.url)('./wasm_cache.js');
+  const caches = fakeCaches();
+  const urls = [];
+  const net = async (url) => { urls.push(url); return wasmResponse(); };
+  const first = await warmCopy({ caches, fetch: net, dir: 'big/', sha: SHA, subtle: crypto.subtle, estimate: roomy });
+  assert.equal(first.response, null);
+  assert.equal(await first.stored, true);
+  assert.deepEqual(urls, ['big/wotm.wasm']);
+  const second = await warmCopy({ caches, fetch: net, dir: 'big/', sha: SHA, subtle: crypto.subtle, estimate: roomy });
+  assert.equal(second.sha, SHA);
+  assert.deepEqual(await bytesOf(second.response), [...BYTES]);
+  assert.equal(urls.length, 1);
+});
