@@ -186,6 +186,14 @@ test('matchEnv passes a world fight\'s bot seats and a mid-fight join to the gam
   assert.equal(humans.WOTM_NETBOTS, '');
 });
 
+test('matchEnv passes a bots-off world fight\'s parked seats (park=1) to the game, and the page knows wire 13', () => {
+  const line = 'MATCH lobby=WRLD players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,CPU5,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,4,5,6,7 park=1 you=0 token=t port=7777';
+  assert.equal(matchEnv(parseLine(line).fields, 'wss://example.org/match').WOTM_NETPARK, '1');
+  assert.equal('WOTM_NETPARK' in matchEnv(parseLine(line.replace(' park=1', '')).fields, 'wss://example.org/match'), false);
+  assert.ok(WIRE >= 13);
+});
+
 test('lobbySocketUrl follows the page: wss on https, ws on http, same host', () => {
   assert.equal(lobbySocketUrl({ protocol: 'https:', host: 'example.org' }, '/lobby'), 'wss://example.org/lobby');
   assert.equal(lobbySocketUrl({ protocol: 'http:', host: '127.0.0.1:8080' }, '/match'), 'ws://127.0.0.1:8080/match');
