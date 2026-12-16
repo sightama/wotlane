@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "wotm_rollback.hpp"
+#include "wotm_guestmem.hpp"
 
 namespace wotm::snd {
 
@@ -66,6 +67,37 @@ constexpr u32 kGameBankBase = 0x10000, kHostBankBase = 0x40000000;
 constexpr size_t kStateHeaderBytes = 8;   // what a saved state starts with: a tag and the state's size, so another version's is refused
 constexpr u32 kStateTag = 0x31444e53;       // "SND1"
 constexpr u32 kRetireFrames = 128;    // game frames the engine keeps a bank the game unloaded (a rollback can go back to before that)
+
+// The gSoundBanks entry a monster type's sounds play from (SoundManager::loadMonsterBank: type 6 has none; BANK_MECH for Goliath,
+// BANK_FINAL for Jelly and the final form); -1 for none
+inline int monsterBankSlot(u32 type) {
+    if (type >= 1 && type <= 11 && type != 6) return int(type) - 1;
+    return type == 13 ? 22 : type == 14 || type == 15 ? 24 : -1;
+}
+// A custom's own bank put in a gSoundBanks entry (at `table`, guest RAM) around one of its sound calls. A monster without its own bank
+// called inside another's swap (a game monster of the same type) gets the game's bank back; each swap puts back what it found.
+struct BankSwaps {
+    struct Swap { int slot = -1; u32 prev = 0; };
+    u32 real[32] = {};   // the game's entry while a swap of that entry is open
+    int depth[32] = {};
+    // want: the custom's bank handle, 0 for a monster without one. false: nothing swapped
+    bool swap(u8 *ram, u32 table, int slot, u32 want, Swap &s) {
+        if (slot < 0 || slot >= 32) return false;
+        if (!want && depth[slot]) want = real[slot];
+        if (!want) return false;
+        const u32 a = table + 4u * u32(slot);
+        std::memcpy(&s.prev, ram + a, 4);
+        s.slot = slot;
+        if (!depth[slot]++) real[slot] = s.prev;
+        guestmem::put<u32>(ram, a, want);
+        return true;
+    }
+    void unswap(u8 *ram, u32 table, const Swap &s) {
+        if (s.slot < 0) return;
+        guestmem::put<u32>(ram, table + 4u * u32(s.slot), s.prev);
+        --depth[s.slot];
+    }
+};
 
 inline u16 rd16(const u8 *p) { return u16(p[0] | (p[1] << 8)); }
 inline u32 rd32(const u8 *p) { return u32(p[0]) | (u32(p[1]) << 8) | (u32(p[2]) << 16) | (u32(p[3]) << 24); }

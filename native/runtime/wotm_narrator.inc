@@ -118,8 +118,9 @@ static void play(const char *const *names)
     g_playing = s;
 }
 
-// MONSTER CRY: the monster's cry instead of its name (cuts off any MP3 playing; no cry means silence). false = another option, use the MP3
-static bool cry(int monster)
+// MONSTER CRY: the monster's cry instead of its name (cuts off any MP3 playing; no cry means silence). false = another option, use the MP3.
+// `bank`: a custom's own .BNK (empty = the type's, from the disc)
+static bool cry(int monster, const std::filesystem::path &bank = {})
 {
     if (wotm::settings::get(wotm::settings::Announcer) != 2)
         return false;
@@ -127,9 +128,10 @@ static bool cry(int monster)
     if (g_playing && IsSoundPlaying(*g_playing))
         StopSound(*g_playing);
 #if defined(WOTM_HAVE_SND)
-    wotm_snd_hooks::playMonsterCry(monster);
+    wotm_snd_hooks::playMonsterCry(monster, bank);
 #else
     (void)monster;
+    (void)bank;
 #endif
     return true;
 }
@@ -140,10 +142,11 @@ static void announce(int monster)
     if (!cry(monster))
         play(namesOf(monster));
 }
-// Custom monster: the "narrator" from monster.json and, if that file is missing, its base type's (with MONSTER CRY, the base type's cry)
-static void announce(const std::string &name, int monster)
+// Custom monster: the "narrator" from monster.json and, if that file is missing, its base type's (with MONSTER CRY, the cry from its own
+// bank, else the base type's)
+static void announce(const std::string &name, int monster, const std::filesystem::path &bank = {})
 {
-    if (cry(monster))
+    if (cry(monster, bank))
         return;
     const char *const *t = namesOf(monster);
     const char *names[4] = {name.empty() ? nullptr : name.c_str(), nullptr, nullptr, nullptr};
