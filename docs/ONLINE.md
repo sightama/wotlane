@@ -428,6 +428,13 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   (`restart_in=<s>`) and are all seated together by the next restart. Because a bots-off fight has no drop-in state baseline, a non-thin
   watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
   spectators still watch from any frame).
+- **Parked seats.** With `--world-park-seats` (off in prod) and every member at wire 13 (`proto::kWirePark`), a bots-off fight seats
+  every place like a bots-on one and parks the free seats (`MATCH park=1`, `WOTM_NETPARK=1`; a member below 13 keeps the restart above,
+  logged): a seat whose input carries the bot mark is hidden, out of target selection, moved far below the stage and does nothing
+  until a player takes it, then respawns at a start point (`native/runtime/wotm_world.inc`). A joiner takes a free seat 5 to N with
+  drop-in, with no restart, and a copy host that connects mid-fight starts the copy as in any drop-in fight; a joiner below wire 13 is
+  refused (`world-busy`, reload). Seats 2 to 4 stay parked (game players never change hands), so a solo start takes at most 1 + 4
+  humans on 8 seats, 1 + 12 with `--players 16`. Design: `docs/investigacoes/2026-12-07/world-bots-off/README.md` section 4.
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its
   match being made; then every member gets `WORLD WRLD rotating stage=<city> next=<city>`, is refused out of the match (`Reject`
   `world-rotating next=<city> ...`) and leaves the world's lobby (`LEFT WRLD`), and the empty world starts over on `next`. The cities are
