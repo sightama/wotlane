@@ -7989,6 +7989,31 @@ TEST(levelpatch_texid_scans)
     }
 }
 
+// With the big-map gate the game reads the moved nets above the 64 MB layout (wotm_bigmap.hpp kFodderNet): the patch cuts them there,
+// folding addresses by the RAM it was given (128 MB), not by a 64 MB build's mask
+TEST(levelpatch_cuts_the_moved_nets_on_128_mb)
+{
+    Stage s;
+    PatchRam p(s.im, 128);
+    const uint32_t net = 0x7E24000;
+    auto nodeAt = [&](uint32_t i, float x, float y, uint16_t other) {
+        const uint32_t n = net + 0x10 + 0x30 * i;
+        std::memcpy(&p.ram[n], &x, 4), std::memcpy(&p.ram[n + 4], &y, 4);
+        p.ram[n + 0x11] = 1;
+        std::memcpy(&p.ram[n + 0x12], &other, 2);
+        p.ram[n + 0x14] = 1;
+    };
+    p.ram[net] = 2;
+    nodeAt(0, 250, 400, 1), nodeAt(1, 350, 400, 0);
+    lp::Options opt;
+    opt.bigMap = true, opt.ramSize = 128u << 20;
+    opt.nets.fodder = net;
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 400, 0]}]}", opt);
+    CHECK(lpLogHas(r, "vehicles: link 0-1 cut"));
+    CHECK(p.ram[net + 0x10 + 0x11] == 0 && p.ram[net + 0x40 + 0x11] == 0);
+    CHECK(p.ram[(net & 0x3FFFFFFu) + 0x10] == 0);   // nothing written where a 64 MB mask would fold it
+}
+
 TEST(levelpatch_cuts_vehicle_links)
 {
     Stage s;

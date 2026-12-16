@@ -2121,11 +2121,12 @@ struct NetLink { uint16_t node; uint8_t width, drop; };
 struct NetNode { std::array<uint8_t, 0x30> raw; V3 pos; uint8_t type; std::vector<NetLink> links; };
 
 constexpr uint32_t kNetBytes = 0x10 + 0x30 * 256;   // the most readNet reads and writeNet writes
-bool netFits(uint32_t net) { return net && (net & kRamMask) <= kRamMask + 1 - kNetBytes; }
+// `mask`: the guest RAM the patch was given, less one (Stage::ramMask): the moved nets of a big map sit above the 64 MB layout
+bool netFits(uint32_t net, uint32_t mask) { return net && (net & mask) <= mask + 1 - kNetBytes; }
 
-std::vector<NetNode> readNet(const uint8_t *rdram, uint32_t net)
+std::vector<NetNode> readNet(const uint8_t *rdram, uint32_t net, uint32_t mask)
 {
-    net &= kRamMask;
+    net &= mask;
     uint16_t n;
     std::memcpy(&n, rdram + net, 2);
     std::vector<NetNode> out(std::min<uint16_t>(n, 256));
@@ -2147,9 +2148,9 @@ std::vector<NetNode> readNet(const uint8_t *rdram, uint32_t net)
     }
     return out;
 }
-void writeNet(uint8_t *rdram, uint32_t net, const std::vector<NetNode> &nodes)
+void writeNet(uint8_t *rdram, uint32_t net, uint32_t mask, const std::vector<NetNode> &nodes)
 {
-    net &= kRamMask;
+    net &= mask;
     guestmem::put<uint16_t>(rdram, net, uint16_t(nodes.size()));
     for (size_t i = 0; i < nodes.size(); ++i)
     {
@@ -2166,7 +2167,7 @@ void writeNet(uint8_t *rdram, uint32_t net, const std::vector<NetNode> &nodes)
     }
 }
 
-std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::vector<Footprint> &fps)
+std::vector<std::string> cutNets(uint8_t *rdram, uint32_t mask, const Nets &nets, const std::vector<Footprint> &fps)
 {
     std::vector<std::string> log;
     if (fps.empty()) return log;
@@ -2202,7 +2203,7 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
         drop(nodes[i], k), drop(nodes[k], i);
     };
 
-    std::vector<NetNode> car = netFits(nets.fodder) ? readNet(rdram, nets.fodder) : std::vector<NetNode>{};
+    std::vector<NetNode> car = netFits(nets.fodder, mask) ? readNet(rdram, nets.fodder, mask) : std::vector<NetNode>{};
     std::vector<std::pair<size_t, size_t>> cut;
     for (size_t i = 0; i < car.size(); ++i)
     {
@@ -2216,9 +2217,9 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
         unlinkNodes(car, i, k);
         log.push_back(fmt("vehicles: link %zu-%zu cut", i, k));
     }
-    if (!cut.empty()) writeNet(rdram, nets.fodder, car);
+    if (!cut.empty()) writeNet(rdram, nets.fodder, mask, car);
 
-    std::vector<NetNode> ped = netFits(nets.ped) ? readNet(rdram, nets.ped) : std::vector<NetNode>{};
+    std::vector<NetNode> ped = netFits(nets.ped, mask) ? readNet(rdram, nets.ped, mask) : std::vector<NetNode>{};
     bool pedChanged = false;
     const size_t pedCount = ped.size();   // the new pairs are born outside every footprint
     for (size_t i = 0; i < pedCount; ++i)
@@ -2287,7 +2288,7 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
         }
         ped = out;
     }
-    if (pedChanged) writeNet(rdram, nets.ped, ped);
+    if (pedChanged) writeNet(rdram, nets.ped, mask, ped);
     return log;
 }
 
@@ -2339,7 +2340,7 @@ std::vector<uint32_t> applyPeds(Stage &st, uint8_t *rdram, const Nets &nets, con
     std::vector<uint32_t> made;
     const json::Value *peds = patch.get("peds");
     if (!peds || peds->type != json::Value::Obj) return made;
-    std::vector<NetNode> net = netFits(nets.ped) ? readNet(rdram, nets.ped) : std::vector<NetNode>{};
+    std::vector<NetNode> net = netFits(nets.ped, st.ramMask) ? readNet(rdram, nets.ped, st.ramMask) : std::vector<NetNode>{};
     bool hasNet = !net.empty() && !isDefaultPedNet(net);
     if (const json::Value *segs = peds->get("segments"); segs && segs->type == json::Value::Arr)
     {
@@ -2377,7 +2378,7 @@ std::vector<uint32_t> applyPeds(Stage &st, uint8_t *rdram, const Nets &nets, con
         }
         net = out;
         hasNet = !net.empty();
-        if (netFits(nets.ped)) writeNet(rdram, nets.ped, net);
+        if (netFits(nets.ped, st.ramMask)) writeNet(rdram, nets.ped, st.ramMask, net);
         st.stats["ped segments"] = int(used);
     }
 
@@ -2511,7 +2512,7 @@ std::vector<uint32_t> applyPeds(Stage &st, uint8_t *rdram, const Nets &nets, con
 std::vector<std::string> pedReport(const Stage &st, const uint8_t *rdram, const Nets &nets, const std::vector<uint32_t> &made)
 {
     std::vector<std::string> lines;
-    const std::vector<NetNode> net = netFits(nets.ped) ? readNet(rdram, nets.ped) : std::vector<NetNode>{};
+    const std::vector<NetNode> net = netFits(nets.ped, st.ramMask) ? readNet(rdram, nets.ped, st.ramMask) : std::vector<NetNode>{};
     const bool deflt = net.empty() || isDefaultPedNet(net);
     const std::vector<PedGroupInfo> groups = pedGroups(st, made);
     std::set<std::pair<size_t, size_t>> used;
@@ -3164,7 +3165,7 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
             }
             // Commit point: nothing below can fail for this model, so sky slots and low-RAM texInfo are safe to write
             for (const auto &[job, clouds] : skyJobs) skySwap(st, job, root, name, clouds);
-            if (env.texInfoAddr && (env.texInfoAddr & kRamMask) + 16u * 1000u <= kRamMask + 1)
+            if (env.texInfoAddr && (env.texInfoAddr & st.ramMask) + 16u * 1000u <= st.ramMask + 1)
                 for (const PropModel::Own &o : pm.own)
                 {
                     const uint32_t pk = at + o.packet, id = ownId[o.slot], bin = ownBin[o.slot];
@@ -3373,7 +3374,7 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     {   // only a full arena gets here
         st.log.push_back(fmt("pedestrians: stopped halfway: %s", e.what()));
     }
-    for (std::string &l : cutNets(ram, opt.nets, st.footprints))
+    for (std::string &l : cutNets(ram, st.ramMask, opt.nets, st.footprints))
         st.log.push_back(std::move(l));
     if (patch.get("peds") || opt.pedReport)
         for (std::string &l : pedReport(st, ram, opt.nets, pedsMade))
