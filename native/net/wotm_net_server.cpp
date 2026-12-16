@@ -1528,7 +1528,7 @@ namespace wotm_net
         return c.sealed > next + limit;
     }
 
-    int Server::pickDonor(const Match &m, const std::vector<int> &skip) const
+    int Server::pickDonor(const Match &m, const std::vector<int> &skip, bool pastLimit) const
     {
         int best = -1;
         auto trail = [](const Slot &s) { return s.window.behindSamples ? s.window.behindSum / s.window.behindSamples : 0.0; };
@@ -1537,8 +1537,8 @@ namespace wotm_net
             const Slot &s = m.slots[i];
             const auto &tried = m.transfer.tried;
             const int si = static_cast<int>(i);
-            // nor one that missed the timeout before, nor one already behind the clock: asking it would only make the joiner wait
-            if (!s.peer || s.gone || s.bot || s.joiner || s.thin || s.away || s.noDonor || pastClockLimit(m, i) ||
+            // nor one that missed the timeout before, nor (unless nobody else can) one already behind the clock: asking it makes the joiner wait
+            if (!s.peer || s.gone || s.bot || s.joiner || s.thin || s.away || s.noDonor || (!pastLimit && pastClockLimit(m, i)) ||
                 std::find(tried.begin(), tried.end(), si) != tried.end() || std::find(skip.begin(), skip.end(), si) != skip.end())
                 continue;
             if (best < 0)
@@ -1588,6 +1588,9 @@ namespace wotm_net
             picked.push_back(kRefereeDonor);
         else
             for (int d; picked.size() < donors && (d = pickDonor(m, picked)) >= 0;)
+                picked.push_back(d);
+        if (picked.empty())   // every member is past the clock's limit (slow devices, an upload just ended): one of them rather than nobody
+            if (const int d = pickDonor(m, picked, true); d >= 0)
                 picked.push_back(d);
         if (picked.empty())
         {

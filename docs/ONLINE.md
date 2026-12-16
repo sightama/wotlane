@@ -760,7 +760,8 @@ With `--server-clock`, a world fight whose members are all at wire level 6 runs 
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. A member
   whose share of the fight's state for a joiner is still on its way is not counted behind (on a slow uplink its proposals wait behind
   the state's bytes); a donor that misses `snapshotTimeoutMs` (15 s) is asked no more for the rest of the fight (`Slot::noDonor`,
-  until a new holder takes its seat) and counts again from then, and a member already past the limit is never asked. The page
+  until a new holder takes its seat) and counts again from then, and a member already past the limit is asked only when no other
+  member can send the state (all of them behind, as right after an upload): one of them rather than refusing the joiner. The page
   (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
   tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
   minute says to close other apps and tabs (an empty world starts with bots off). A member whose client can play on the

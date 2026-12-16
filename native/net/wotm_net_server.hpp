@@ -662,8 +662,9 @@ namespace wotm_net
         // a joiner's seat goes back to its bot (the joiner never took it over, or it left)
         void releaseSeat(Match &m, Slot &s);
         // the member to save the room's state: a desktop before a phone, then the one trailing least, then the shortest round trip;
-        // never a joiner, a bot, one away, one in `tried` or one in `skip`. -1: nobody
-        int pickDonor(const Match &m, const std::vector<int> &skip = {}) const;
+        // never a joiner, a bot, one away, one in `tried` or one in `skip`, nor one that missed snapshotTimeoutMs before; one past the clock's
+        // limit only with `pastLimit` (the last resort: nobody else can send it). -1: nobody
+        int pickDonor(const Match &m, const std::vector<int> &skip = {}, bool pastLimit = false) const;
         // whether seat `si` is a donor of the transfer under way whose share of the state has not all come yet
         bool sendingState(const Match &m, int si) const;
         // on the clock: whether seat `si`'s inputs trail the sealed frames by more than clockBehindMs (tickClock's measure)
