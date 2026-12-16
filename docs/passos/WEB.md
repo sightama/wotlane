@@ -555,6 +555,17 @@ The page carries the not-affiliated disclaimer and the rights-holder address (`l
 OpenGraph and Twitter tags and JSON-LD (`web/index.html`, tested by `web/legal.test.mjs`). `robots.txt`, `sitemap.xml`, `llms.txt`,
 `manifest.webmanifest`, the icons and `og.png` are added to the dist by the coord deploy, not by `tools/build_web.sh`.
 
+A dist built with `--big` (big-map stages, `docs/ONLINE.md` "Big maps") has a second game in `big/` (`big/wotm.js`, `big/wotm.wasm`,
+about 44 MB, 4.2 MB brotli) and `"big": {"wasm": <SHA-256>, "ram": 128}` in `version.json`. For the deploy:
+- `big/` is part of the dist: it goes up with the rest under `b/<page id>/`, and the page id already covers it (`tools/page_id.sh`
+  hashes every file). A dist without `big/` must not carry the `"big"` key: its pages would claim 128 MB and then refuse every
+  big-map match.
+- The stale-wasm guard (coord `check_dist_wasm.sh`) compares `wotm.wasm` with the live one when the build id changes. It must compare
+  `big/wotm.wasm` the same way, and check that `big/wotm.wasm` hashes to `version.json`'s `big.wasm`. The page caches each wasm in the
+  Cache API under that hash (`web/wasm_cache.js gameFiles`, `loadWasm`), so a mismatch would be served from a stale copy or refused.
+- Turning big maps on also needs the server's `--bigmap-stages` (`tools/bigmap_stages.py` on the same mods), and its copy must be the
+  128 MB build (`runtime/build_server`).
+
 ## Tests
 - `node --test web/` (the page scripts, with a fake WebSocket and an in-memory file system);
 - `sh tools/test_web.sh` (the native tests built with Emscripten and run under node, the browser-only sources with `-Werror`, then the

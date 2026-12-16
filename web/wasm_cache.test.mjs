@@ -299,6 +299,23 @@ test('a big-map match loads the 128 MB build from big/ when the page has one, an
   const version = { wasm: 'aa', big: { wasm: 'bb', ram: 128 } };
   assert.deepEqual(gameFiles(version, true), { dir: 'big/', sha: 'bb' });
   assert.deepEqual(gameFiles(version, false), { dir: '', sha: 'aa' });
-  assert.deepEqual(gameFiles({ wasm: 'aa' }, true), { dir: '', sha: 'aa' });   // a page without the 128 MB build
-  assert.deepEqual(gameFiles(null, true), { dir: '', sha: '' });
+  // a big-map match on a page without the 128 MB build (or whose version.json could not be read): nothing to load; the 64 MB
+  // game must not start with WOTM_BIGMAP=1
+  assert.equal(gameFiles({ wasm: 'aa' }, true), null);
+  assert.equal(gameFiles(null, true), null);
+  assert.deepEqual(gameFiles(null, false), { dir: '', sha: '' });
+});
+
+test('storing the 128 MB build keeps the 64 MB one named in keep, and the other way round: a page with both never evicts either', async () => {
+  const caches = fakeCaches();
+  const OTHER = Uint8Array.from({ length: 64 }, (_, i) => (i * 11) % 251);
+  const otherSha = await hex(OTHER);
+  await (await load(fakeNetwork(), caches, { keep: [otherSha] })).stored;
+  await (await loadWasm({ caches, fetchWasm: fakeNetwork(OTHER), sha: otherSha, subtle: crypto.subtle, estimate: roomy, keep: [SHA] })).stored;
+  const net = fakeNetwork();
+  assert.equal((await load(net, caches, { keep: [otherSha] })).source, 'cache');
+  assert.equal(net.calls, 0);
+  const other = fakeNetwork(OTHER);
+  assert.equal((await loadWasm({ caches, fetchWasm: other, sha: otherSha, subtle: crypto.subtle, estimate: roomy, keep: [SHA] })).source, 'cache');
+  assert.equal(other.calls, 0);
 });

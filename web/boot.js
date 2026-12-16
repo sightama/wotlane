@@ -210,21 +210,31 @@
   // (wasmFromCache, below), so a deploy that left the wasm alone downloads nothing; without one the wasm comes down into the browser's
   // HTTP cache, from which wotm.js's own request is served. The game starts once this is done; a failure only means wotm.js
   // downloads it
+  // A big-map match (wotmStart) aborts this prefetch and warms the 128 MB build instead (big/, version.json "big"), so a page downloads
+  // one wasm for its match; each build's cached copy keeps the other's (wasm_cache.js loadWasm `keep`)
   let wasmFromCache = null, wasmSha = '', pageVersion = null;
+  const wasmPrefetch = new AbortController();
+  const versionRead = fetch('version.json', { cache: 'no-cache' }).then((r) => r.json()).then((v) => (pageVersion = v)).catch(() => null);
+  // the wasm of `dir` under `sha`: the cached copy's response, or null once the network's copy is down (in the HTTP cache)
+  const warmWasm = async (dir, sha, keep, signal) => {
+    const storage = navigator.storage;
+    const got = await window.wotmWasmCache.loadWasm({
+      caches: window.caches, fetchWasm: () => fetch(dir + 'wotm.wasm', { signal }), sha, subtle: window.crypto?.subtle,
+      estimate: storage?.estimate ? () => storage.estimate() : null, keep,
+    });
+    if (got.source === 'cache') return got.response;
+    await got.response.arrayBuffer();
+    return null;
+  };
   const wasmWarm = (async () => {
-    const download = () => fetch('wotm.wasm').then((r) => r.arrayBuffer());
+    const v = await versionRead;
     try {
-      pageVersion = await (await fetch('version.json', { cache: 'no-cache' })).json();
-      const sha = wasmSha = pageVersion.wasm;
-      const storage = navigator.storage;
-      const got = await window.wotmWasmCache.loadWasm({
-        caches: window.caches, fetchWasm: () => fetch('wotm.wasm'), sha, subtle: window.crypto?.subtle,
-        estimate: storage?.estimate ? () => storage.estimate() : null,
-      });
-      if (got.source === 'cache') { wasmFromCache = got.response; out('[web] wasm from the cache'); }
-      else await got.response.arrayBuffer();
+      if (!v) throw new Error('no version.json');
+      wasmSha = v.wasm;
+      wasmFromCache = await warmWasm('', v.wasm, [v.big?.wasm], wasmPrefetch.signal);
+      if (wasmFromCache) out('[web] wasm from the cache');
     } catch (e) {
-      await download().catch(() => {});
+      if (!wasmPrefetch.signal.aborted) await fetch('wotm.wasm', { signal: wasmPrefetch.signal }).then((r) => r.arrayBuffer()).catch(() => {});
     }
   })();
 
@@ -316,16 +326,33 @@
     // the game reads its mods at start, so the repo's built-in mods are in place first
     // an account sync running in this browser (web/account_ui.js holds `wotlane-saves`) finishes before the game reads its saves
     const savesFree = navigator.locks ? navigator.locks.request('wotlane-saves', () => {}) : Promise.resolve();
-    const ready = [syncMods(), savesFree.then(mainThreadFiles), discWarm, wasmWarm];
+    // a big-map match: the 64 MB prefetch stops and the 128 MB wasm comes down (or from the cache) instead
+    let bigWarm = Promise.resolve();
+    if (bigMap) {
+      wasmPrefetch.abort();
+      bigWarm = versionRead.then(async (v) => {
+        const files = window.wotmWasmCache.gameFiles(v, true);
+        if (!files) return;
+        wasmSha = files.sha;
+        wasmFromCache = await warmWasm(files.dir, files.sha, [v.wasm]).catch(() => null);
+        if (wasmFromCache) out('[web] wasm from the cache (the 128 MB build)');
+      });
+    }
+    const ready = [syncMods(), savesFree.then(mainThreadFiles), discWarm, bigMap ? bigWarm : wasmWarm];
     if (!isOnline) ready.push(displayRate);
     Promise.all(ready).finally(() => {
       // wasmWarm has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module, which exists
       // before the lookup is done)
       const files = window.wotmWasmCache.gameFiles(pageVersion, bigMap);
+      if (!files) {   // never the 64 MB game on a big map: it would refuse the stage anyway, after a long load
+        out("[web] big-map stage: this page has no 128 MB build (or could not read its version.json): the game does not start");
+        window.Module.onAbort('this stage is a big map, which needs the 128 MB game; reload the page');
+        return;
+      }
       if (files.dir) out(`[web] big-map stage: the ${pageVersion.big.ram} MB build (${files.dir})`);
-      if (wasmFromCache && !files.dir) {
+      if (wasmFromCache) {
         window.Module.instantiateWasm = window.wotmWasmCache.wasmHook({
-          response: wasmFromCache, fetchWasm: () => fetch('wotm.wasm'), log: (m) => out('[web] ' + m),
+          response: wasmFromCache, fetchWasm: () => fetch(files.dir + 'wotm.wasm'), log: (m) => out('[web] ' + m),
           evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: wasmSha }),
           onAbort: (message) => window.Module.onAbort(message),
         });

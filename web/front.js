@@ -60,7 +60,8 @@ function safeLocalStorage() {
 
 // the full id of this page's build (version.json's build), which diagnostics carry next to the simulation id; set by buildId()
 let fullBuild;
-// the RAM the HELLO says (lobby.js helloRam): 128 when the page has the 128 MB build for big-map stages; set by buildId()
+// the RAM the HELLO says (lobby.js helloRam): 128 when the page has the 128 MB build for big-map stages and the device may load it;
+// set by buildId()
 let pageRam = 0;
 
 async function buildId() {
@@ -70,7 +71,7 @@ async function buildId() {
     // from a cache) gives its full id, which no other build shares
     const v = await r.json();
     fullBuild = v.build || undefined;
-    pageRam = helloRam(v);
+    pageRam = helloRam(v, window);
     return v.sim || v.build || 'sem-buildid';
   } catch {
     return 'sem-buildid';   // the sentinel netBuildId uses when it has none (wotm_sync.inc)
