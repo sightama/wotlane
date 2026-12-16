@@ -587,7 +587,13 @@ namespace wotm_net
             for (size_t i = 0; i < lobbies_.size(); ++i)
                 if (lobbies_[i].open && !(fighters(lobbies_[i]).empty() && !lobbies_[i].ghosts.empty()))   // a lingering lobby isn't open to others
                     c.link->sendLine(lobbyLine(static_cast<int>(i)) +
-                                     (c.wire >= proto::kWireWatch ? " watching=" + std::to_string(watcherCount(lobbies_[i])) : ""));
+                                     (c.wire >= proto::kWireWatch ? " watching=" + std::to_string(watcherCount(lobbies_[i])) : "") +
+                                     // a page that can play big maps (it said ram=128, which only builds that know big maps send) hears
+                                     // that the world's city is one, so it can warm its 128 MB build before it joins
+                                     (lobbies_[i].world && wotm::worldstages::playsBigMaps(c.ramMb) &&
+                                              wotm::worldstages::isBigMap(bigMapList_, lobbies_[i].stage)
+                                          ? " bigmap=1"
+                                          : ""));
             c.link->sendLine("END");
         }
         else if (cmd == "CREATE" && w.size() >= 4)
