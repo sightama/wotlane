@@ -27,7 +27,15 @@ async function join(name, monster) {
 }
 let ok = false;
 try {
-  await join(`M1-${tag}`, '3');
+  const m1 = await join(`M1-${tag}`, '3');
+  // the world has no bots by default, and a join into a fight without bots restarts it: M1, who starts the countdown, turns bots on
+  // (Enable bots), so the fight has bot seats and the joiner drops into one
+  const bots = m1.locator('#worldBots:not([hidden])');
+  if (await bots.waitFor({ timeout: 30000 }).then(() => true, () => false) && (await bots.textContent()) === 'Enable bots') {
+    await bots.click();
+    await m1.waitForFunction(() => document.getElementById('worldBots').textContent === 'Disable bots', null, { timeout: 10000 });
+    console.log(`M1-${tag} turned bots on for the fight`);
+  } else console.log(`M1-${tag} was offered no Enable bots (the world's fight has bots already, or it runs)`);
   await join(`M2-${tag}`, '5');
   const started = Date.now() + 120000;
   while (Date.now() < started && !(await Promise.all(pages.map((p) => logOf(p.page)))).every((t) => /\[net\] start/.test(t))) await sleep(1000);
