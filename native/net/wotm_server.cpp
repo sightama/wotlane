@@ -82,6 +82,9 @@ namespace
                     "  --world     open the global world: lobby WRLD, always open, no owner, Tsunopolis, its match starts by itself\n"
                     "              --world-wait seconds (default 15) after the first player joins, or when all seats are taken\n"
                     "  --world-mods     the world's modifiers, as in a lobby's list (default glass,grow,kills)\n"
+                    "  --bigmap-stages  stock stage numbers whose level patch asks for the big map (tools/bigmap_stages.py <mods folder>\n"
+                    "                   lists them): only a game with 128 MB (HELLO ram=128) plays or watches one; the world moves off one\n"
+                    "                   nobody in it can play, and a lobby refuses it while a member's game has 64 MB (default none)\n"
                     "  --world-build    the simulation id the world accepts (default: the first player's, until the world empties)\n"
                     "  --world-rotate   seconds a fight lasts before the world moves to the next city (default 600; 0: never, it stays on Tsunopolis)\n"
                     "  --world-vote     seconds at the end of a fight in which the players vote for the next city (default 60)\n"
@@ -186,6 +189,8 @@ int main(int argc, char **argv)
             cfg.diagMaxTotalBytes = static_cast<uint64_t>(std::max(1, std::atoi(argv[++i]))) << 20;
         else if (a == "--world")
             cfg.world = true;
+        else if (a == "--bigmap-stages" && hasValue)
+            cfg.bigMapStages = argv[++i];
         else if (a == "--world-mods" && hasValue)
             cfg.worldMods = argv[++i];
         else if (a == "--world-build" && hasValue)

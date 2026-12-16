@@ -438,6 +438,16 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   being fought; voting again moves the vote; `ERROR no vote is open`, `ERROR that city is not a choice`). The city with most votes is next;
   a tie goes to the first tied city after the current one in the list's order, and no votes to the list's next. A member who leaves takes their
   vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
+- **Big maps.** A stage whose level patch asks for the big map (`"bigMap": true`, `docs/passos/MODS.md`) loads only in a game with
+  128 MB of RAM; every player's game has 64 (the server's copy has 128). `--bigmap-stages` names those stock stages (`python
+  tools/bigmap_stages.py <mods folder>` prints the list from the mods the server's copy and the site use; default none), and a client
+  says its game's RAM in its HELLO (`ram=<MB>`; none means 64). A 64 MB client is refused a big-map stage with `ERROR bigmap-ram ...`,
+  which the page shows as a sentence (`web/messages.js`): it can't join or watch a world or lobby on one, and a lobby owner can't pick one
+  while a member's game has 64 MB. The world moves off a big-map city nobody in it can play: when such a client joins the waiting world,
+  when the rotation or the vote would land on one (the next city of the list that is no big map and not the one being left instead; the
+  vote's tally announces that city as `next`), and at once when a fight on one has no fighter whose game can play it left (a watcher's
+  does not keep it). Design:
+  `docs/investigacoes/2026-12-16/supermap-phase2-arena/README.md`.
 - **Idle.** A member or watcher whose name did nothing for `--world-idle` minutes (default 30; 0: never) is taken out with
   `IDLE WRLD <minutes>`, and its page goes back to the choice saying why. Doing something is real input in a fight (a button, a stick
   out of its rest, the mouse; the neutral pad an idle tab sends is not), `CHAT`, `VOTE` or `MONSTER`; a name's first join starts its

@@ -9,6 +9,9 @@ const MESSAGES = [
   [/^world-full/, 'The world is full: all 8 places are taken. Watch the fight, or try again in a minute.'],
   [/^world-busy(?: a fight is on \((\d+)\/(\d+)\))?/, (m) => `A fight is on in the world${m[1] ? ` (${m[1]} of ${m[2]} fighting)` : ''}. ` +
     'It can\'t take new players right now. Watch it, or try again in a minute.'],
+  [/^bigmap-ram this world's city/, 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version). ' +
+    'The world moves to another city when nobody can play it: try again in a few minutes.'],
+  [/^bigmap-ram stage (\S+)/, (m) => `Stage ${m[1]} is a big map that this game can't load yet (it needs the 128 MB version). Pick another stage.`],
   [/^watch-full/, 'Too many people are watching that fight already. Try again in a minute.'],
   [/^watch-off/, 'The lobby\'s owner turned watching off.'],
   [/^watch-unsupported/, 'This fight can\'t be watched while it runs. Watch the next one from its start.'],

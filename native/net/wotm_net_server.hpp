@@ -92,6 +92,9 @@ namespace wotm_net
         // to wait and the next fight is on the next stage of worldStages (stock city numbers, wotm_world_stages.hpp); in the last worldVoteMs
         // of a fight the members vote (VOTE <stage>) and the city with most votes is next, ties and no votes going by the list's order
         std::string worldStages = wotm::worldstages::kDefaultCities;
+        // stock stages whose level patch asks for the big map (wotm_world_stages.hpp; tools/bigmap_stages.py lists them from a mods folder):
+        // only a client whose game has 128 MB (HELLO ram=128) may play or watch one; the world moves off one that nobody there can play
+        std::string bigMapStages;
         int worldRotateMs = 600000;
         int worldVoteMs = 60000;
         // rate limit on bots-off restarts (at most one per worldRestartCooldownMs, whatever the fighter count); joiners during cooldown wait
@@ -227,6 +230,7 @@ namespace wotm_net
             // HELLO demote=1 (proto::kWireStreamFirst): its game, behind the clock, switches to the copy's stream of its seat (Demote)
             bool demote = false;
             bool repair = false;     // HELLO repair=1: its game can load the copy's state mid-fight (a repair after a desync, Server::repair)
+            int ramMb = wotm::worldstages::kDefaultRamMb;   // HELLO ram=<MB>: its game's RAM; a big-map stage needs 128 (none: 64)
             std::string token;       // its current REJOIN token (TOKEN line), "" without rejoin
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
             bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
@@ -607,6 +611,11 @@ namespace wotm_net
         void openWorld();
         void resetWorld(Lobby &l);
         std::vector<std::string> worldList_;   // cfg_.worldStages, parsed in start()
+        std::vector<std::string> bigMapList_;  // cfg_.bigMapStages, parsed in start()
+        bool bigMapRefused(const Conn &c, const std::string &stage) const;   // a big-map stage this client's game can't load
+        bool anyPlaysBigMaps(const Lobby &l) const;                          // someone in the lobby has a game that loads big maps
+        // the city the world plays instead (big maps), never `leaving` (the city a rotation moves off) when there is another
+        std::string worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving = "") const;
         void tickWorld();
         void tickWorldRotation();
         // the world's names and when each last did something (real input in a fight, a chat, vote or monster change; its first join
