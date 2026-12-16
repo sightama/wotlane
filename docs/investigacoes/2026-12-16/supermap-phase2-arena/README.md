@@ -15,7 +15,7 @@ The 128 MB server copy's RAM above the 64 MB layout, as Phase 1 lays it out (`wo
 | `0x4000000` up to `kSpillLimit` | files spilled above the layout (`FileTable::loadAddr`), growing up from `0x4000000`; #483's dormant stage relocation (`kStage`) would load the image and the monsters' files from `0x4000000` too |
 | `0x6E00000..0x7E00000` | **the big arena (16 MB), this design** |
 | `0x7E00000..0x7E86000` | the moved tables (`bigmap::kBase` to `bigmap::kEnd`) |
-| `0x7EEE2F0..` | the past-16 slot table's downward-step window and the slot table from `0x7EF0000` (`kExtraWindowLo`, `kExtraSlots`) |
+| `0x7EDE2F0..` | the past-16 slot table's downward-step window and the slot table from `0x7EF0000` (`kExtraWindowLo`, `kExtraSlots`) |
 
 - **Base `0x6E00000`, 16 MB, end at `bigmap::kBase`.** Maua takes half of it; a super map of 4x a stock city (the Phase 2 v1 target) is
   the reason for 16 rather than 8 (8 MB would leave Maua 155 KB).
