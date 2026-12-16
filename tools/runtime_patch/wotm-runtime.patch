@@ -439,7 +439,7 @@ index 8c1c7c5..2f7dfc6 100644
          catch (const std::exception &e)
          {
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 589d768..c2c1f7c 100644
+index 589d768..30acc81 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -393,6 +393,7 @@ add_library(ps2_runtime STATIC
@@ -561,17 +561,40 @@ index 589d768..c2c1f7c 100644
  target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
  target_link_libraries(ps2EntryRunner
      PRIVATE
-@@ -557,6 +596,9 @@ endif()
+@@ -554,9 +593,32 @@ if(PS2X_IS_VITA)
+     endif()
+ endif()
+ 
++# WotM: every target that builds game code (translated game, runtime, native layer) keeps every float operation rounded on its own,
++# as on the PS2, on every build type: no /fp:fast, no FMA contraction and no folded NaN tests, so MSVC/x86, clang/arm64 and wasm
++# compute the same game state (online play across Windows, Mac and the browser). clang-cl takes MSVC's options and its /fp:precise
++# still contracts, so it also gets -ffp-contract=off. tools/fplint.py refuses fast-math flags and loosening pragmas
++function(WotmStrictFloat TargetName)
++    if(MSVC)
++        target_compile_options(${TargetName} PRIVATE /fp:precise)
++        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
++            target_compile_options(${TargetName} PRIVATE /clang:-ffp-contract=off)
++        endif()
++    else()
++        target_compile_options(${TargetName} PRIVATE -ffp-contract=off -fno-fast-math)
++    endif()
++endfunction()
++WotmStrictFloat(ps2_runtime)
++WotmStrictFloat(ps2EntryRunner)
++if(TARGET ps2_game_code)
++    WotmStrictFloat(ps2_game_code)
++endif()
++
  if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
      EnableFastReleaseMode(ps2_runtime)
      EnableFastReleaseMode(ps2EntryRunner)
 +    if(TARGET ps2_game_code)
-+        EnableFastReleaseMode(ps2_game_code STRICT_FP)
++        EnableFastReleaseMode(ps2_game_code)
 +    endif()
  
      if(WIN32 AND NOT PS2X_SHOW_WINDOWS_CONSOLE)
          if(MSVC)
-@@ -608,3 +650,117 @@ endif()
+@@ -608,3 +670,117 @@ endif()
  install(DIRECTORY include/
      DESTINATION include
  )
@@ -690,22 +713,14 @@ index 589d768..c2c1f7c 100644
 +    ps2x_stage_ffmpeg_runtime_dlls(wotm)
 +endif()
 diff --git a/ps2xRuntime/cmake/ReleaseMode.cmake b/ps2xRuntime/cmake/ReleaseMode.cmake
-index 92ef0d5..ab49082 100644
+index 92ef0d5..7a495a0 100644
 --- a/ps2xRuntime/cmake/ReleaseMode.cmake
 +++ b/ps2xRuntime/cmake/ReleaseMode.cmake
-@@ -4,6 +4,36 @@ check_ipo_supported(RESULT IPO_SUPPORTED OUTPUT IPO_ERROR)
+@@ -4,6 +4,28 @@ check_ipo_supported(RESULT IPO_SUPPORTED OUTPUT IPO_ERROR)
  
  function(EnableFastReleaseMode TargetName)
      message("> Enabling optimization for: ${TargetName}")
-+    # WotM: STRICT_FP (the translated game code) keeps every float operation rounded on its own, as on the PS2: no /fp:fast and no
-+    # FMA contraction, so MSVC/x86 and clang/arm64 compute the same game state (online play across Windows and Mac)
-+    set(_wotmFp /fp:fast)
-+    if("STRICT_FP" IN_LIST ARGN)
-+        set(_wotmFp /fp:precise)
-+        if(NOT MSVC)
-+            target_compile_options(${TargetName} PRIVATE -ffp-contract=off)
-+        endif()
-+    endif()
++    # WotM: no float option here: WotmStrictFloat (CMakeLists.txt) sets the strict float rules on every build type
 +    # WotM: gcc/clang on x86 get the same instruction set as MSVC's /arch:AVX2 below (ps2_runtime_macros.h and native/ use SSE4.1
 +    # intrinsics); ARM builds go through sse2neon and need nothing here
 +    if(NOT MSVC AND NOT PS2X_IS_ARM_TARGET AND NOT EMSCRIPTEN)
@@ -716,7 +731,7 @@ index 92ef0d5..ab49082 100644
 +        # Linking drops from ~25 min to seconds/minutes; the code gets a little slower (no inlining across files).
 +        if(MSVC)
 +            target_compile_options(${TargetName} PRIVATE
-+                $<$<CONFIG:Release>:/O2 /Ob2 /Oi /Gy /Gw /GF /Zc:inline ${_wotmFp} /DNDEBUG /arch:AVX2 /GS- /Qspectre->)
++                $<$<CONFIG:Release>:/O2 /Ob2 /Oi /Gy /Gw /GF /Zc:inline /DNDEBUG /arch:AVX2 /GS- /Qspectre->)
 +            # WotM: PDB with public symbols only (no /Zi) plus a .map, so the host sampler (PS2X_HOSTPROF) and [CRASH] reports
 +            # can show names; /OPT:REF /OPT:ICF keep the binary the same as without /DEBUG
 +            get_target_property(_wotmType ${TargetName} TYPE)
@@ -730,12 +745,11 @@ index 92ef0d5..ab49082 100644
      if(MSVC)
          target_compile_options(${TargetName} PRIVATE
              $<$<CONFIG:Release>:
-@@ -15,7 +45,7 @@ function(EnableFastReleaseMode TargetName)
+@@ -15,7 +37,6 @@ function(EnableFastReleaseMode TargetName)
                  /Gw # global data in COMDAT
                  /GF # string pooling
                  /Zc:inline # remove unreferenced inline
 -                /fp:fast # fast math (graphics friendly)
-+                ${_wotmFp} # fast math (graphics friendly); /fp:precise with STRICT_FP
                  /DNDEBUG
                  /arch:AVX2 # Advanced Vector Extensions 2
                  /GS- # Disable Buffer Security Check (faster)

@@ -63,7 +63,7 @@ namespace wotm::json
     namespace detail
     {
         // Decimal digits * 10^exp10 as a double (wotm_json.cpp, built with strict float like wotm_detmath.cpp: a caller built with
-        // /fp:fast, such as ps2_runtime.cpp through wotm_mods.hpp, must not get its own contracted or reciprocal copy). Up to 2^53
+        // other float flags must not get its own contracted or reciprocal copy). Up to 2^53
         // digits with |exp10| <= 22 it is one exact product or quotient, so the nearest double; past that, repeated * or / 10:
         // not always the nearest double, but the same bits on every machine as long as it is compiled with strict float.
         double decimal(uint64_t digits, int exp10);

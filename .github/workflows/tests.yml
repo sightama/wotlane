@@ -36,6 +36,8 @@ jobs:
         run: sh tools/test_launcher.sh
       - name: accounts service (sign-in and saves)
         run: node --test accounts/*.test.mjs
+      - name: fplint (no fast math in the port's builds, no x != x NaN tests in native/)
+        run: python3 tools/fplint.py
 
       # tools/doclint.py checks the staged lines: for a pull request, stage everything it adds over its base; for a push, only
       # the whole TODO.md is checked.
