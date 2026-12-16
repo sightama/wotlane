@@ -18,6 +18,7 @@
 #include "wotm_disc.hpp"   // .CHR of the base monster for the camera (camTable)
 #include "wotm_custommoves.hpp"   // "rootTurn", "fallBlend", "landOnTouch"
 #include "wotm_firecolor.hpp"    // "fireColor", "shotColor"
+#include "wotm_mecha.hpp"         // "kind": "mecha"
 
 extern std::atomic<uint32_t> g_wotmFxTint[100];                     // wotm_overrides.cpp: each fx[i]'s color tag (wotm_fx.hpp reads it)
 uint32_t wotmObjectMainColor(const uint8_t *rdram, uint32_t node);   // wotm_live.inc (another TU): a model's main vertex color
@@ -30,7 +31,8 @@ namespace wotm_custom
     constexpr uint32_t kGameObj = wotm::sym::shellGame;
     constexpr uint32_t kMonsters = 0x120380;          // TheGame::m_monsters[8]
     constexpr uint32_t kTypeBits = 0x14, kPlayerNum = 0x18, kId = 0x20, kCs = 0xC, kShadow = 0x1A3C, kCsA = 0x71F8, kCsB = 0x71FC;
-    constexpr uint32_t kDrawMe = 0xC;                 // _cs::drawMe (byte)
+    constexpr uint32_t kDrawMe = 0xC, kHeading = 0x68;   // _cs::drawMe (byte), _cs::rot.z
+    constexpr uint32_t kDupId = 0x1C;                 // Monster::m_dupId
     constexpr uint32_t kNumAIs = 0x1203E0, kGameMode = 0x1203C8;   // TheGame::m_numAIs, m_gameMode
     constexpr uint32_t kSlots = 0xB80, kSlotStride = 0x11190, kNumSlots = 0x1203D4;   // TheGame::m_slots[16], m_numSlots
     constexpr uint32_t kGoliath = 13u << 5, kJelly = 14u << 5, kFinal = 15u << 5;
@@ -444,6 +446,7 @@ namespace wotm_custom
         ret(ctx, ok ? 1u : 0u);
     }
 
+    bool isMecha(uint8_t *rdram, uint32_t m);   // the Mecha's section, below
     void enterState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t m = GPR_U32(ctx, 4);
@@ -453,7 +456,7 @@ namespace wotm_custom
             std::fprintf(stderr, "[custom] Goliath: spin (X+Square)\n");
         }
         if (ctx->pc == kEnterState && GPR_U32(ctx, 5) == m + kTazer && READ32(m + kTypeBits) == kJelly && isPlayerSlot(rdram, ctx, runtime, m))
-            std::fprintf(stderr, "[custom] Jelly: shock (%s)\n", READ32(m + kPlayerNum) == 2u ? "AI" : "Triangle+Circle");
+            std::fprintf(stderr, "[custom] %s (%s)\n", isMecha(rdram, m) ? "Mecha: laser" : "Jelly: shock", READ32(m + kPlayerNum) == 2u ? "AI" : "Triangle+Circle");
         // "specialRoar": on entering the special's state (Monster::m_specialState, +0x7980), MonsterSound::playSignatureSound, which
         // the own bank hook (wotm_snd.inc) plays from the custom's .BNK
         const uint32_t next = GPR_U32(ctx, 5);
@@ -562,6 +565,292 @@ namespace wotm_custom
         return near;
     }
 
+    // The Mecha ("kind": "mecha": tools/mechamon.py's files on Jelly's base; MODS.md, "Mecha"), ported from Yan Moura's (upstream
+    // yanm1103). Its rules are wotm::mecha's (wotm_mecha.hpp) and the game structures sit in its guest block. The shot uses Jelly's
+    // StateUltraTazer only as the animation script (charge, burst, shut down: the robot's 160/161/162) and timer (+0x2C, 180 frames):
+    // during the burst the original update stays out (no shock beams) and the beam is the boss's (mechaLaser). It aims at the nearest
+    // enemy's chest, player or CPU.
+    namespace mc = wotm::mecha;
+    constexpr uint32_t kGetHandle = wotm::fn::animationGetHandle__FP11_animHandleUiUiUi, kAnimStart = wotm::fn::animationStart__FG11_animHandleb,
+                       kAnimTrans = wotm::fn::animationTransitionInto__FR11_animHandlefii, kAnimPercent = wotm::fn::animationSetToPercent__FG11_animHandlefi;
+    constexpr uint32_t kBlendInit = wotm::fn::init__9AnimBlendR11_animHandle, kBlendRampIn = wotm::fn::rampIn__9AnimBlendf,
+                       kBlendSpeed = wotm::fn::setSpeed__9AnimBlendf, kBlendPercent = wotm::fn::setPercent__9AnimBlendf;
+    constexpr uint32_t kLos = wotm::fn::hdLosCSTest__FP8_fvectorT0P9_hdResulti, kHitCreate = wotm::fn::create__8HitEvent,
+                       kDispatchHit = wotm::fn::dispatchHit__12InteractivesP8_fvectorfii, kCreditHit = wotm::fn::creditHit__11HurtHistoryif,
+                       kFx = wotm::fn::particleCreateFx__FP8_fvectorifPA3_ff, kRand = wotm::fn::mathfRandf__Fff;
+    constexpr uint32_t kTakeDamage = wotm::fn::takeDamage__7MonsterfbP7Monster;
+    // the boss's sounds (FinalBossSound, Final_s.bnk, which a Jelly-based monster loads); the laser loop (sound 5) follows the mouth.
+    // The monster hit plays the impact loop by itself with MonsterSound +0x8 (Monster +0x1A84) = 1 on the frame, as with the boss;
+    // both loops are stopped by hand at the end of the burst (the game's timeout counts fields, stopped in the port)
+    constexpr uint32_t kSndReady = wotm::fn::playGetReadyToFireSound__14FinalBossSoundP8_fvector,
+                       kSndShieldUp = wotm::fn::playShieldPowerUpSound__14FinalBossSoundP8_fvector,
+                       kSndShieldDown = wotm::fn::playShieldPowerDownSound__14FinalBossSoundP8_fvector,
+                       kSndLaser = wotm::fn::updateMechLaser__14FinalBossSoundP8_fvector, kLoopStop = wotm::fn::terminateLoop__11LoopManagerPUi,
+                       kImpactStop = wotm::fn::stopMechaLaserImpactSound__12MonsterSound, kLoopManager = wotm::sym::gLoopManager;
+    constexpr uint32_t kSpecialWeapon = 0xF3, kHealth = 0x44C, kLaserHitFlag = 0x1A84;   // Monster::m_specialWeapon, m_health
+    constexpr uint32_t kLocMuzzle = 0x3E50, kLocChest = 0x3E30;   // the locators' world positions: the laser's tip (0x80B), the chest (0x809)
+    constexpr uint32_t kTazerPhase = 0x40, kTazerFiring = 0xA1, kTazerTimer = 0x2C;   // StateUltraTazer: phase, the burst's, frames left
+    constexpr uint32_t kShieldCi = kJelly + 0x18, kLaserCi = kJelly + 0x19;   // the instances' ids in MECHA.NGP
+    constexpr uint32_t kTurretYaw = 290, kTurretPitch = 291;   // the turret's animations in the main instance (the boss's 11 and 12)
+    mc::Mecha g_mechas[mc::kMaxMechas];   // a rollback piece (wotm_rollback.inc)
+    PS2Runtime::RecompiledFunction g_origTakeDamage = nullptr;
+
+    // WOTM_MECHATEST=1: a test with no controller: a player's Mecha fires whenever its shield allows
+    bool mechaTest()
+    {
+        static const bool on = [] { const char *e = std::getenv("WOTM_MECHATEST"); return e && *e && *e != '0'; }();
+        return on;
+    }
+    bool isMecha(uint8_t *rdram, uint32_t m)
+    {
+        if (!m || FAST_READ32(m + kTypeBits) != kJelly)
+            return false;
+        const wotm::mods::Custom *cu = ownFilesCustom(rdram, m);
+        return cu && cu->kind == "mecha";
+    }
+    void readVec(uint8_t *rdram, uint32_t a, float *v) { std::memcpy(v, rdram + a, 12); }
+    void writeVec(uint8_t *rdram, uint32_t a, const float *v)
+    {
+        const float w[4] = {v[0], v[1], v[2], 0.f};
+        wotm::guestmem::copy(rdram, a, w, 16);
+    }
+    float gameRand(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, float lo, float hi)
+    {
+        return wotm_coop::callF(rdram, ctx, runtime, kRand, {}, {lo, hi});
+    }
+
+    // Mecha `m`'s slot (taking the handles and setting up the turret's blends on this load); -1 if `m` is not a Mecha or both are taken
+    int mechaSlot(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m)
+    {
+        if (!isMecha(rdram, m))
+            return -1;
+        const uint32_t cs = READ32(m + kCs) & 0x1FFFFFFFu, ep = cs ? READ32(cs) & 0x1FFFFFFFu : 0;
+        int slot = -1;
+        for (int i = 0; i < mc::kMaxMechas; ++i)
+            if (g_mechas[i].m == m && g_mechas[i].ep == ep)
+                return i;
+        for (int i = 0; i < mc::kMaxMechas && slot < 0; ++i)
+            if (g_mechas[i].m == m || !isMecha(rdram, g_mechas[i].m))
+                slot = i;
+        if (slot < 0)
+        {
+            static bool logged = false;
+            if (!logged)
+                std::fprintf(stderr, "[custom] Mecha: only %d Mechas get the shield and laser; the others fight as Jelly\n", mc::kMaxMechas);
+            logged = true;
+            return -1;
+        }
+        mc::start(g_mechas[slot], m, ep);
+        wotm::guestmem::fill(rdram, mc::handle(slot, 0), 0, mc::kStride);
+        const uint32_t dup = READ32(m + kDupId);
+        using wotm_modes4::call;
+        for (int k = 0; k < 3; ++k)
+            call(rdram, ctx, runtime, kGetHandle, {mc::handle(slot, k), kShieldCi, dup, uint32_t(k)});
+        call(rdram, ctx, runtime, kGetHandle, {mc::handle(slot, 3), kLaserCi, dup, 0u});
+        call(rdram, ctx, runtime, kGetHandle, {mc::handle(slot, 4), kJelly, dup, kTurretYaw});
+        call(rdram, ctx, runtime, kGetHandle, {mc::handle(slot, 5), kJelly, dup, kTurretPitch});
+        const bool ok = READ32(mc::handle(slot, 1)) && READ32(mc::handle(slot, 3)) && READ32(mc::handle(slot, 4));
+        std::fprintf(stderr, "[custom] Mecha (dup %u): shield, laser and turret %s\n", dup, ok ? "found" : "MISSING (rebuild with tools/mechamon.py)");
+        call(rdram, ctx, runtime, kAnimStart, {mc::handle(slot, 1), 1u});   // the shield raises on entry, as in initAfter
+        wotm_coop::callF(rdram, ctx, runtime, kAnimPercent, {mc::handle(slot, 3), 1u}, {0.f});
+        // the turret: FinalBoss::initAfter's two blends (modifier, priority 999, stopped in the middle)
+        for (int j = 0; j < 2; ++j)
+        {
+            const uint32_t b = mc::blend(slot, j);
+            wotm::guestmem::put<uint8_t>(rdram, b + 0xD, 4);
+            wotm::guestmem::put<int16_t>(rdram, b + 0xE, 999);
+            wotm::guestmem::put<float>(rdram, b + 0x64, 1.f);
+            call(rdram, ctx, runtime, kBlendInit, {b, mc::handle(slot, 4 + j)});
+            wotm_coop::callF(rdram, ctx, runtime, kBlendRampIn, {b}, {200.f});
+            wotm_coop::callF(rdram, ctx, runtime, kBlendSpeed, {b}, {0.f});
+            wotm_coop::callF(rdram, ctx, runtime, kBlendPercent, {b}, {0.5f});
+        }
+        return slot;
+    }
+    void setTurret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int slot)
+    {
+        wotm_coop::callF(rdram, ctx, runtime, kBlendPercent, {mc::blend(slot, 0)}, {g_mechas[slot].yaw});
+        wotm_coop::callF(rdram, ctx, runtime, kBlendPercent, {mc::blend(slot, 1)}, {g_mechas[slot].pitch});
+    }
+    // One of FinalBossSound's positional sounds (fn) at p
+    void mechaSound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int slot, uint32_t fn, const float *p)
+    {
+        writeVec(rdram, mc::kFxAt, p);
+        wotm_modes4::call(rdram, ctx, runtime, fn, {mc::sound(slot), mc::kFxAt});
+    }
+    void mechaSoundAtBody(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int slot, uint32_t fn)
+    {
+        float p[3];
+        readVec(rdram, (READ32(g_mechas[slot].m + kCs) & 0x1FFFFFFFu) + kTrans, p);
+        mechaSound(rdram, ctx, runtime, slot, fn, p);
+    }
+    // The end of a burst: the laser's loop and the impact's on the last monster hit
+    void stopLaserSound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int slot)
+    {
+        mc::Mecha &s = g_mechas[slot];
+        if (READ32(mc::sound(slot) + 4))
+            wotm_modes4::call(rdram, ctx, runtime, kLoopStop, {kLoopManager, mc::sound(slot) + 4});
+        if (s.lastTarget)
+            wotm_modes4::call(rdram, ctx, runtime, kImpactStop, {s.lastTarget + kMonsterSound});
+        s.lastTarget = 0;
+    }
+    // After Monster::update of a Mecha: the turret back to the front outside the shot, the shield's cycle (wotm::mecha::step)
+    void mechaFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m)
+    {
+        const int slot = mechaSlot(rdram, ctx, runtime, m);
+        if (slot < 0)
+            return;
+        mc::Mecha &s = g_mechas[slot];
+        const bool inTazer = READ32(m + kCurState) == m + kTazer;
+        if (!inTazer && mc::turretRelax(s))
+            setTurret(rdram, ctx, runtime, slot);
+        const mc::Step st = mc::step(s, inTazer);
+        if (st.ready)
+            mechaSoundAtBody(rdram, ctx, runtime, slot, kSndReady);
+        if (st.stopLaser)
+            stopLaserSound(rdram, ctx, runtime, slot);
+        if (st.shieldDown)
+        {
+            mechaSoundAtBody(rdram, ctx, runtime, slot, kSndShieldDown);
+            wotm_coop::callF(rdram, ctx, runtime, kAnimTrans, {mc::handle(slot, 0), 1u, 1u}, {50.f});
+            wotm_coop::callF(rdram, ctx, runtime, kAnimPercent, {mc::handle(slot, 3), 1u}, {0.f});
+            std::fprintf(stderr, "[custom] Mecha: shield down (%u frames of full damage); burst: %u frames on a monster (-%.1f health), %u on objects\n",
+                         mc::kShieldDownFrames, s.hitMon, s.dealt, s.hitObj);
+            s.hitMon = s.hitObj = 0;
+            s.dealt = 0.f;
+        }
+        if (st.shieldUp)
+        {
+            wotm_modes4::call(rdram, ctx, runtime, kAnimStart, {mc::handle(slot, 1), 1u});
+            mechaSoundAtBody(rdram, ctx, runtime, slot, kSndShieldUp);
+            std::fprintf(stderr, "[custom] Mecha: shield back up\n");
+        }
+        if (st.glow)
+            wotm_coop::callF(rdram, ctx, runtime, kAnimTrans, {mc::handle(slot, 2), 1u, 1u}, {50.f});
+    }
+    // Monster::takeDamage(float dmg, bool, Monster *src): with the shield up a Mecha takes kShieldDamage of the damage
+    void takeDamage(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t m = ctx->pc == kTakeDamage ? GPR_U32(ctx, 4) : 0;
+        const int slot = m && ctx->f[12] > 0.f ? mechaSlot(rdram, ctx, runtime, m) : -1;
+        if (slot >= 0)
+            ctx->f[12] *= mc::damageScale(g_mechas[slot]);
+        g_origTakeDamage(rdram, ctx, runtime);
+    }
+    // One frame of the burst: the turret turns toward the aim (blends 290/291, the boss's m_blend1/m_blend2) and a line of sight from
+    // the mouth (0x80B) up to kLaserLen toward it. A monster hit takes kLaserDamage (takeDamage credited to the Mecha, no recoil, as
+    // the boss does) and is pushed; buildings and objects add up in the HurtHistory and take a 5.01 hit every 5 (as the boss); sparks
+    // at the point (fx 0x58/0x21/0x1F, 1 in 8 each, from the game's own random numbers); the laser instance stretches to the point.
+    void mechaLaser(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int slot, uint32_t m, bool first)
+    {
+        mc::Mecha &s = g_mechas[slot];
+        s.fired = 1;
+        const uint32_t id = READ32(m + kId), mcs = READ32(m + kCs) & 0x1FFFFFFFu;
+        if (first)
+            wotm::guestmem::fill(rdram, mc::hurt(slot), 0, 0x84);
+        float mouth[3], aim[3], body;
+        readVec(rdram, m + kLocMuzzle, mouth);
+        std::memcpy(&body, rdram + mcs + kHeading, 4);
+        if (const uint32_t t = nearestEnemy(rdram, ctx, runtime, m, 1e9f, nullptr))
+            readVec(rdram, t + kLocChest, aim);
+        else
+            mc::aimAhead(mouth, body, aim);
+        float dir[3] = {aim[0] - mouth[0], aim[1] - mouth[1], aim[2] - mouth[2]};
+        const float d = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        if (d < 1.f)
+            return;
+        for (float &c : dir)
+            c /= d;
+        const float horiz = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1]);
+        float yaw, pitch;
+        mc::turretTarget(dir, body, yaw, pitch);
+        mc::turretToward(s, yaw, pitch);
+        setTurret(rdram, ctx, runtime, slot);
+
+        const float to[3] = {mouth[0] + dir[0] * mc::kLaserLen, mouth[1] + dir[1] * mc::kLaserLen, mouth[2] + dir[2] * mc::kLaserLen};
+        writeVec(rdram, mc::kFrom, mouth);
+        writeVec(rdram, mc::kTo, to);
+        wotm::guestmem::fill(rdram, mc::kResult, 0, 0x30);
+        wotm_coop::callF(rdram, ctx, runtime, kLos, {mc::kFrom, mc::kTo, mc::kResult, id}, {});
+        float len = 1.f;
+        if (READ8(mc::kResult))
+        {
+            float pt[3];
+            readVec(rdram, mc::kResult + 0x10, pt);
+            len = std::sqrt((pt[0] - mouth[0]) * (pt[0] - mouth[0]) + (pt[1] - mouth[1]) * (pt[1] - mouth[1]) + (pt[2] - mouth[2]) * (pt[2] - mouth[2])) /
+                  mc::kLaserLen;
+            writeVec(rdram, mc::kPoint, pt);
+            const uint32_t ids = READ32(mc::kResult + 4), id2 = ids & 0x7FFu;
+            // the monster hit: the slot whose m_id matches id2 (the boss compares id2 with the player's m_id); every slot of a
+            // past-16 fight
+            const uint32_t cap = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots;
+            const uint32_t slots = std::min(cap, READ32(kGameObj + kNumSlots));
+            uint32_t hit = 0;
+            for (uint32_t i = 0; id2 && i < slots && !hit; ++i)
+            {
+                const uint32_t o = wotm::bigfight::slotAddr(kGameObj, i);
+                if (o != m && READ32(o + kCs) && (READ32(o + kId) & 0x7FFu) == id2)
+                    hit = o;
+            }
+            if (hit)
+            {
+                if (!READ8(hit + kDead))
+                {
+                    float hp0, hp1;
+                    std::memcpy(&hp0, rdram + hit + kHealth, 4);
+                    wotm_coop::callF(rdram, ctx, runtime, kTakeDamage, {hit, 0u, m}, {mc::kLaserDamage});
+                    std::memcpy(&hp1, rdram + hit + kHealth, 4);
+                    s.dealt += hp0 - hp1;
+                }
+                ++s.hitMon;
+                WRITE32(hit + kLaserHitFlag, 1u);   // the impact loop (MonsterSound::updateGeneralMonsterSounds)
+                if (s.lastTarget && s.lastTarget != hit)
+                    wotm_modes4::call(rdram, ctx, runtime, kImpactStop, {s.lastTarget + kMonsterSound});
+                s.lastTarget = hit;
+                const uint32_t tcs = READ32(hit + kCs) & 0x1FFFFFFFu;
+                if (tcs && horiz > 0.01f)   // the boss's push: on the ground, along the beam
+                {
+                    float tp[3];
+                    readVec(rdram, tcs + kTrans, tp);
+                    tp[0] += dir[0] / horiz * mc::kLaserPush;
+                    tp[1] += dir[1] / horiz * mc::kLaserPush;
+                    wotm::guestmem::copy(rdram, tcs + kTrans, tp, 8);
+                }
+            }
+            else if (id2)
+            {
+                ++s.hitObj;
+                const float total = wotm_coop::callF(rdram, ctx, runtime, kCreditHit, {mc::hurt(slot), id2}, {mc::kBuildingCredit});
+                if (total > 5.f)
+                {
+                    wotm_coop::callF(rdram, ctx, runtime, kCreditHit, {mc::hurt(slot), id2}, {-5.f});
+                    if (const uint32_t ev = wotm_modes4::call(rdram, ctx, runtime, kHitCreate, {}))
+                        WRITE32(ev, mc::kPoint);
+                    float mp[3];
+                    readVec(rdram, mcs + kTrans, mp);
+                    const float v[3] = {pt[0] - mp[0], pt[1] - mp[1], pt[2] - mp[2]};
+                    writeVec(rdram, mc::kDir, v);
+                    wotm_coop::callF(rdram, ctx, runtime, kDispatchHit, {mc::kDir, id, id2}, {5.01f});
+                }
+            }
+            for (const uint32_t fx : {0x58u, 0x21u, 0x1Fu})
+                if (gameRand(rdram, ctx, runtime, 0.f, 8.f) < 1.f)
+                {
+                    // a braced list runs its calls left to right
+                    const float p[3] = {pt[0] + gameRand(rdram, ctx, runtime, -35.f, 35.f), pt[1] + gameRand(rdram, ctx, runtime, -35.f, 35.f),
+                                        pt[2] + gameRand(rdram, ctx, runtime, -35.f, 35.f)};
+                    const float scale = gameRand(rdram, ctx, runtime, 1.f, 5.f);
+                    writeVec(rdram, mc::kFxAt, p);
+                    wotm_coop::callF(rdram, ctx, runtime, kFx, {mc::kFxAt, fx, 0u}, {scale, 0.f});
+                }
+        }
+        wotm_coop::callF(rdram, ctx, runtime, kAnimPercent, {mc::handle(slot, 3), 1u}, {std::clamp(len, 0.01f, 1.f)});
+        mechaSound(rdram, ctx, runtime, slot, kSndLaser, mouth);   // the laser's loop (starts on the first frame, then only volume and pan)
+        if (first)
+            std::fprintf(stderr, "[custom] Mecha laser: mouth (%.0f %.0f %.0f) aim (%.0f %.0f %.0f) hit %u ids %08X len %.2f yaw %.2f pitch %.2f\n",
+                         mouth[0], mouth[1], mouth[2], aim[0], aim[1], aim[2], READ8(mc::kResult), READ32(mc::kResult + 4), len, s.yaw, s.pitch);
+    }
+
     // Who has the shock as a player's move: Jelly, and a custom with "special": "jelly" or "final" (Cerebulon keeps the retail rules)
     bool tazerOwner(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m)
     {
@@ -575,11 +864,29 @@ namespace wotm_custom
         for (uint32_t i = 0; m && i < 4 && player < 0; ++i)
             if (READ32(kGameObj + kMonsters + 4 * i) == m)
                 player = int(i);
+        // the Mecha: no laser with the shield down; with it up the laser (its only special) is always available
+        const int mecha = m ? mechaSlot(rdram, ctx, runtime, m) : -1;
+        if (mecha >= 0)
+        {
+            if (!mc::canFire(g_mechas[mecha]))
+            {
+                ret(ctx, 0);
+                return;
+            }
+            WRITE8(m + kSpecialWeapon, 1);
+            if (player >= 0 && READ32(m + kPlayerNum) != 2u && mechaTest())
+            {
+                g_origTazerOK(rdram, ctx, runtime);
+                return;
+            }
+        }
+        const char *what = mecha >= 0 ? "Mecha: laser" : "Jelly: shock";
+        const float reach = mecha >= 0 ? mc::kReach : kTazerReach;
         if (player >= 0 && tazerOwner(rdram, ctx, runtime, m) && READ32(m + kPlayerNum) != 2u)
         {
             const uint32_t b = wotm_modes4::call(rdram, ctx, runtime, kPadButtons, {uint32_t(player)});
             float d = 0.f;
-            const uint32_t target = (b & (kBtnTriangle | kBtnCircle)) == (kBtnTriangle | kBtnCircle) ? nearestEnemy(rdram, ctx, runtime, m, kTazerReach, &d) : 0;
+            const uint32_t target = (b & (kBtnTriangle | kBtnCircle)) == (kBtnTriangle | kBtnCircle) ? nearestEnemy(rdram, ctx, runtime, m, reach, &d) : 0;
             if (!target)
             {
                 const bool pressed = (b & (kBtnTriangle | kBtnCircle)) == (kBtnTriangle | kBtnCircle);
@@ -587,7 +894,7 @@ namespace wotm_custom
                 {
                     float far = 0.f;
                     nearestEnemy(rdram, ctx, runtime, m, 1e6f, &far);
-                    std::fprintf(stderr, "[custom] Jelly: shock with no enemy within %.0f (nearest at %.0f)\n", kTazerReach, far);
+                    std::fprintf(stderr, "[custom] %s with no enemy within %.0f (nearest at %.0f)\n", what, reach, far);
                 }
                 g_tazerHeld[player] = pressed;
                 ret(ctx, 0);
@@ -595,7 +902,7 @@ namespace wotm_custom
             }
             g_origTazerOK(rdram, ctx, runtime);
             if (GPR_U32(ctx, 2))
-                std::fprintf(stderr, "[custom] Jelly: shock target type %u at %.0f\n", READ32(target + kTypeBits) >> 5, d);
+                std::fprintf(stderr, "[custom] %s target type %u at %.0f\n", what, READ32(target + kTypeBits) >> 5, d);
             return;
         }
         g_origTazerOK(rdram, ctx, runtime);
@@ -605,15 +912,34 @@ namespace wotm_custom
     // beams from Jelly's locators to the target's, push and hit (dispatchHit). With Jelly as a player the target was itself. During
     // the call, m_monsters[0] is set to the nearest living enemy (any active slot, player or AI); with nobody within kTazerKeep, it is
     // Jelly itself with m_dead set, and update exits to Idle as it does when the target is dead.
+    // A Mecha's burst phase is its laser (mechaLaser): the original update only runs on the last frame, to move on to shutting down
+    // (+0x2C drops by 1 a frame and at 0 or below goes to phase 0xA2). A Mecha, player or CPU, aims at the nearest enemy at any distance.
     void tazerUpdate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        const uint32_t m = ctx->pc == kTazerUpdate ? READ32(GPR_U32(ctx, 4) + kStateOwner) : 0;
-        if (!m || !tazerOwner(rdram, ctx, runtime, m) || !isPlayerSlot(rdram, ctx, runtime, m) || READ32(m + kPlayerNum) == 2u)
+        const uint32_t state = GPR_U32(ctx, 4);
+        const uint32_t m = ctx->pc == kTazerUpdate ? READ32(state + kStateOwner) : 0;
+        const int mecha = m ? mechaSlot(rdram, ctx, runtime, m) : -1;
+        if (mecha >= 0 && READ32(state + kTazerPhase) == kTazerFiring)
+        {
+            mc::Mecha &s = g_mechas[mecha];
+            float left;
+            std::memcpy(&left, rdram + state + kTazerTimer, 4);
+            mechaLaser(rdram, ctx, runtime, mecha, m, !s.wasTazer || !s.fired);
+            if (left > 1.5f)
+            {
+                wotm::guestmem::put<float>(rdram, state + kTazerTimer, left - 1.f);
+                return;
+            }
+            wotm_coop::callF(rdram, ctx, runtime, kAnimPercent, {mc::handle(mecha, 3), 1u}, {0.f});
+            stopLaserSound(rdram, ctx, runtime, mecha);   // the burst is over (on to shutting down)
+        }
+        if (!m || !tazerOwner(rdram, ctx, runtime, m) || ((!isPlayerSlot(rdram, ctx, runtime, m) || READ32(m + kPlayerNum) == 2u) && mecha < 0))
         {
             g_origTazerUpdate(rdram, ctx, runtime);
             return;
         }
-        const uint32_t target = nearestEnemy(rdram, ctx, runtime, m, kTazerKeep, nullptr), p1 = READ32(kGameObj + kMonsters);
+        const float keep = mecha >= 0 ? 1e9f : kTazerKeep;
+        const uint32_t target = nearestEnemy(rdram, ctx, runtime, m, keep, nullptr), p1 = READ32(kGameObj + kMonsters);
         const uint8_t dead = READ8(m + kDead);
         WRITE32(kGameObj + kMonsters, target ? target : m);
         if (!target)
@@ -728,7 +1054,7 @@ namespace wotm_custom
     // "rootTurn" (wotm::custommoves::turnStep) before Monster::update: the heading (m_cs->rot.z, positive toward +x) takes the curve's
     // change since the previous frame; the update after it rebuilds the matrix (MonsterDynamics::updatePosition). What is left turned at
     // the end of the move stays (the monster ends facing that way), and an animation cut short keeps what it turned so far.
-    constexpr uint32_t kMonsterUpdate = wotm::fn::update__7Monster, kHeading = 0x68;   // _cs::rot.z
+    constexpr uint32_t kMonsterUpdate = wotm::fn::update__7Monster;
     constexpr uint32_t kAnimRunning = wotm::fn::animationIsRunning__FG11_animHandle, kAnimPct = wotm::fn::animationGetCurrentPercent__FG11_animHandle;
     PS2Runtime::RecompiledFunction g_origMonsterUpdate = nullptr;
     void monsterUpdate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -761,6 +1087,8 @@ namespace wotm_custom
             }
         }
         g_origMonsterUpdate(rdram, ctx, runtime);
+        if (m)
+            mechaFrame(rdram, ctx, runtime, m);   // the Mecha's shield and turret (after the frame, like FinalBoss::updateMecha)
     }
 
     // The borrowed special's parts in the custom's own files (tools/ngpgraft.py; Registry: specialParts). Some specials use models the
@@ -777,7 +1105,7 @@ namespace wotm_custom
                        kFxGet = wotm::fn::getInstance__10SpecFxAnimP7Monsteri, kFxAdd = wotm::fn::addInstance__10SpecFxAnimP9_hierheadi,
                        kFxReset = wotm::fn::initBeforeDbLoad__10SpecFxAnim, kInitWeapon = wotm::fn::InitWeapon__6Weapon;
     constexpr uint32_t kCurDupId = 0x120448, kWeapons = 0x112490;   // TheGame::m_curDupId, the Weapons' m_epNodes
-    constexpr uint32_t kDupId = 0x1C, kWeaponType = 0x4C, kWeaponOwnerId = 0x120;   // Monster::m_dupId; Weapon: type, owner's id
+    constexpr uint32_t kWeaponType = 0x4C, kWeaponOwnerId = 0x120;   // Weapon: type, owner's id
     constexpr uint32_t kFxShift = 0x80, kWeaponShift = 0x100;
     constexpr uint32_t kWeaponNode[][2] = {{13, 4005}};   // Weapon type -> its model id (Weapons::AddWeaponEpNode)
     PS2Runtime::RecompiledFunction g_origProcInteractive = nullptr, g_origFxAvail = nullptr, g_origFxGet = nullptr, g_origFxReset = nullptr,
@@ -1109,6 +1437,8 @@ void wotmCustomInstall(PS2Runtime &runtime)
         runtime.registerFunction(kInitDynamics, &initDynamics);
     if ((g_origJumpUpdate = runtime.lookupFunction(kJumpUpdate)))
         runtime.registerFunction(kJumpUpdate, &jumpUpdate);
+    if ((g_origTakeDamage = runtime.lookupFunction(kTakeDamage)))
+        runtime.registerFunction(kTakeDamage, &takeDamage);
     if ((g_origMonsterUpdate = runtime.lookupFunction(kMonsterUpdate)))
         runtime.registerFunction(kMonsterUpdate, &monsterUpdate);
     if ((g_origSetCharacter = runtime.lookupFunction(kSetCharacter)))
