@@ -71,20 +71,36 @@ inline bool plainName(const std::string &s) {
 // A file a mod names in its JSON ("logo", "portrait"): `rel` looked up in `folder` (the monster's), then in the mod root `mod`, and only
 // inside `mod`: an absolute path, '..' climbing out or a link that leads out of the mod finds nothing. The path found (normalized), or
 // empty.
+// `p` is below folder `root`, by their components alone (no file system lookup: canonical and relative paths come out empty in the
+// browser's OPFS folder). The components of p below root, in `below` when given.
+inline bool lexicallyInside(const std::filesystem::path &root, const std::filesystem::path &p, std::vector<std::filesystem::path> *below = nullptr) {
+    namespace fs = std::filesystem;
+    auto parts = [](const fs::path &x) {
+        std::vector<fs::path> v;
+        for (const fs::path &c : x.lexically_normal())
+            if (!c.empty()) v.push_back(c);
+        return v;
+    };
+    const std::vector<fs::path> a = parts(root), b = parts(p);
+    if (b.size() <= a.size() || !std::equal(a.begin(), a.end(), b.begin())) return false;
+    if (std::any_of(b.begin() + std::ptrdiff_t(a.size()), b.end(), [](const fs::path &c) { return c == ".."; })) return false;
+    if (below) below->assign(b.begin() + std::ptrdiff_t(a.size()), b.end());
+    return true;
+}
 inline std::filesystem::path insideMod(const std::filesystem::path &mod, const std::filesystem::path &folder, const std::string &rel) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path r = fs::u8path(rel);
     if (rel.empty() || r.is_absolute() || r.has_root_name() || r.has_root_directory()) return {};
-    const fs::path root = fs::weakly_canonical(mod, ec);
-    if (ec) return {};
     for (const fs::path &base : {folder, mod}) {
         const fs::path p = (base / r).lexically_normal();
-        if (!fs::is_regular_file(p, ec)) continue;
-        const fs::path real = fs::weakly_canonical(p, ec);
-        if (ec) continue;
-        const fs::path inside = real.lexically_relative(root);
-        if (!inside.empty() && *inside.begin() != "..") return p;
+        std::vector<fs::path> below;
+        if (!lexicallyInside(mod, p, &below) || !fs::is_regular_file(p, ec)) continue;
+        fs::path at = mod.lexically_normal();   // no link on the way down from the mod (where the file system has links)
+        bool link = false;
+        for (const fs::path &c : below)
+            link = link || fs::is_symlink(at /= c, ec);
+        if (!link) return p;
     }
     return {};
 }

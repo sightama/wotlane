@@ -5401,6 +5401,31 @@ TEST(mods_fire_and_shot_colors)
 
 // A path a mod names in its JSON ("logo", "portrait") stays inside that mod's folder: looked up in the monster's folder, then the mod
 // root; '../', an absolute path or a link out of the mod finds nothing, with a log line from the scan
+// The containment test itself is lexical (no file system lookups: canonical and relative paths come out empty in the browser's OPFS
+// folder, commit 7950ee80), and insideMod works on a relative mod folder (the browser's "mods/<mod>")
+TEST(mods_paths_inside_lexically)
+{
+    namespace fs = std::filesystem;
+    using wotm::mods::lexicallyInside;
+    CHECK(lexicallyInside("mods/M", "mods/M/monsters/x/logo.png"));
+    CHECK(lexicallyInside("mods/M", "mods/M/monsters/x/../../shared/top.png"));
+    CHECK(lexicallyInside("/save/mods/M", "/save/mods/M/logo.png"));
+    CHECK(!lexicallyInside("mods/M", "mods/M/../Other/theirs.png"));
+    CHECK(!lexicallyInside("mods/M", "mods/M/monsters/x/../../../../outside.png"));
+    CHECK(!lexicallyInside("mods/M", "mods/MM/logo.png"));   // a sibling whose name starts the same
+    CHECK(!lexicallyInside("mods/M", "/etc/passwd") && !lexicallyInside("mods/M", "mods/M"));
+    const fs::path cwd = fs::current_path(), root = fs::temp_directory_path() / "wotm_test_lexinside";
+    fs::remove_all(root);
+    fs::create_directories(root / "mods" / "M" / "monsters" / "x");
+    std::ofstream(root / "mods" / "M" / "monsters" / "x" / "logo.png") << "png";
+    fs::current_path(root);
+    const fs::path got = wotm::mods::insideMod("mods/M", "mods/M/monsters/x", "logo.png");
+    const fs::path refused = wotm::mods::insideMod("mods/M", "mods/M/monsters/x", "../../../../etc/passwd");
+    fs::current_path(cwd);
+    CHECK(got == fs::path("mods/M/monsters/x/logo.png") && refused.empty());
+    fs::remove_all(root);
+}
+
 TEST(mods_paths_stay_inside_the_mod)
 {
     namespace fs = std::filesystem;
