@@ -85,16 +85,26 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   `python3 tools/web_boot_chunks.py <boot log> <SCUS_971.97>` from a boot to the title); the game starts once they are in. For an online match
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
   once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces; the
-  game's boot asks again at once for what is still missing. A fight's load reads the stage and each monster one file after another, so
+  game's boot asks again at once for what is still missing. A fight of 3 fighters or more (a world fight) loads the low resolution
+  sound banks (`SND/*_LS.BNK`, `many` in `match_chunks.json`) in place of the 2-fighter `_S` ones, and the stage's music (`music`: the
+  stage chunks that only `VAG/*.VPK` streams of 2 MiB or more cover) once the stage is on screen; the music's header sectors are read
+  during the load, on demand (prefetched, a header would make the whole stream load at once, beside the load). On the range disc (`mainThreadFiles`
+  below: Firefox) the boot's prefetch is what the load reads: the banks in, the music out, so its download does not share the line with
+  the load. On the WASMFS fetch disc (Chromium) a stream read the cache cannot serve holds the page until it is in, so the first stream
+  frame waits for the music anyway: there the boot asks for the stage's whole list (music last) without the banks, which fetched ahead
+  only pushed the music later. A lobby that waits warms its match with the music and, on the range disc, the banks; the whole-game
+  prefetch has the banks. A fight's load reads the
+  stage and each monster one file after another, so
   on a slow line a match waits at its first frames for the slowest player's download; the stage's two music tracks (11.5 MiB) start from
   their header sector and load on the sound engine's loader thread while the fight runs (`Engine::playStream`, silence until they are in;
   on the range-read disc the loader reads outside the file system's lock, `wotmWebRangeDiscRead`, because Firefox serves no worker's
   request while the main thread waits on one). `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
   in both seats on stage 1, one per stage) then `python3 tools/web_match_chunks.py <data>/game.iso runtime/match_logs`: a file read in
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
-  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`). A map of the player's own (a map id as the stage) prefetches its monsters
+  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`); `music` and `many` come from the disc's directory alone (`--disc-lists` adds
+  them to an existing file without logs). A map of the player's own (a map id as the stage) prefetches its monsters
   only. Once the boot's chunks and the wasm are in, `web/game_prefetch.js` fetches the rest of the game in the background: every chunk
-  of `match_chunks.json` (every stage, every monster with all its costumes) and the boot's, about 270 MiB, two 2 MiB runs at a time
+  of `match_chunks.json` (every stage, every monster with all its costumes, the banks of fights of 3 or more) and the boot's, about 270 MiB, two 2 MiB runs at a time
   (one 1 MiB chunk at a time where the game runs on the page's thread: `support.js` `mainThreadFiles`, Firefox), skipping what the cache holds (`cachedChunks` reads the cache's keys only), so no later fight or menu waits on the network. It
   makes way for the game: from the game's start it holds until the runtime is up (the wasm download is no disc read), and any game
   read pauses it until the disc has been quiet for 5 s; a read says so as it starts and again as it ends (`{want}` on the

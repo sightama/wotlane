@@ -16,9 +16,14 @@ function costumesFor(members) {
   return members.map((m, i) => (asked[i] < 0 && m.skin ? null : given[i]));
 }
 
-// The chunks of game.iso a match on `stage` (a stage number, or a map id: no stage list) with `members` ({monster, skin}) loads, sorted
-function matchChunkList(table, stage, members) {
-  const out = new Set(table.stages?.[stage] ?? []);
+// The chunks of game.iso a match on `stage` (a stage number, or a map id: no stage list) with `members` ({monster, skin}) loads, sorted.
+// `music: false` leaves out the stage chunks only its music covers (table.music), which the game reads once the stage is on screen
+// A fight of 3 fighters or more loads the low resolution sound banks (table.many) in place of the 2-fighter ones; `many: false` leaves
+// them out all the same
+function matchChunkList(table, stage, members, { music = true, many = true } = {}) {
+  const late = new Set(music ? [] : table.music?.[stage] ?? []);
+  const out = new Set((table.stages?.[stage] ?? []).filter((c) => !late.has(c)));
+  if (many && members.length >= 3) for (const c of table.many ?? []) out.add(c);
   costumesFor(members).forEach((costume, i) => {
     const m = table.monsters?.[members[i].monster];
     if (!m) return;
@@ -38,21 +43,23 @@ function matchOfEnv(value) {
 
 // Fetches a lobby's match chunks once its choices have held still for `delayMs` (or the `waitMs` a call gives), `CONCURRENCY` chunks
 // at a time (the lobby's WebSocket is never starved); a new choice stops the fetch of the one it replaces (chunks already in stay
-// cached), cancel() drops the current one (a lobby left), stop() ends it all.
+// cached), cancel() drops the current one (a lobby left), stop() ends it all. `music` and `many` as in matchChunkList: `many`
+// (the warmer's, for every call) is the page's disc's (the banks go ahead only on the range disc: boot.js), and the game's boot asks
+// without the music there; a choice asked the same way twice is one fetch.
 // `prefetch(chunks, opts)` is disc_cache.js prefetch on game.iso; `table()` gives match_chunks.json (or throws: nothing is fetched)
 const CONCURRENCY = 4;
-function createMatchWarmer({ prefetch, table, delayMs = 1000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createMatchWarmer({ prefetch, table, delayMs = 1000, setTimer = setTimeout, clearTimer = clearTimeout, many = true }) {
   let gen = 0, timer = 0, key = '', stopped = false;
   return {
-    want(stage, members, waitMs = delayMs) {
-      const next = JSON.stringify([stage, members.map((m) => [m.monster, m.skin ?? ''])]);
+    want(stage, members, waitMs = delayMs, { music = true } = {}) {
+      const next = JSON.stringify([stage, members.map((m) => [m.monster, m.skin ?? '']), music]);
       if (stopped || next === key) return;
       key = next;
       const mine = ++gen;
       clearTimer(timer);
       timer = setTimer(async () => {
         let list;
-        try { list = matchChunkList(await table(), stage, members); } catch { if (mine === gen) key = ''; return; }   // asked again next time
+        try { list = matchChunkList(await table(), stage, members, { music, many }); } catch { if (mine === gen) key = ''; return; }   // asked again next time
         if (mine === gen && !stopped && list.length) prefetch(list, { maxRun: 1, concurrency: CONCURRENCY, stop: () => stopped || mine !== gen });
       }, waitMs);
     },
@@ -88,6 +95,7 @@ if (typeof window !== 'undefined') {
   // the page's one warmer: the lobby (front.js) tells it each choice, the game's boot (boot.js wotmStart) the match it starts
   let table = null;
   const warmer = createMatchWarmer({
+    many: !!window.wotmMainThreadFiles?.(),   // the range disc (support.js, loaded before this): the 3-fighter banks go ahead
     table: () => (table ??= fetch('match_chunks.json').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }).catch((e) => { table = null; throw e; })),
     prefetch: async (chunks, opts) => {
       const storage = navigator.storage;

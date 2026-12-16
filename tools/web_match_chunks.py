@@ -80,6 +80,22 @@ def chunks_of(names, files):
     return sorted(out)
 
 
+MUSIC_BYTES = 2 << 20   # native/wotm_snd.hpp kMusicBytes: a stream this big is music, read once the stage is on screen
+
+
+def music_chunks(chunks, files):
+    """The `chunks` that only music streams (VAG/*.VPK of MUSIC_BYTES or more) cover: a stage's fight can be on screen without them.
+    A chunk that also holds any other file is not one."""
+    out = []
+    for c in chunks:
+        lo, hi = c * MIB, (c + 1) * MIB
+        inside = [name for lsn, size, name in files if lsn * SECTOR < hi and lo < lsn * SECTOR + max(size, 1)]
+        music = [name for lsn, size, name in files if name.startswith('VAG/') and name.endswith('.VPK') and size >= MUSIC_BYTES]
+        if inside and all(name in music for name in inside):
+            out.append(c)
+    return out
+
+
 def table(monster_logs, stage_logs, files):
     """match_chunks.json's content. `monster_logs`: one fight per monster with only that monster in it, all on one stage (what every
     one of them reads is the stage's, not a monster's); `stage_logs`: one fight per stage, with monsters that have a monster log."""
@@ -111,16 +127,34 @@ def table(monster_logs, stage_logs, files):
         if missing:
             raise ValueError(f'stage {stage}: no monster log for {missing}')
         stages[str(stage)] = chunks_of(fight_files(log, files) - set().union(*(owned[m] for m in players)), files)
-    return {'stages': stages, 'monsters': monsters}
+    return with_disc_lists({'stages': stages, 'monsters': monsters}, files)
+
+
+def with_disc_lists(t, files):
+    """`t` with what the disc's directory tells: 'music', each stage's music chunks (music_chunks), which its list keeps as well (the
+    whole-game prefetch wants them), and 'many', the chunks of the low resolution sound banks (SND/*_LS.BNK) that fights of 3 fighters
+    or more load in place of the _S ones (native/runtime/wotm_snd.inc): the monster runs, of one monster in both seats, never read them."""
+    music = {stage: music_chunks(chunks, files) for stage, chunks in t['stages'].items()}
+    many = chunks_of([name for _, _, name in files if name.startswith('SND/') and name.endswith('_LS.BNK')], files)
+    return {**t, 'music': {stage: chunks for stage, chunks in music.items() if chunks}, 'many': many}
 
 
 def main():
     ap = argparse.ArgumentParser(description='web/match_chunks.json from fight logs of the browser or native game')
     ap.add_argument('iso', help='game.iso')
-    ap.add_argument('logs', help='folder of tools/web_match_logs.mjs: monster-<n>.log (one monster, both seats, one stage) and stage-<n>.log')
+    ap.add_argument('logs', nargs='?', help='folder of tools/web_match_logs.mjs: monster-<n>.log (one monster, both seats, one stage) and stage-<n>.log')
+    ap.add_argument('--disc-lists', action='store_true',
+                    help='no logs: add the lists the disc tells (each stage\'s music, the banks of fights of 3 or more) to the --out file')
     ap.add_argument('--out', default=str(Path(__file__).resolve().parent.parent / 'web' / 'match_chunks.json'))
     a = ap.parse_args()
     files = iso_files(a.iso)
+    if a.disc_lists:
+        t = with_disc_lists(json.loads(Path(a.out).read_text()), files)
+        Path(a.out).write_text(json.dumps(t, separators=(',', ':')) + '\n')
+        print(f"{a.out}: music for {len(t['music'])} stages, {len(t['many'])} chunks for fights of 3 or more")
+        return
+    if not a.logs:
+        ap.error('logs is needed unless --disc-lists')
     read = lambda pattern: [p.read_text(errors='replace').splitlines() for p in sorted(Path(a.logs).glob(pattern))]
     t = table(read('monster-*.log'), read('stage-*.log'), files)
     if not t['stages'] or not t['monsters']:
