@@ -3,7 +3,11 @@
 # ABOUTME: .PTR, .TEX, .RTX) from the user's disc, for a custom monster with "kind": "mecha" (MODS.md, "Mecha").
 """Builds the Mecha (the final boss's first form, made of CAPITOL stage pieces) as a monster file on a Jelly base.
 
-  python3 tools/mechamon.py <out dir> [--iso <iso> | --disc <dir>]      # writes <out>/MECHA.NGP, .PTR, .TEX, .RTX
+  python3 tools/mechamon.py <mods dir> [--iso <iso> | --disc <dir>]
+
+writes the mod <mods dir>/Mecha/monsters/mecha/: monster.json and files/MECHA.NGP, .PTR, .TEX, .RTX. Give the folder the game reads
+(<runtime>/discroot/mods, which tools/sync_mods.sh leaves alone) or your own; never the repo's mods/ (its files ship with the browser
+build), which it refuses.
 
 The template is MON/JELLY0 (type 0x1C0): everything of it stays (shadow, reticle, root 1's attachments, COLL_GRID) but the body.
 Root 0 points at the Mecha's instance copied from LVL/CAPITOL.NGP (a contiguous range, no pointer out of it), and a new ANIM_MGR lists
@@ -18,6 +22,7 @@ the Mecha's instances in place of Jelly's. On the way (MODS.md, "Mecha"):
 It reads your disc (--iso, default the ISO sh tools/setup_runtime.sh recorded; --disc for an extracted folder): nothing of the game
 goes to the repo (the output is a modified game file: do not commit it).
 """
+import json
 import os
 import struct
 import sys
@@ -44,6 +49,10 @@ ANIM_MAP = {
     1: 289, 65: 288, 11: 290, 12: 291, 194: 299, 195: 298,   # unused by the Monster (290/291: the turret, wotm_custom.inc)
 }
 TEX_IDS = (204, 205, 207, 209, 210, 211, 214)   # 214 is the 0x27A8 disc's (outside the monster, but inside the range)
+# the mod's monster.json (MODS.md, "Mecha"): Togera's camera at 3.5x, Cerebulon's narrator
+MONSTER_JSON = {"id": "mecha", "name": "MECHA", "base": "jelly", "costume": 0, "files": True, "kind": "mecha",
+                "camera": {"from": "togera", "scale": 350}, "narrator": "cerebulon", "ai": True}
+REPO_MODS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mods")
 
 
 def build(source, outdir, log=print):
@@ -176,16 +185,33 @@ def build(source, outdir, log=print):
     log("finger locators: %s" % {hex(k): hex(v) for k, v in loc.items()})
 
 
+def write_mod(mods, source, log=print):
+    """Writes the Mecha mod into the mods folder `mods`; returns its monster folder."""
+    mon = os.path.join(mods, "Mecha", "monsters", "mecha")
+    build(source, os.path.join(mon, "files"), log)
+    with open(os.path.join(mon, "monster.json"), "w") as f:
+        json.dump(MONSTER_JSON, f, indent=2)
+        f.write("\n")
+    log("mod: %s" % mon)
+    return mon
+
+
 def main(argv):
     if not argv or argv[0].startswith("-"):
         print(__doc__)
+        return 1
+    mods = os.path.realpath(argv[0])
+    repo = os.path.realpath(REPO_MODS)
+    if mods == repo or mods.startswith(repo + os.sep):
+        print("mechamon: %s is the repo's mods folder, whose files ship with the browser build; give the game's (<runtime>/discroot/mods)"
+              % argv[0], file=sys.stderr)
         return 1
     with tempfile.TemporaryDirectory(prefix="mechamon_") as work:
         source, why = source_from_args(argv, work)
         if not source:
             print("mechamon:", why, file=sys.stderr)
             return 1
-        build(source, argv[0])
+        write_mod(mods, source)
     return 0
 
 

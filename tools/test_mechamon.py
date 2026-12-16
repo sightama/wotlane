@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # ABOUTME: Tests for tools/mechamon.py: builds the Mecha monster files from the user's ISO (runtime/.wotm_iso; skipped without it) and
 # ABOUTME: checks the root, the instance ids the port looks for, the animation ids, the textures and the .PTR.
+import contextlib
+import io
+import json
 import os
 import shutil
 import sys
@@ -33,14 +36,29 @@ class Mecha(unittest.TestCase):
         self.assertEqual(mechamon.ANIM_MAP[10], 120)  # power down -> death: without it the round never ends
         self.assertEqual(len(set(mechamon.ANIM_MAP.values())), len(mechamon.ANIM_MAP))
 
+    def test_refuses_the_repo_mods_folder(self):
+        # web/builtin_mods and tools/web_mods.py ship every file of a repo mod: the generated game files must never land there
+        for d in (os.path.join(REPO, "mods"), os.path.join(REPO, "mods", "x", "..")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(mechamon.main([d, "--disc", "/nonexistent"]), 1)
+            self.assertIn("the repo's mods", err.getvalue())
+
+    def test_monster_json_is_a_jelly_based_mecha(self):
+        j = mechamon.MONSTER_JSON
+        self.assertEqual((j["id"], j["base"], j["files"], j["kind"]), ("mecha", "jelly", True, "mecha"))
+
     @unittest.skipUnless(iso_path(), "no ISO (runtime/.wotm_iso)")
     def test_build_from_the_iso(self):
         work = tempfile.mkdtemp(prefix="wotm_mecha_")
         try:
-            out = os.path.join(work, "out")
             lines = []
             with tempfile.TemporaryDirectory(prefix="mecha_src_") as src:
-                mechamon.build(ngpparts.iso_source(iso_path(), src), out, log=lines.append)
+                mon = mechamon.write_mod(work, ngpparts.iso_source(iso_path(), src), log=lines.append)
+            self.assertEqual(mon, os.path.join(work, "Mecha", "monsters", "mecha"))
+            with open(os.path.join(mon, "monster.json")) as f:
+                self.assertEqual(json.load(f), mechamon.MONSTER_JSON)
+            out = os.path.join(mon, "files")
             img = ngp.Image.load(os.path.join(out, "MECHA.NGP"))
             roots = img.roots()
             r0 = roots[0] & 0x0FFFFFFF
