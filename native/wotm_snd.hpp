@@ -59,11 +59,13 @@ constexpr int kMaxSoundVoices = 24;   // voices one bank sound holds at once (a 
 constexpr int kMaxChildren = 8;       // child sounds one bank sound holds at once
 constexpr int kGameBanks = 32;        // banks the game has loaded at once (handle 0x10000 + n goes in table slot n % 32)
 constexpr int kHostBanks = 8;         // banks the port loads for itself (the pause panel's, the narrator's cry)
+constexpr int kModBanks = 6;          // the last host slots: the custom monsters' own banks (loadModBank), with handles of their own
+constexpr int kPortBanks = kHostBanks - kModBanks;   // the port's own banks (the pause panel's, the narrator's cry)
 constexpr int kBankSlots = kGameBanks + kHostBanks;
 constexpr int kHostSounds = 8;        // the last of the sound table and the last 24 voices belong to the port's own sounds: they are not in a snapshot
 constexpr int kHostVoices = 24;
 constexpr int kMaxCycle = 16;         // RAND_PLAY and PLAY_CYCLE grains of one bank (the game's banks have at most 12)
-constexpr u32 kGameBankBase = 0x10000, kHostBankBase = 0x40000000;
+constexpr u32 kGameBankBase = 0x10000, kHostBankBase = 0x40000000, kModBankBase = 0x50000000;   // mod bank n: kModBankBase + n
 constexpr size_t kStateHeaderBytes = 8;   // what a saved state starts with: a tag and the state's size, so another version's is refused
 constexpr u32 kStateTag = 0x31444e53;       // "SND1"
 constexpr u32 kRetireFrames = 128;    // game frames the engine keeps a bank the game unloaded (a rollback can go back to before that)
@@ -571,13 +573,23 @@ public:
         return addHostBank(std::move(b));
     }
     // A custom monster's own bank: loaded by the port and kept like its own banks (outside the game's 32, so it never takes a game bank's
-    // handle and a restore leaves it loaded), but the game plays it, so its sounds are the game's: snapshot, handles, random numbers
+    // handle and a restore leaves it loaded), but the game plays it, so its sounds are the game's: snapshot, handles, random numbers. It
+    // takes the first free of the kModBanks slots and handle kModBankBase + that slot: the same handles on every PC that loads the same
+    // banks in the same order, whatever else the port loaded first. 0 when the bank is invalid or the slots are full.
     u32 loadModBank(const std::vector<u8> &file) {
         std::shared_ptr<Bank> b(Bank::parse(file.data(), file.size()));
+        if (!b) return log("[snd] invalid bank (mod)\n"), 0u;
         std::lock_guard<std::mutex> g(m_);
-        const u32 h = addHostBank(std::move(b));
-        if (h) slots_[size_t(slotOf(h))].game = true;
-        return h;
+        for (int n = 0; n < kModBanks; ++n) {
+            const int slot = kGameBanks + kPortBanks + n;
+            if (slots_[size_t(slot)].handle) continue;
+            const u32 h = kModBankBase + u32(n);
+            log("[snd] bank %s loaded (mod): %zu sounds, %zu bytes of samples -> %#x\n", b->id.c_str(), b->sounds.size(), b->samples.size(), h);
+            initCycle(slot, *b);
+            slots_[size_t(slot)] = {h, 0, std::move(b), true};
+            return h;
+        }
+        return log("[snd] bank (mod): table full\n"), 0u;
     }
     void unloadBank(u32 h) {
         std::lock_guard<std::mutex> g(m_);
@@ -901,8 +913,13 @@ private:
 
     // ---- banks
     int slotOf(u32 h) const {
+        if (h >= kModBankBase) {
+            if (h - kModBankBase >= u32(kModBanks)) return -1;
+            const int slot = kGameBanks + kPortBanks + int(h - kModBankBase);
+            return slots_[size_t(slot)].handle == h ? slot : -1;
+        }
         if (h >= kHostBankBase) {
-            const int slot = kGameBanks + int((h - kHostBankBase) % kHostBanks);
+            const int slot = kGameBanks + int((h - kHostBankBase) % kPortBanks);
             return slots_[size_t(slot)].handle == h ? slot : -1;
         }
         if (h < kGameBankBase) return -1;
@@ -942,8 +959,8 @@ private:
     }
     u32 addHostBank(std::shared_ptr<Bank> b) {
         if (!b) return log("[snd] invalid bank (host)\n"), 0u;
-        for (int tries = 0; tries < kHostBanks; ++tries) {
-            const int slot = kGameBanks + int(hostBanks_ % kHostBanks);
+        for (int tries = 0; tries < kPortBanks; ++tries) {
+            const int slot = kGameBanks + int(hostBanks_ % kPortBanks);
             const u32 h = kHostBankBase + hostBanks_++;
             if (slots_[size_t(slot)].handle) continue;
             log("[snd] bank %s loaded: %zu sounds, %zu bytes of samples -> %#x\n", b->id.c_str(), b->sounds.size(), b->samples.size(), h);

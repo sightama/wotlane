@@ -490,19 +490,22 @@ uint32_t loadOwnBank(const wotm::mods::Custom &cu, const std::filesystem::path &
 }
 uint32_t ownBank(const wotm::mods::Custom &cu) { return loadOwnBank(cu, cu.bank, "own sound bank"); }
 uint32_t ambientBank(const wotm::mods::Custom &cu) { return loadOwnBank(cu, cu.ambientBank, "own common bank"); }
-// The customs' banks, loaded ahead (when the game loads one of its banks, between screens) so a fight's first sound never waits
+// The customs' banks, loaded ahead (when the game loads one of its banks, between screens) so a fight's first sound never waits. In
+// Registry::ownBanks order, the same on every PC: a mod bank's handle is its place in that order (Engine::loadModBank).
+static_assert(wotm::mods::kMaxOwnBanks == wotm::snd::kModBanks, "the registry refuses the banks the engine has no room for");
 void preloadOwnBanks()
 {
     static bool s_done = false;
     if (s_done)
         return;
     s_done = true;
-    for (const wotm::mods::Custom &cu : wotm::mods::Registry::get().customs())
+    for (const wotm::mods::OwnBank &b : wotm::mods::Registry::get().ownBanks())
     {
-        if (!cu.bank.empty() && wotm::snd::monsterBankSlot(uint32_t(cu.type)) >= 0 && ownBank(cu))
-            g_ownBankTypes |= 1u << cu.type;
-        if (!cu.ambientBank.empty() && ambientBank(cu))
+        const wotm::mods::Custom &cu = *b.custom;
+        if (b.common && ambientBank(cu))
             g_ambientBanks = true;
+        else if (!b.common && wotm::snd::monsterBankSlot(uint32_t(cu.type)) >= 0 && ownBank(cu))
+            g_ownBankTypes |= 1u << cu.type;
     }
 }
 // Monster m's own bank into its type's entry, or the game's back inside another's swap

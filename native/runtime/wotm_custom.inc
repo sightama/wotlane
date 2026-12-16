@@ -16,6 +16,7 @@
 //   (blocking, knockback). Only when the Goliath being hit is a player.
 
 #include "wotm_disc.hpp"   // .CHR of the base monster for the camera (camTable)
+#include "wotm_custommoves.hpp"   // "rootTurn", "fallBlend", "landOnTouch"
 
 #include <set>
 
@@ -557,6 +558,12 @@ namespace wotm_custom
         return near;
     }
 
+    // Who has the shock as a player's move: Jelly, and a custom with "special": "jelly" or "final" (Cerebulon keeps the retail rules)
+    bool tazerOwner(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m)
+    {
+        const uint32_t type = READ32(m + kTypeBits);
+        return type == kJelly || (type != kFinal && READ32(m + kSpecialState) == m + kTazer);
+    }
     void tazerOK(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t m = ctx->pc == kTazerOK ? READ32(GPR_U32(ctx, 4) + kStateOwner) : 0;
@@ -564,7 +571,7 @@ namespace wotm_custom
         for (uint32_t i = 0; m && i < 4 && player < 0; ++i)
             if (READ32(kGameObj + kMonsters + 4 * i) == m)
                 player = int(i);
-        if (player >= 0 && READ32(m + kTypeBits) == kJelly && READ32(m + kPlayerNum) != 2u)
+        if (player >= 0 && tazerOwner(rdram, ctx, runtime, m) && READ32(m + kPlayerNum) != 2u)
         {
             const uint32_t b = wotm_modes4::call(rdram, ctx, runtime, kPadButtons, {uint32_t(player)});
             float d = 0.f;
@@ -597,7 +604,7 @@ namespace wotm_custom
     void tazerUpdate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t m = ctx->pc == kTazerUpdate ? READ32(GPR_U32(ctx, 4) + kStateOwner) : 0;
-        if (!m || READ32(m + kTypeBits) != kJelly || !isPlayerSlot(rdram, ctx, runtime, m) || READ32(m + kPlayerNum) == 2u)
+        if (!m || !tazerOwner(rdram, ctx, runtime, m) || !isPlayerSlot(rdram, ctx, runtime, m) || READ32(m + kPlayerNum) == 2u)
         {
             g_origTazerUpdate(rdram, ctx, runtime);
             return;
@@ -628,6 +635,128 @@ namespace wotm_custom
         g_origPowerUpHit(rdram, ctx, runtime);
         if (jelly)
             WRITE32(m + kTypeBits, kJelly);
+    }
+
+    // Per-slot state of the custom move rules (wotm_custommoves.hpp): a rollback piece (wotm_rollback.inc), so a rollback replays the
+    // turns and the jump's layers as the first run did
+    wotm::custommoves::Moves g_moves{};
+    int slotOfMonster(uint8_t *rdram, uint32_t m)
+    {
+        return wotm::bigfight::slotOfAddr(kGameObj, m, FAST_READ32(kGameObj + kNumSlots), wotm_bigfight::past16Active());
+    }
+
+    // "special" (monster.json): another type's special. Every Monster carries the states of every special, at fixed offsets;
+    // Monster::initDynamics (initAfterDbLoad, before the .CHR) picks one by type, stores the pointer at +0x7980 and calls its virtual
+    // init. After it, the pointer becomes the asked type's and that state's init runs; whatever starts the special (buttons, AI,
+    // training mode) reads +0x7980. The special plays the monster's own animations 160..162, and type tests inside the states follow the
+    // base type (the fire only sets things alight on a Raptros). Only for a custom in its own files' costume or one of its skins, the
+    // only ones told apart from the game's monster of the same type.
+    constexpr uint32_t kInitDynamics = wotm::fn::initDynamics__7Monster;
+    constexpr uint32_t kVptr = 0x10, kVInit = 0x8;   // MonsterState: vtable at +0x10, init(Monster *) in entry 1
+    // each type's special state (Monster +offset, as initDynamics picks it); 0 = no special
+    constexpr uint32_t kSpecialOf[16] = {0,       0xF6F4 /* SonicRoar */,   0xFE5C /* RobotSpecial */, 0xF974 /* FireBreath */,
+                                         0x10600 /* GrappleHook */,        0xF9D8 /* BugAttack */,    0,
+                                         0x1059C /* ZapAttack */,          0x10930 /* LavaBlast */,   0xF974 /* FireBreath */,
+                                         0x102A8 /* RockSpecial */,        0x10790 /* AirStrike */,   0,
+                                         0x10F60 /* CannonHands */,        0x11130 /* UltraTazer */,  0x11130 /* UltraTazer */};
+    PS2Runtime::RecompiledFunction g_origInitDynamics = nullptr;
+    void initDynamics(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc != kInitDynamics)
+        {
+            g_origInitDynamics(rdram, ctx, runtime);
+            return;
+        }
+        const uint32_t m = GPR_U32(ctx, 4), ra = GPR_U32(ctx, 31);
+        g_origInitDynamics(rdram, ctx, runtime);
+        if (const int slot = slotOfMonster(rdram, m); slot >= 0)   // a new fight's monster: nothing of a previous fight's moves
+            g_moves.turn[slot] = {}, g_moves.fall[slot] = {};
+        const wotm::mods::Custom *cu = ownFilesCustom(rdram, m);
+        const uint32_t off = cu && cu->special > 0 && cu->special < 16 ? kSpecialOf[cu->special] : 0;
+        if (!off)
+            return;
+        const uint32_t st = m + off, vt = READ32(st + kVptr);
+        WRITE32(m + kSpecialState, st);
+        const int16_t delta = static_cast<int16_t>(READ16(vt + kVInit));
+        wotm_modes4::call(rdram, ctx, runtime, READ32(vt + kVInit + 4), {st + static_cast<uint32_t>(static_cast<int32_t>(delta)), m});
+        ctx->pc = ra;
+        static std::set<std::string> logged;
+        if (logged.insert(cu->id).second)
+        {
+            const wotm::mods::MonsterInfo *mi = wotm::mods::monsterInfo(cu->special);
+            for (const wotm::mods::MonsterInfo &b : wotm::mods::kCustomBases)
+                if (b.type == cu->special)
+                    mi = &b;
+            std::fprintf(stderr, "[custom] %s: %s's special\n", cu->id.c_str(), mi ? mi->name : "?");
+        }
+    }
+
+    // "fallBlend" and "landOnTouch" (wotm::custommoves::jumpStep) after StateJump::update
+    constexpr uint32_t kJumpUpdate = wotm::fn::update__9StateJump;
+    // JumpFlyBase::subState; the weights of blend9C (rise, animation 33) and blend104 (landing, 35): AnimBlend +0x48, what update writes
+    constexpr uint32_t kJumpSub = 0x18, kJumpRiseWeight = 0x9C + 0x48, kJumpLandWeight = 0x104 + 0x48;
+    PS2Runtime::RecompiledFunction g_origJumpUpdate = nullptr;
+    void jumpUpdate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t st = ctx->pc == kJumpUpdate ? GPR_U32(ctx, 4) : 0;
+        g_origJumpUpdate(rdram, ctx, runtime);
+        const uint32_t m = st ? READ32(st + kStateOwner) : 0;
+        const wotm::mods::Custom *cu = m ? ownFilesCustom(rdram, m) : nullptr;
+        const int slot = cu && (cu->fallBlend >= 0 || cu->landOnTouch) ? slotOfMonster(rdram, m) : -1;
+        if (slot < 0)
+            return;
+        float rise;
+        const uint32_t riseAt = (st + kJumpRiseWeight) & 0x01FFFFFFu;
+        std::memcpy(&rise, rdram + riseAt, 4);
+        const wotm::custommoves::JumpOut o = wotm::custommoves::jumpStep(g_moves.fall[slot], st, READ32(st + kJumpSub), rise, cu->fallBlend,
+                                                                         cu->landOnTouch, READ32(m + kCurState) == st);
+        if (o.setRise)
+            wotm::guestmem::put<float>(rdram, riseAt, o.rise);
+        if (o.setLand)
+            wotm::guestmem::put<float>(rdram, (st + kJumpLandWeight) & 0x01FFFFFFu, o.land);
+        static const bool log = std::getenv("WOTM_ANIMLOG") != nullptr;
+        if (log && o.fallStarted)
+            std::fprintf(stderr, "[custom] %s: jump fall, rise layer %.2f fades over %d frames\n", cu->id.c_str(), rise, cu->fallBlend);
+        if (log && o.landed)
+            std::fprintf(stderr, "[custom] %s: landing on touch\n", cu->id.c_str());
+    }
+
+    // "rootTurn" (wotm::custommoves::turnStep) before Monster::update: the heading (m_cs->rot.z, positive toward +x) takes the curve's
+    // change since the previous frame; the update after it rebuilds the matrix (MonsterDynamics::updatePosition). What is left turned at
+    // the end of the move stays (the monster ends facing that way), and an animation cut short keeps what it turned so far.
+    constexpr uint32_t kMonsterUpdate = wotm::fn::update__7Monster, kHeading = 0x68;   // _cs::rot.z
+    constexpr uint32_t kAnimRunning = wotm::fn::animationIsRunning__FG11_animHandle, kAnimPct = wotm::fn::animationGetCurrentPercent__FG11_animHandle;
+    PS2Runtime::RecompiledFunction g_origMonsterUpdate = nullptr;
+    void monsterUpdate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t m = ctx->pc == kMonsterUpdate ? GPR_U32(ctx, 4) : 0;
+        const wotm::mods::Custom *cu = m ? ownFilesCustom(rdram, m) : nullptr;
+        const int slot = cu && !cu->rootTurn.empty() ? slotOfMonster(rdram, m) : -1;
+        const uint32_t cs = slot >= 0 ? READ32(m + kCs) & 0x1FFFFFFFu : 0;
+        if (cs)
+        {
+            float deg = 0.f;
+            for (const auto &[id, curve] : cu->rootTurn)
+            {
+                const uint32_t h = m + kAnims + uint32_t(id) * kAnimStride;
+                if (!(READ32(h) & 0x1FFFFFFFu))   // the monster has no such animation
+                    continue;
+                const bool running = (wotm_modes4::call(rdram, ctx, runtime, kAnimRunning, {h}) & 0xFFu) != 0;
+                const float pct = running ? wotm_coop::callF(rdram, ctx, runtime, kAnimPct, {h}, {}) : 0.f;
+                if (std::isfinite(pct))
+                    deg += wotm::custommoves::turnStep(g_moves.turn[slot], id, running, pct, curve);
+            }
+            if (deg != 0.f)
+            {
+                float z;
+                std::memcpy(&z, rdram + ((cs + kHeading) & 0x01FFFFFFu), 4);
+                wotm::guestmem::put<float>(rdram, (cs + kHeading) & 0x01FFFFFFu, z + deg * 0.017453292f);
+                static std::set<std::string> logged;
+                if (logged.insert(cu->id).second)
+                    std::fprintf(stderr, "[custom] %s: rootTurn turns the monster (%+.1f degrees this frame)\n", cu->id.c_str(), deg);
+            }
+        }
+        g_origMonsterUpdate(rdram, ctx, runtime);
     }
 } // namespace wotm_custom
 
@@ -667,6 +796,12 @@ void wotmCustomInstall(PS2Runtime &runtime)
         runtime.registerFunction(kSetBossState, &setBossState);
     if ((g_origLoadBank = runtime.lookupFunction(kLoadBank)))
         runtime.registerFunction(kLoadBank, &loadBank);
+    if ((g_origInitDynamics = runtime.lookupFunction(kInitDynamics)))
+        runtime.registerFunction(kInitDynamics, &initDynamics);
+    if ((g_origJumpUpdate = runtime.lookupFunction(kJumpUpdate)))
+        runtime.registerFunction(kJumpUpdate, &jumpUpdate);
+    if ((g_origMonsterUpdate = runtime.lookupFunction(kMonsterUpdate)))
+        runtime.registerFunction(kMonsterUpdate, &monsterUpdate);
     if ((g_origSetCharacter = runtime.lookupFunction(kSetCharacter)))
         runtime.registerFunction(kSetCharacter, &setCharacter);
     if ((g_origSetAiReset = runtime.lookupFunction(kSetAiReset)))
