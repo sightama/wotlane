@@ -96,7 +96,8 @@ copy=$(ls "$out"/copy-WRLD*.log 2>/dev/null | head -1)
 for who in copy thin; do
     log=$out/thin.err.log
     [ "$who" = copy ] && log=${copy:-/dev/null}
-    if grep -q '^\[bigmap\] on' "$log" && grep -q '^\[levels\] CENTRAL <- ' "$log" && grep -q 'of 2048 before the patch' "$log"; then
+    # the gate's line names the moved table (2048 Interactives); a patch with entries also logs its use ('... of 2048 before the patch')
+    if grep -q '^\[bigmap\] on: 2048 Interactives' "$log" && grep -q '^\[levels\] CENTRAL <- ' "$log"; then
         check ok "$who: the big-map gate on, the patch applied with 2048 Interactives"
     else
         check bad "$who: no big-map load ($(grep -m1 -E '^\[(bigmap|levels)\]' "$log" | head -c 160))"
