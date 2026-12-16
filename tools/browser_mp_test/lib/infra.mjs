@@ -62,6 +62,7 @@ export async function startLocal({ site, data, server, outDir, maxPlayers = 8, d
     pageUrl,
     webPort: web,
     wsPort: ws,
+    tcpPort: tcp,   // the lobby's TCP port, for native players (tools/net_lobby.py --server)
     serverLogPath,
     serverLog: () => (existsSync(serverLogPath) ? readFileSync(serverLogPath, 'utf8') : ''),
     buildId: simId(JSON.parse(readFileSync(join(site, 'version.json'), 'utf8'))),
