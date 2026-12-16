@@ -348,21 +348,29 @@ camera at 3.5x, `"ai": true`, the `cerebulon` narrator). Its files are modified 
   The textures of `CAPITOL.TEX` go to the end of `JELLY0.TEX`.
 - **Shield** (like `FinalBoss::updateMecha`): it starts raising, and while it is up the Mecha takes 1/4 of the damage. After each shot
   it drops for 240 frames (full damage, no laser) and comes back up.
-- **Laser** (its only special; always available with the shield up): a player fires it with **Triangle + Circle** and an enemy within
-  2500; a CPU fires it whenever the game's `transitionOK` lets it. It uses Jelly's `StateUltraTazer` as the animation and timing script
-  (charge, 180 frames of burst, shut down). During the burst the beam is the boss's: from the mouth (0x80B) up to 4000 toward the nearest
-  enemy's chest (`hdLosCSTest`; straight ahead with nobody). A monster hit takes 0.4 per frame (`takeDamage` credited to the Mecha) and
-  is pushed; buildings and objects add up in its own `HurtHistory` and take a 5.01 hit every 5 (`dispatchHit`); sparks at the point
-  (from the game's own random numbers). The turret turns and tilts toward the aim (blends of animations 290 and 291) and the beam
-  stretches to the point. In a fight of more than 16 monsters the beam hits every slot.
+- **Laser** (its only special; always available with the shield up): a player fires it with **Triangle + Circle**; a CPU fires it
+  whenever the game's `transitionOK` lets it. It uses Jelly's `StateUltraTazer` as the animation and timing script (charge, 180 frames
+  of burst, shut down). During the burst the beam is the boss's: from the mouth (0x80B) up to 4000 toward the aim (`hdLosCSTest`). A
+  monster hit takes 0.4 per frame (`takeDamage` credited to the Mecha) and is pushed; buildings and objects add up in its own
+  `HurtHistory` and take a 5.01 hit every 5 (`dispatchHit`); sparks at the point (from the game's own random numbers). The turret turns
+  and tilts toward the aim (blends of animations 290 and 291) and the beam stretches to the point. In a fight of more than 16 monsters
+  the beam hits every slot.
+- **Aim** (`native/runtime/wotm_mechacam.inc`): a player aims through the **turret camera**. From the charge to the shut down their view
+  sits 220 above the mouth on the aim's side of the body, looking along the aim, with a reticle in the center (one view only: not in
+  split screen; it stays under HIDE HUD). Both analog sticks and the mouse turn the aim (the CAMERA tab's sensitivity and inverted axis);
+  the sticks reach the game zeroed, so the Mecha stands still, and the orbit camera leaves the mouse alone. The beam goes from the
+  camera's eye along the aim to the first obstacle past the mouth, so the screen's center is where it lands. The camera eases in and out
+  in 12 frames. The aim comes only from the player's input (the GamePad, and with the fixed step the mouse and the settings that travel
+  in it), so every PC aims a player's laser alike. A CPU aims at the nearest enemy's chest (straight ahead with nobody).
 - **Sounds:** the boss's (`FinalBossSound`, `Final_s.bnk`): charge, the laser loop, the impact loop on the monster hit (`Monster+0x1A84`,
   like the boss) and the shield going down and up. The loops are turned off by hand at the end of the burst.
 - **Memory and rollback** (`native/wotm_mecha.hpp`): the game structures the game's functions hold (6 `_animHandle`, 2 `AnimBlend`,
   the `HurtHistory` and the `FinalBossSound`, 0x1C0 per Mecha, and 0x80 of scratch) sit at `kLayoutTop - 0xD00` (`NATIVO.md`, the
-  top-of-RAM slots); the shield's and turret's state is the `custom: mechas` rollback piece. Two Mechas per fight get the shield and
-  laser; a third fights as Jelly.
+  top-of-RAM slots); the shield's, turret's, aim's and turret camera's state is the `custom: mechas` rollback piece. Two Mechas per
+  fight get the shield and laser; a third fights as Jelly.
 - It does not jump. Test without a controller: `WOTM_MATCH=mecha,1,1 WOTM_MECHATEST=1` (the player's Mecha fires whenever its shield
-  allows); `WOTM_AIVSAI=1` for CPU against CPU. Log: `[custom] Mecha (dup 0): shield, laser and turret found`,
+  allows and the aim sweeps by itself; `WOTM_ORBITMOUSE` adds mouse motion); `WOTM_AIVSAI=1` for CPU against CPU. Log:
+  `[custom] Mecha (dup 0): shield, laser and turret found`, `[custom] Mecha: turret camera (player 1, aim -126 degrees, 30 down)`,
   `[custom] Mecha: shield down (240 frames of full damage); burst: 180 frames on a monster (-72.0 health), 0 on objects`.
 
 ## Level patches (move, turn, delete and copy stage objects)

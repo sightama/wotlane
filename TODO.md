@@ -23,7 +23,6 @@ How it works today: `docs/passos/MODS.md` ("Skins", "Custom monsters").
 
 ### 10. Playable bosses
 - Where they stand: `MODS.md`, "Custom monsters" (Goliath, Jelly, Cerebulon and the Mecha; mod `mods/Cerebulon/`, `tools/mechamon.py`). The Plantboss is not viable.
-- **Mecha, turret camera and aim (slice 5b):** a player's Mecha aims at the nearest enemy today (`MODS.md`, "Mecha"). Port upstream's turret camera (during the laser the view sits above the cannon's tip looking at the aim, the beam goes to the screen's center), aim with both analog sticks and a reticle without split screen; mouse aim after that. Upstream: `laserCam` and `mechaAim` in `wotm_custom.inc`, `g_wotmMechaReticle` in `wotm_live.inc`, the stick handling in `wotm_overrides.cpp` (`kInterpretInputs`). Its aim state goes in the `custom: mechas` rollback piece.
 - Native selection: check the framing of the Jelly and the Cerebulon in the CUSTOM slot (`wotm_savepics.hpp`, `kFraming`).
 
 ### 13. Campaign with up to 4 players
