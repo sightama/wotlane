@@ -907,9 +907,15 @@ test('a refused SET voice= answers the SET, not the voice errors', async () => {
 
 test('a page with the 128 MB build says ram=128 in its HELLO, and a MATCH on a big map (bigmap=1) asks the game for it (WOTM_BIGMAP)', async () => {
   const { helloRam } = await import('./lobby.js');
-  assert.equal(helloRam({ wasm: 'aa', big: { wasm: 'bb', ram: 128 } }), 128);
-  assert.equal(helloRam({ wasm: 'aa' }), 0);   // only the 64 MB build: unsaid, which the server takes as 64
-  assert.equal(helloRam(undefined), 0);
+  const desktop = { navigator: { userAgent: 'Mozilla/5.0 (Macintosh)' }, matchMedia: () => ({ matches: false }) };
+  const v = { wasm: 'aa', big: { wasm: 'bb', ram: 128 } };
+  assert.equal(helloRam(v, desktop), 128);
+  assert.equal(helloRam(v, { ...desktop, navigator: { ...desktop.navigator, deviceMemory: 8 } }), 128);
+  assert.equal(helloRam({ wasm: 'aa' }, desktop), 0);   // only the 64 MB build: unsaid, which the server takes as 64
+  assert.equal(helloRam(undefined, desktop), 0);
+  // a phone, or a computer that says it has under 4 GB (navigator.deviceMemory), keeps to the 64 MB build: it says nothing
+  assert.equal(helloRam(v, { navigator: { userAgent: 'Mozilla/5.0 (iPhone)' }, matchMedia: () => ({ matches: true }) }), 0);
+  assert.equal(helloRam(v, { ...desktop, navigator: { ...desktop.navigator, deviceMemory: 2 } }), 0);
   const ws = new FakeSocket();
   new LobbyClient(ws, 'wl-1', { thin: true, ram: 128 });
   ws.open();

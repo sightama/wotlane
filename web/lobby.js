@@ -230,9 +230,14 @@ export function repairCapable(search) {
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice). `thin`: as a spectator it only draws the server's
 // frames (thinSpectator).
 // The guest RAM in MB the HELLO says (ram=), from the page's version.json: its 128 MB build's (`big`, tools/build_web.sh --big), which
-// it loads for a big-map stage, or 0 (unsaid: the server takes it as the 64 MB every page has)
-export function helloRam(version) {
-  return Number(version?.big?.ram) || 0;
+// it loads for a big-map stage, or 0 (unsaid: the server takes it as the 64 MB every page has). A phone, or a computer that says it has
+// under 4 GB (navigator.deviceMemory; Firefox and Safari do not say), keeps to the 64 MB build: big maps are refused to it.
+// `win`: the page's window
+export function helloRam(version, win) {
+  const ram = Number(version?.big?.ram) || 0;
+  if (!ram || phoneDevice(win)) return 0;
+  const gb = win.navigator?.deviceMemory;
+  return gb !== undefined && gb < 4 ? 0 : ram;
 }
 
 // what a request is refused with when the socket closes under it

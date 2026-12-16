@@ -114,11 +114,28 @@ memory reserved at start, not data in the wasm. The wasm heap is the same 512 MB
 The limit both share is that 512 MB reservation. On a thin client the game runs nothing during the fight (0.22 to 0.25 ms of play a
 frame here), so the phone's work is the drawing. Measure on a real phone before turning it on there: these are desktop numbers.
 
-### Open: the browser cannot draw the whole Maua stage
+### Open: the browser's game freezes on the whole Maua stage
 
 The offline Maua fight on the 128 MB page (gate on, the full patch: 576 props, 926 of 2048 Interactives, 8,229,248 arena bytes) loads
-and applies everything, then never shows its first frame: the draw thread is busy the whole time (`[time] ... drawMs=175625` over 176
-s), in Chrome and in Chromium. On the same page CENTRAL with the gate draws at 60 fps. The 64 MB page draws the partial Maua (5 props)
-at 60 fps. So the browser's renderer stalls on a scene of this size before any network question comes in. A thin client on such a
-stage would draw the same scene, so this needs solving before a dense city is offered in the browser, thin or not. Where to start:
-the first redraw's GPU mesh building for thousands of cloned nodes (`Scene::residentDraw`, `WOTM_DRAWSTATS=1`).
+and applies everything, and then no fight frame is ever shown. It is not the renderer:
+- A CPU profile of the page's main thread over 15 s during the stall (a build with wasm names) has it 69% idle; drawing
+  (`Scene::drawPass`) takes 28%.
+- The game's own watchdog reports the EE frozen after 6 to 16 s of play:
+  `[watchdog] FROZE: g_frame=239 stuck for 8.0 s (presentation at frame 861)`, `pc=107330 ra=1070dc`. That is
+  `AiPathFinder::OpenList::add` called from `AiPathFinder::traceSuccessor`: the AI's A* search never ends.
+- The same freeze happens with the page's GPU drawing paths off (`WOTM_GPUMESH=0`), at `g_frame=174`.
+
+The native 128 MB game does not freeze on the same fight with the same seed (7):
+- headless, 90 s, 1 and 2 players, seeds 7, 1 and 2;
+- with its hidden window drawing, 75 s, twice.
+
+The page with the gate on CENTRAL ran for minutes, and the 64 MB page ran the partial Maua (5 props, no gate). So the freeze needs the
+full Maua patch, the gate and the browser's build together. The likeliest cause is a native/wasm divergence in this fight that leads
+the AI into a search it does not leave, with the A* loop where it shows rather than where it starts.
+
+Comparing the two runs' per-frame state hashes (`WOTM_STATEHASH`, the page's copy read from its private file system) did not isolate
+it: every block differed from frame 0, so the two runs were not set up alike. A cross-play run (a 128 MB page and the 128 MB native
+copy in one lockstep match on this stage, the server comparing hashes) is the way to get the first diverging frame.
+
+A thin client draws the copy's stream and runs no AI, so it is not exposed to this freeze, but a full member on such a stage is. Treat
+dense big-map stages as copy-plus-thin-clients only until this is found.

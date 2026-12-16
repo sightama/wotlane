@@ -15,7 +15,8 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_thin_page.mjs --mods <fo
   --seconds  how long the page draws after its first streamed frame (default 30)
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, the server clock and the thin stream, its copy the 128 MB native
 build (runtime/build_server) with the repo's mods and --mods; the page's site gets the same mods (tools/web_mods.py), so the mods
-digest matches. The page (phone-sized, touch) joins the world as a thin player with ?world=1&thin=1. Checks, then prints and exits 0:
+digest matches. The page (a computer's: phones keep to the 64 MB build, lobby.js helloRam) joins the world as a thin player with
+?world=1&thin=1. Checks, then prints and exits 0:
   1. the page says ram=128 (its version.json has the 128 MB build) and the server lets it in;
   2. it loads big/wotm.js for the big-map match ("[web] big-map stage") and the game turns the big-map gate on;
   3. it draws the copy's frames of its seat ("[thin] frame N: 300 frames drawn", the rate read from it), with no level mismatch.
@@ -73,8 +74,7 @@ const result = { browser: o.browser };
 try {
   const pw = await loadPlaywright();
   browser = o.browser === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: 'chromium' }))[0];
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, deviceScaleFactor: 2,
-    ...(o.browser === 'firefox' ? {} : { isMobile: true }) });
+  const context = await browser.newContext({ viewport: { width: 960, height: 540 } });
   await context.addInitScript(envInit, { WOTM_MUTE: '1' });
   const page = await context.newPage();
   const errors = [];
@@ -99,7 +99,8 @@ try {
   if (/\[thin\] frame \d+: 300 frames drawn/.test(text)) await sleep(o.seconds * 1000);
   text = await log();
   const serverLog = local.serverLog();
-  check(/T1 joined/.test(serverLog), 'the page (ram=128 from its version.json) is let into the big-map world');
+  check(/T1 joined/.test(serverLog), 'the page (ram=128 from its version.json) is let into the world');
+  check(/match with \d+ player\(s\) \([^)]*\), stage 1,/.test(serverLog), 'the fight is on the big-map city (stage 1), not moved off it');
   check(/\[web\] big-map stage: the 128 MB build \(big\/\)/.test(text), 'the page loads big/wotm.js for the big-map match');
   check(/\[bigmap\] on/.test(text), "the page's game turns the big-map gate on");
   check(!/\[thin\] the server's level differs/.test(text), "the page's level is the copy's (no level mismatch)");

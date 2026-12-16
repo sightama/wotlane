@@ -9,9 +9,10 @@ async function sha256Hex(subtle, bytes) {
   return [...new Uint8Array(await subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Drops every cached copy but the one of `keep` (none: all of them).
-async function dropOthers(cache, keep) {
-  for (const request of await cache.keys()) if (!keep || request.url !== wasmKey(keep)) await cache.delete(request.url);
+// Drops every cached copy but those of the hashes in `keep` (none: all of them).
+async function dropOthers(cache, keep = []) {
+  const kept = new Set(keep.filter(Boolean).map(wasmKey));
+  for (const request of await cache.keys()) if (!kept.has(request.url)) await cache.delete(request.url);
 }
 
 // Removes the copy of a hash, for a copy the browser would not run. Never throws.
@@ -27,14 +28,21 @@ async function verifiedCopy(response, sha, subtle) {
   return new Response(bytes, { status: 200, headers: { 'content-type': 'application/wasm', 'content-length': String(bytes.length) } });
 }
 
-// Stores the response's bytes under the hash when they are the wasm that hash names. The other hashes' copies go first, so an old build
-// cannot keep this one out. Resolves true when the copy is kept; every failure (no room, a full or unavailable cache, other bytes)
-// resolves false, as nothing here may fail a load.
-async function keepWasm({ cache, response, sha, subtle, estimate }) {
+// Stores the response's bytes under the hash when they are the wasm that hash names. The other hashes' copies go first (but those in
+// `keep`: the page's other build, version.json "big"), so an old build cannot keep this one out. Resolves true when the copy is kept;
+// every failure (no room, a full or unavailable cache, other bytes) resolves false, as nothing here may fail a load. A download that
+// does not finish (aborted: a big-map match stops the 64 MB prefetch) changes nothing in the cache; a failure of the cache itself
+// drops every copy but those in `keep`.
+async function keepWasm({ cache, response, sha, subtle, estimate, keep = [] }) {
+  let bytes;
   try {
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } catch (e) {
+    return false;
+  }
+  try {
     if (await sha256Hex(subtle, bytes) !== sha) return false;
-    await dropOthers(cache, sha);
+    await dropOthers(cache, [sha, ...keep]);
     if (estimate) {
       const { usage = 0, quota = 0 } = await estimate();
       if (!quota || usage + bytes.length > quota * 0.9) return false;
@@ -42,15 +50,16 @@ async function keepWasm({ cache, response, sha, subtle, estimate }) {
     await cache.put(wasmKey(sha), new Response(bytes, { status: 200, headers: { 'content-type': 'application/wasm', 'content-length': String(bytes.length) } }));
     return true;
   } catch (e) {
-    try { await dropOthers(cache, null); } catch (e2) { /* the cache is unusable anyway */ }
+    try { await dropOthers(cache, keep); } catch (e2) { /* the cache is unusable anyway */ }
     return false;
   }
 }
 
 // The wasm's response: from the cache when a copy of this hash is there, else from `fetchWasm()` (a network fetch of the build's own
 // wotm.wasm), whose bytes are then kept in the background. Resolves { response, source: 'cache' | 'network', stored } where `stored`
-// is a promise of whether the network's copy was kept. Throws what `fetchWasm` throws.
-async function loadWasm({ caches, fetchWasm, sha, subtle, estimate = null }) {
+// is a promise of whether the network's copy was kept. `keep`: hashes whose copies stay when this one is stored (the page's other
+// build). Throws what `fetchWasm` throws.
+async function loadWasm({ caches, fetchWasm, sha, subtle, estimate = null, keep = [] }) {
   let cache = null;
   if (caches && sha && subtle) {
     try {
@@ -64,8 +73,18 @@ async function loadWasm({ caches, fetchWasm, sha, subtle, estimate = null }) {
     }
   }
   const response = await fetchWasm();
-  const stored = cache && response.ok ? keepWasm({ cache, response: response.clone(), sha, subtle, estimate }) : Promise.resolve(false);
+  const stored = cache && response.ok ? keepWasm({ cache, response: response.clone(), sha, subtle, estimate, keep }) : Promise.resolve(false);
   return { response, source: 'network', stored };
+}
+
+// The page's prefetch of a build's wasm (`dir` + wotm.wasm, hash `sha`): resolves { response, sha, stored } where `response` is the cached
+// copy for the game to compile, or null once the network's copy is down (in the HTTP cache, where wotm.js's own request finds it) or
+// when `signal` was aborted meanwhile: a prefetch the page stopped hands over nothing, even a copy the cache already had. `stored`:
+// whether the network's copy was kept (loadWasm). Throws what the fetch throws.
+async function warmCopy({ caches, fetch, dir, sha, subtle, estimate = null, keep = [], signal }) {
+  const got = await loadWasm({ caches, fetchWasm: () => fetch(dir + 'wotm.wasm', { signal }), sha, subtle, estimate, keep });
+  if (got.source === 'network') await got.response.arrayBuffer();
+  return { response: got.source === 'cache' && !signal?.aborted ? got.response : null, sha, stored: got.stored };
 }
 
 // Compiles and instantiates the cached copy. One the browser will not run is evicted, so it cannot fail every later visit, and the
@@ -102,12 +121,13 @@ function wasmHook({ response, fetchWasm, evict, log, onAbort, wasm = WebAssembly
   };
 }
 
-// Which build a match loads (version.json): the 128 MB one from big/ (tools/build_web.sh --big) for a big-map stage when the page has it,
-// else the 64 MB one; `dir` prefixes wotm.js and wotm.wasm, `sha` is that wasm's content hash (its cache key)
+// Which build a match loads (version.json): the 128 MB one from big/ (tools/build_web.sh --big) for a big-map stage, the 64 MB one
+// otherwise; `dir` prefixes wotm.js and wotm.wasm, `sha` is that wasm's content hash (its cache key). null for a big-map stage the page
+// has no 128 MB build for (or could not read its version.json): the 64 MB game must not start it
 function gameFiles(version, bigMap) {
-  if (bigMap && version?.big?.wasm) return { dir: 'big/', sha: version.big.wasm };
+  if (bigMap) return version?.big?.wasm ? { dir: 'big/', sha: version.big.wasm } : null;
   return { dir: '', sha: version?.wasm ?? '' };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, dropWasm, instantiateCached, wasmHook, gameFiles };
-else globalThis.wotmWasmCache = { loadWasm, dropWasm, instantiateCached, wasmHook, gameFiles };
+if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles };
+else globalThis.wotmWasmCache = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles };

@@ -207,24 +207,33 @@
       });
 
   // also from the page's load: the game's wasm. A copy kept under its content hash (web/wasm_cache.js) is used by the game's own load
-  // (wasmFromCache, below), so a deploy that left the wasm alone downloads nothing; without one the wasm comes down into the browser's
+  // (wotmStart, below), so a deploy that left the wasm alone downloads nothing; without one the wasm comes down into the browser's
   // HTTP cache, from which wotm.js's own request is served. The game starts once this is done; a failure only means wotm.js
   // downloads it
-  let wasmFromCache = null, wasmSha = '', pageVersion = null;
+  // A big-map match (wotmStart) aborts this prefetch and warms the 128 MB build instead (big/, version.json "big"), so a page downloads
+  // one wasm for its match; each build's cached copy keeps the other's (wasm_cache.js loadWasm `keep`)
+  // Each prefetch resolves its own { response, sha } (wasm_cache.js warmCopy): the game's load takes the one of its build
+  let pageVersion = null;
+  const noCopy = { response: null, sha: '' };
+  const wasmPrefetch = new AbortController();
+  const versionRead = fetch('version.json', { cache: 'no-cache' }).then((r) => r.json()).then((v) => (pageVersion = v)).catch(() => null);
+  const warmWasm = (dir, sha, keep, signal) => {
+    const storage = navigator.storage;
+    return window.wotmWasmCache.warmCopy({
+      caches: window.caches, fetch: (url, init) => fetch(url, init), dir, sha, subtle: window.crypto?.subtle,
+      estimate: storage?.estimate ? () => storage.estimate() : null, keep, signal,
+    });
+  };
   const wasmWarm = (async () => {
-    const download = () => fetch('wotm.wasm').then((r) => r.arrayBuffer());
+    const v = await versionRead;
     try {
-      pageVersion = await (await fetch('version.json', { cache: 'no-cache' })).json();
-      const sha = wasmSha = pageVersion.wasm;
-      const storage = navigator.storage;
-      const got = await window.wotmWasmCache.loadWasm({
-        caches: window.caches, fetchWasm: () => fetch('wotm.wasm'), sha, subtle: window.crypto?.subtle,
-        estimate: storage?.estimate ? () => storage.estimate() : null,
-      });
-      if (got.source === 'cache') { wasmFromCache = got.response; out('[web] wasm from the cache'); }
-      else await got.response.arrayBuffer();
+      if (!v) throw new Error('no version.json');
+      const warm = await warmWasm('', v.wasm, [v.big?.wasm], wasmPrefetch.signal);
+      if (warm.response) out('[web] wasm from the cache');
+      return warm;
     } catch (e) {
-      await download().catch(() => {});
+      if (!wasmPrefetch.signal.aborted) await fetch('wotm.wasm', { signal: wasmPrefetch.signal }).then((r) => r.arrayBuffer()).catch(() => {});
+      return noCopy;
     }
   })();
 
@@ -316,17 +325,35 @@
     // the game reads its mods at start, so the repo's built-in mods are in place first
     // an account sync running in this browser (web/account_ui.js holds `wotlane-saves`) finishes before the game reads its saves
     const savesFree = navigator.locks ? navigator.locks.request('wotlane-saves', () => {}) : Promise.resolve();
-    const ready = [syncMods(), savesFree.then(mainThreadFiles), discWarm, wasmWarm];
+    // a big-map match: the 64 MB prefetch stops and the 128 MB wasm comes down (or from the cache) instead
+    let warmed = wasmWarm;
+    if (bigMap) {
+      wasmPrefetch.abort();
+      warmed = versionRead.then(async (v) => {
+        const files = window.wotmWasmCache.gameFiles(v, true);
+        if (!files) return noCopy;
+        const warm = await warmWasm(files.dir, files.sha, [v.wasm]).catch(() => noCopy);
+        if (warm.response) out('[web] wasm from the cache (the 128 MB build)');
+        return warm;
+      });
+    }
+    let warm = noCopy;
+    const ready = [syncMods(), savesFree.then(mainThreadFiles), discWarm, warmed.then((w) => { warm = w; })];
     if (!isOnline) ready.push(displayRate);
     Promise.all(ready).finally(() => {
-      // wasmWarm has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module, which exists
-      // before the lookup is done)
+      // this build's prefetch has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module,
+      // which exists before the lookup is done)
       const files = window.wotmWasmCache.gameFiles(pageVersion, bigMap);
+      if (!files) {   // never the 64 MB game on a big map: it would refuse the stage anyway, after a long load
+        out("[web] big-map stage: this page has no 128 MB build (or could not read its version.json): the game does not start");
+        window.Module.onAbort('this stage is a big map, which needs the 128 MB game; reload the page');
+        return;
+      }
       if (files.dir) out(`[web] big-map stage: the ${pageVersion.big.ram} MB build (${files.dir})`);
-      if (wasmFromCache && !files.dir) {
+      if (warm.response) {
         window.Module.instantiateWasm = window.wotmWasmCache.wasmHook({
-          response: wasmFromCache, fetchWasm: () => fetch('wotm.wasm'), log: (m) => out('[web] ' + m),
-          evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: wasmSha }),
+          response: warm.response, fetchWasm: () => fetch(files.dir + 'wotm.wasm'), log: (m) => out('[web] ' + m),
+          evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: warm.sha }),
           onAbort: (message) => window.Module.onAbort(message),
         });
       }
