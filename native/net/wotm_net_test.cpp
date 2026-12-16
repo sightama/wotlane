@@ -14260,6 +14260,128 @@ namespace
         CHECK(readUntil(c, "WORLD ").find("bots=0") != std::string::npos);
     }
 
+    // a world with nobody seated is quiet: a lone watcher hears its WORLD line about once a second, not on every server tick
+    TEST(world_lone_watcher_hears_the_world_about_once_a_second)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldBots = false;
+        RunningServer rs(cfg);
+        LineSocket w;
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        int worldLines = 0;
+        std::string line;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        while (std::chrono::steady_clock::now() < until)
+            if (w.readLine(line, 100) && line.rfind("WORLD ", 0) == 0u)
+                ++worldLines;
+        CHECK(worldLines <= 4);
+    }
+
+    // the last fighter leaves after enabling bots: the watchers' next WORLD line already says bots are off, and so does the next
+    // fighter's countdown
+    TEST(world_last_fighter_leaving_turns_bots_back_off_at_once)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldBots = false;
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        a.sendLine("SET bots=1");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        a.sendLine("LEAVE");
+        CHECK(readUntil(a, "LEFT") == "LEFT WRLD");
+        CHECK(readUntil(w, "WORLD WRLD waiting seats=0/8").find("bots=0") != std::string::npos);
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 1) == "JOINED WRLD");
+        CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump bots=0");
+    }
+
+    // the grace after a rotation ends with only a watcher back: the next fighter's countdown has no bots
+    TEST(world_rotation_grace_ending_with_only_watchers_goes_back_to_no_bots)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldBots = false;
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(worldMatch(a).at("players") == "1");
+        linesUntil(a, "LEFT WRLD");
+        LineSocket w;
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(900));
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 1) == "JOINED WRLD");
+        CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump bots=0");
+    }
+
+    // bots the starter enabled stay on across a rotation for the fighters who come back to the next city
+    TEST(world_enabled_bots_stay_on_across_a_rotation_for_the_returning_fighters)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldBots = false;
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=1");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        CHECK(worldMatch(a).at("players") == "8");
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a2, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+        const auto m = worldMatch(a2);
+        CHECK(m.at("stage") == "4" && m.at("players") == "8" && matchField(m, "bots") == "1,2,3,4,5,6,7");
+    }
+
+    // with nobody of the bots-on fight back by the end of the grace, the next city goes back to no bots
+    TEST(world_enabled_bots_go_back_off_when_nobody_comes_back_after_a_rotation)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldBots = false;
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 300;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=1");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        CHECK(worldMatch(a).at("players") == "8");
+        linesUntil(a, "LEFT WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 7) == "JOINED WRLD");
+        CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump bots=0");
+    }
+
+    // a page that reloads before its game reached the no-bots fight comes back under its own name: its seat was never played, so
+    // the JOIN restarts the fight with it (a seat whose game plays on keeps its name: world_bots_off_mid_fight_join_restarts_*)
+    TEST(world_reloaded_page_rejoins_its_no_bots_fight_under_its_name)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldBots = false;
+        cfg.worldStartWaitMs = 200;
+        cfg.worldRestartGraceMs = 400;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(worldMatch(a).at("players") == "1");
+        a.close();
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto m = worldMatch(a2, worldMatchDue(cfg) + std::chrono::milliseconds(cfg.worldRestartGraceMs));
+        CHECK(m.at("players") == "1" && m.at("monsters") == "3" && !m.count("bots"));
+    }
+
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----
 
 #ifndef _WIN32

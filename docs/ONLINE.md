@@ -420,7 +420,10 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   member has left past the restart grace window (`worldRestartGraceMs`, default 20 s). The grace window also holds the restarted countdown until returning
   fighters are back or the grace expires so a slow reload never causes a second restart. A rotation to the next city keeps bots off the
   same way: locked off, the countdown held for the fighters of the bots-off fight, and back to the default only when nobody of that fight is
-  there past the grace. Restarts are rate-limited to at most one per
+  there past the grace. Bots the starter enabled stay on across a rotation the same way, without the lock (a returning starter can
+  disable them): the countdown waits for the fighters of that fight, and the world goes back to no bots once nobody is seated past the
+  grace. A fighter's name stays its own while its game plays the bots-off fight; a seat whose game never connected (its page reloaded
+  first) holds no name, so that page's `JOIN WRLD` under the same name restarts the fight with it. Restarts are rate-limited to at most one per
   `worldRestartCooldownMs` (default 30 s) whatever the fighter count: joiners arriving during the cooldown wait in the lobby
   (`restart_in=<s>`) and are all seated together by the next restart. Because a bots-off fight has no drop-in state baseline, a non-thin
   watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
