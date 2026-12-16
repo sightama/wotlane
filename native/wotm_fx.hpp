@@ -34,6 +34,7 @@
 // the lines' tail uses the current matrix.
 #pragma once
 #include "wotm_syms.h"   // wotm::sym / wotm::fn: ELF addresses by name (tools/native_syms.py --gen)
+#include "wotm_gpumesh.hpp"   // gpumesh::FlushBindings
 
 #include <algorithm>
 #include <atomic>
@@ -359,11 +360,24 @@ inline GsBlendFactors gsBlendFactors(uint8_t alpha) {
     r.doubled = D == 2 && r.dst == RL_SRC_ALPHA;
     return r;
 }
-// Second pass of doubled: destination * 2 (white output times DST_COLOR, plus the destination)
-inline void gsBlendDouble() {
-    rlSetBlendFactors(RL_DST_COLOR, RL_ONE, RL_FUNC_ADD);
-    rlSetBlendMode(RL_BLEND_CUSTOM);
+// A blend as GL takes it: source and destination factors and the equation, for color and alpha apart when `separate`
+struct GlBlend {
+    bool separate = false;
+    int src = RL_SRC_ALPHA, dst = RL_ONE_MINUS_SRC_ALPHA, eq = RL_FUNC_ADD, srcA = RL_ONE, dstA = RL_ONE, eqA = RL_FUNC_ADD;
+};
+// Sets a blend through rlgl (rlSetBlendMode flushes rlgl's batch first when the blend changes)
+inline void rlBlend(const GlBlend &b) {
+    if (b.separate) {
+        rlSetBlendFactorsSeparate(b.src, b.dst, b.srcA, b.dstA, b.eq, b.eqA);
+        rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
+    } else {
+        rlSetBlendFactors(b.src, b.dst, b.eq);
+        rlSetBlendMode(RL_BLEND_CUSTOM);
+    }
 }
+// Second pass of doubled: destination * 2 (white output times DST_COLOR, plus the destination)
+inline GlBlend gsBlendDoubleOf() { return {false, RL_DST_COLOR, RL_ONE, RL_FUNC_ADD}; }
+inline void gsBlendDouble() { rlBlend(gsBlendDoubleOf()); }
 // Common blend with As > 1 (texture 0xFF and vertex above 0x40: As = At * Av / 16384 up to 255/128). The GS does Cs As - Cd (As - 1),
 // clamped to 0..255; in GL the destination factor would be negative. Three passes of the same geometry, each pixel deciding in the shader:
 //  1. the common blend, with alpha 0 where As > 1 (the destination stays);
@@ -375,20 +389,16 @@ inline bool gsBlendCommon(uint8_t alpha) {
     const GsBlendFactors f = gsBlendFactors(alpha);
     return f.src == RL_SRC_ALPHA && f.dst == RL_ONE_MINUS_SRC_ALPHA && f.eq == RL_FUNC_ADD;
 }
-inline void gsBlendOver1() {
-    rlSetBlendFactorsSeparate(RL_ONE, RL_SRC_ALPHA, RL_ZERO, RL_ONE, RL_FUNC_SUBTRACT, RL_FUNC_ADD);
-    rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
-}
-inline void gsBlendOver2() {
-    rlSetBlendFactorsSeparate(RL_DST_COLOR, RL_ONE, RL_ONE, RL_ONE, RL_FUNC_ADD, RL_FUNC_ADD);
-    rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
-}
+inline GlBlend gsBlendOver1Of() { return {true, RL_ONE, RL_SRC_ALPHA, RL_FUNC_SUBTRACT, RL_ZERO, RL_ONE, RL_FUNC_ADD}; }
+inline GlBlend gsBlendOver2Of() { return {true, RL_DST_COLOR, RL_ONE, RL_FUNC_ADD, RL_ONE, RL_ONE, RL_FUNC_ADD}; }
+inline void gsBlendOver1() { rlBlend(gsBlendOver1Of()); }
+inline void gsBlendOver2() { rlBlend(gsBlendOver2Of()); }
 inline bool gsBlendPremul(uint8_t alpha) { return gsBlendFactors(alpha).premul; }
-inline void gsBlend(uint8_t alpha) {
+inline GlBlend gsBlendOf(uint8_t alpha) {
     const GsBlendFactors f = gsBlendFactors(alpha);
-    rlSetBlendFactors(f.premul && g_premulShader ? RL_ONE : f.src, f.dst, f.eq);
-    rlSetBlendMode(RL_BLEND_CUSTOM);
+    return {false, f.premul && g_premulShader ? RL_ONE : f.src, f.dst, f.eq};
 }
+inline void gsBlend(uint8_t alpha) { rlBlend(gsBlendOf(alpha)); }
 inline constexpr uint8_t kGsAlphaNormal = 0x44;   // (Cs - Cd) As + Cd
 inline constexpr uint8_t kGsAlphaAdd = 0x48;      // Cs As + Cd
 inline constexpr uint8_t kGsNoAbe = 0x0A;         // (0 - 0) As + Cs = Cs: PRIM.ABE 0, alpha only counts for the test (TEST_1)
@@ -429,6 +439,10 @@ extern void (*glad_glActiveTexture)(unsigned);
 extern void (*glad_glBindTexture)(unsigned, unsigned);
 extern void (*glad_glDrawArrays)(unsigned, int, int);
 extern void (*glad_glBufferSubData)(unsigned, ptrdiff_t, ptrdiff_t, const void *);
+extern void (*glad_glBlendFunc)(unsigned, unsigned);
+extern void (*glad_glBlendEquation)(unsigned);
+extern void (*glad_glBlendFuncSeparate)(unsigned, unsigned, unsigned, unsigned);
+extern void (*glad_glBlendEquationSeparate)(unsigned, unsigned);
 }
 // Drawing helper threads: parallelFor(n, fn) calls fn(i) for i in [0, n), split between them and the caller, and returns when all of them
 // are done. fn may only read what nobody writes during the call (no GL and no Scene caches). How many: WOTM_DRAWTHREADS
@@ -514,7 +528,8 @@ public:
             tried_ = true;
             ok_ = glad_glGenVertexArrays && glad_glBindVertexArray && glad_glGenBuffers && glad_glBindBuffer && glad_glBufferData && glad_glBufferSubData &&
                   glad_glVertexAttribPointer && glad_glEnableVertexAttribArray && glad_glUseProgram && glad_glUniformMatrix4fv &&
-                  glad_glUniform4f && glad_glUniform1i && glad_glActiveTexture && glad_glBindTexture && glad_glDrawArrays;
+                  glad_glUniform4f && glad_glUniform1i && glad_glActiveTexture && glad_glBindTexture && glad_glDrawArrays && glad_glBlendFunc &&
+                  glad_glBlendEquation && glad_glBlendFuncSeparate && glad_glBlendEquationSeparate;
             if (ok_) {
                 makeVao(vao_, vbo_);
             } else {
@@ -540,11 +555,28 @@ public:
     }
     // A GL state change (blending, alpha test, Z mask, CLAMP) in vertex order: with nothing queued, it runs now;
     // otherwise it is queued and runs at flush time, between the draws before and after it. One upload per flush instead of one per
-    // state change (hundreds per view during the traversal).
-    template <class F> void state(F &&fn) {
+    // state change (hundreds per view during the traversal). `keepsBindings`: the change binds no program, vertex array or texture
+    // (blending, depth mask), so the draws after it don't bind theirs again.
+    template <class F> void state(F &&fn, bool keepsBindings = false) {
         if (empty()) { fn(); return; }
         ops_.emplace_back(std::forward<F>(fn));
         cmds_.push_back({Cmd::State, 0, 0, int(v_.size()), 0, -1, 0, nullptr, int(ops_.size()) - 1, -1});
+        cmds_.back().keeps = keepsBindings ? 1 : 0;
+    }
+    // A blend for the following draws, queued with state(..., true). During a flush it goes straight to GL and rlgl hears of the last
+    // one when the flush ends: rlSetBlendMode flushes rlgl's batch, and even an empty flush unbinds the program and the vertex array
+    // (rlDrawRenderBatch), which the draws after it would then bind again. Outside a flush it goes through rlgl.
+    void blend(const GlBlend &b) {
+        if (!inFlush_) { rlBlend(b); return; }
+        if (b.separate) {
+            glad_glBlendFuncSeparate(unsigned(b.src), unsigned(b.dst), unsigned(b.srcA), unsigned(b.dstA));
+            glad_glBlendEquationSeparate(unsigned(b.eq), unsigned(b.eqA));
+        } else {
+            glad_glBlendFunc(unsigned(b.src), unsigned(b.dst));
+            glad_glBlendEquation(unsigned(b.eq));
+        }
+        lastBlend_ = b;
+        blendToTell_ = true;
     }
     // Deferred chunk: the vertices for this point of the open draw come later, in the buffer deferBuf(j) (filled by the requester, on
     // any thread, before the flush); the flush puts them in this spot, in order. Returns j.
@@ -675,31 +707,28 @@ public:
         const auto t1 = std::chrono::steady_clock::now();
         upBytes += double(upN * sizeof(V));
         // GL state the draws here use; a queued state change (rlgl functions) may switch the program and the VAO
-        bool bound = false;
+        gpumesh::FlushBindings binds;
+        inFlush_ = true;
         unsigned prog = 0, vao = 0;
         int mvp = -1;
         bool cullOn = false;   // drawList turns GL_CULL_FACE off; only arena ranges with cull turn it on
-        bool inCustoms = false;   // the previous command run was a custom draw
         for (const Cmd &c : cmds_) {
             if (c.kind == Cmd::State) {
                 ops_[size_t(c.op)]();
-                bound = false;
-                inCustoms = false;
+                binds.state(c.keeps != 0);
                 continue;
             }
             if (c.kind == Cmd::Custom) {
-                if (!inCustoms && cullOn) { rlDisableBackfaceCulling(); cullOn = false; }
-                customs_[size_t(c.op)](mvps_[size_t(c.mvp)].m, !inCustoms);
+                const bool fresh = binds.meshDraw();
+                if (fresh && cullOn) { rlDisableBackfaceCulling(); cullOn = false; }
+                customs_[size_t(c.op)](mvps_[size_t(c.mvp)].m, fresh);
                 cullOn = true;   // perhaps: turned off before the next draw that needs it off
-                bound = false;
-                inCustoms = true;
                 continue;
             }
             if (!c.count) continue;
-            inCustoms = false;
             const unsigned p = c.shader ? c.shader : rlGetShaderIdDefault();
             const int *locs = c.locs ? c.locs : rlGetShaderLocsDefault();
-            if (!bound || p != prog) {
+            if (binds.ownDraw() || p != prog) {
                 glad_glUseProgram(p);
                 if (p != prog) mvp = -1;
                 prog = p;
@@ -708,7 +737,6 @@ public:
                 glad_glUniform1i(locs[RL_SHADER_LOC_MAP_DIFFUSE], 0);
                 vao = 0;
                 glad_glActiveTexture(kTexture0);
-                bound = true;
             }
             const unsigned wantVao = c.res ? arenaVao_ : vao_;
             if (vao != wantVao) { glad_glBindVertexArray(wantVao); vao = wantVao; }
@@ -725,6 +753,11 @@ public:
         glad_glBindTexture(kTexture2D, 0);
         glad_glBindVertexArray(0);
         glad_glUseProgram(0);
+        inFlush_ = false;
+        if (blendToTell_) {   // GL has the blend already: rlgl sets it again or finds it set, and knows it either way
+            rlBlend(lastBlend_);
+            blendToTell_ = false;
+        }
         nRes_ = 0;
         const auto t2 = std::chrono::steady_clock::now();
         upMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -747,6 +780,7 @@ private:
         int job;              // deferred chunk (defer): index into bufs_, -1 = vertices in v_
         uint8_t res = 0;      // resident arena range (first is in the arena)
         uint8_t cull = 0;     // with GL_CULL_FACE (arena range of a section with culling)
+        uint8_t keeps = 0;    // State: the change keeps the bindings (state's keepsBindings)
     };
     struct Mvp { float m[16]; };
     void reopen() {
@@ -816,6 +850,9 @@ private:
     unsigned vao_ = 0, vbo_ = 0, shader_ = 0;
     const int *locs_ = nullptr;
     bool tried_ = false, ok_ = false;
+    bool inFlush_ = false;        // flush is walking its queue (blend)
+    bool blendToTell_ = false;    // the flush set lastBlend_ in GL without rlgl
+    GlBlend lastBlend_{};
 };
 
 // GPU time of the redraw (WOTM_DRAWSTATS): a GL_TIME_ELAPSED query around it, read 3 redraws later (already available)

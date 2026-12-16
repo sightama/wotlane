@@ -3911,13 +3911,14 @@ public:
             if (drawProfOn()) { ++drawProf().batches; drawProf().draws += vs_.draws(); }
             vs_.resetDraws();
         };
-        // GL state change: in the stream it enters the VtxStream queue (in vertex order, without flushing); otherwise right now
-        auto glState = [&](auto &&fn) { if (stream) vs_.state(fn); else fn(); };
+        // GL state change: in the stream it enters the VtxStream queue (in vertex order, without flushing); otherwise right now.
+        // keepsBindings: blending and the depth mask (VtxStream::state)
+        auto glState = [&](auto &&fn, bool keepsBindings = false) { if (stream) vs_.state(fn, keepsBindings); else fn(); };
         auto setBlend = [&](uint8_t b) {
             if (b == curBlend) return;
             curBlend = b;
             curPremul = gsBlendPremul(b);
-            glState([b] { gsBlend(b); });
+            glState([this, b] { vs_.blend(gsBlendOf(b)); }, true);
         };
         int16_t curRef = kGsAlphaRef;   // DrawItem::aref in the shader uniform (same)
         auto setRef = [&](int16_t r) {
@@ -3929,7 +3930,7 @@ public:
         auto setZm = [&](bool on) {
             if (int(on) == curZm) return;
             curZm = int(on);
-            glState([on] { if (on) rlEnableDepthMask(); else rlDisableDepthMask(); });
+            glState([on] { if (on) rlEnableDepthMask(); else rlDisableDepthMask(); }, true);
         };
         auto vColor = [&](uint8_t r, uint8_t g, uint8_t b, uint8_t a) { if (stream) vs_.color(r, g, b, a); else rlColor4ub(r, g, b, a); };
         auto vTex = [&](float u, float v) { if (stream) vs_.texcoord(u, v); else rlTexCoord2f(u, v); };
@@ -4003,9 +4004,9 @@ public:
                     glState([t] { rlTextureParameters(t, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT); rlTextureParameters(t, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT); });
                     clampedId = 0;
                 }
-                if (!wire && dbl) { glState([] { gsBlendDouble(); }); curBlend = kBlendDouble; curPremul = false; }
-                else if (!wire && passK == kSlotOver1) { glState([] { gsBlendOver1(); }); curBlend = kBlendDouble; curPremul = false; }
-                else if (!wire && passK == kSlotOver2) { glState([] { gsBlendOver2(); }); curBlend = kBlendDouble; curPremul = false; }
+                if (!wire && dbl) { glState([this] { vs_.blend(gsBlendDoubleOf()); }, true); curBlend = kBlendDouble; curPremul = false; }
+                else if (!wire && passK == kSlotOver1) { glState([this] { vs_.blend(gsBlendOver1Of()); }, true); curBlend = kBlendDouble; curPremul = false; }
+                else if (!wire && passK == kSlotOver2) { glState([this] { vs_.blend(gsBlendOver2Of()); }, true); curBlend = kBlendDouble; curPremul = false; }
                 // without ABE the GS writes the source color without blending (alpha, with the LOD fade, only counts for the test): luta_hud's
                 // building 133 in cross-fade came out half transparent and showed the building behind it
                 else if (!wire) {
