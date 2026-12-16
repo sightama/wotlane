@@ -14412,6 +14412,21 @@ namespace
         CHECK(m.at("players") == "8" && matchField(m, "bots") == "1,2,3,4,5,6,7");
     }
 
+    // the lobby list counts only the people in a world fight, never its bots: a bots-on fight of one is "1/8" (the front panel
+    // offers Join), not a full "8/8"
+    TEST(world_list_counts_the_fighters_not_the_bots)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 200;
+        RunningServer rs(cfg);
+        LineSocket a, probe;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(worldMatch(a).at("players") == "8");
+        hello(probe, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        probe.sendLine("LIST");
+        CHECK(readUntil(probe, "LOBBY WRLD") == "LOBBY WRLD playing 1/8 open World - Ana watching=0");
+    }
+
     // once the world has no fighter left, the next starter's countdown is back to no bots
     TEST(world_goes_back_to_no_bots_when_its_fighters_leave)
     {
