@@ -152,7 +152,7 @@ if [ -n "$copy_host" ]; then
     set -- --copy-secret-file "$out/copy.secret" --copy-listen "127.0.0.1:$((port + 100))"   # the copy port, on loopback here
 fi
 # shellcheck disable=SC2086
-"$server" --port "$port" --world --world-wait 5 ${world_mods:+--world-mods "$world_mods"} $timing --diag-dir "$out/diag" "$@" \
+"$server" --port "$port" --world --world-bots --world-wait 5 ${world_mods:+--world-mods "$world_mods"} $timing --diag-dir "$out/diag" "$@" \
     --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} ${thin_exit:+--sim-env "WOTM_THIN_EXITAT=$thin_exit"} ${thin_sync:+--sim-env WOTM_THIN_RECORDSYNC=1} \
     >"$out/server.log" 2>&1 &
 pids="$pids $!"

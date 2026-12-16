@@ -51,7 +51,7 @@ const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
 const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 // two watchers at most: the third is refused by the cap
-const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--spectators', '2',
+const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-bots', '--world-wait', '20', '--spectators', '2',
   ...(Number(v.delay) > 0 ? ['--delay', v.delay] : []), ...(rotateS > 0 ? ['--world-rotate', String(rotateS), '--world-vote', '0'] : []), ...v['server-arg']];
 const children = [
   spawn(join(REPO, 'native/net/build/wotm_server'), serverArgs, { stdio: ['ignore', log, log] }),

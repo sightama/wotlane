@@ -265,7 +265,7 @@ namespace wotm_net
         l.bans.clear();
         l.worldCounting = false;
         l.worldStarter = -1;
-        l.worldBotsOff = false;
+        l.worldBotsOff = !cfg_.worldBots;
         l.worldRestarted = false;
         l.worldLastRestart = {};
         l.worldRestartGraceUntil = {};
@@ -1989,7 +1989,7 @@ namespace wotm_net
                         resetWorld(l);
                     else
                     {
-                        l.worldBotsOff = false;
+                        l.worldBotsOff = !cfg_.worldBots;
                         l.worldRestarted = false;
                         l.worldStarter = -1;
                         l.worldReturning.clear();
@@ -2544,7 +2544,7 @@ namespace wotm_net
                     l.worldCounting = false;   // grace holds bots-off for returning fighters; they start a fresh countdown on return
                 else
                 {
-                    l.worldBotsOff = false;
+                    l.worldBotsOff = !cfg_.worldBots;
                     l.worldRestarted = false;
                 }
             }
@@ -4793,7 +4793,7 @@ namespace wotm_net
                 return true;
             }
             l.worldStarter = -1;
-            l.worldBotsOff = false;
+            l.worldBotsOff = !cfg_.worldBots;
             l.worldRestarted = false;
             l.worldReturning.clear();
             l.worldSavedVotes.clear();

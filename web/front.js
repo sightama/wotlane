@@ -109,7 +109,7 @@ function showLobby(code, isOwner, rematch = false) {
   else say(isOwner ? 'Send the code to your friends. Start when everyone is in.' : 'Waiting for the owner to start.');
 }
 
-// the world's Bots toggle button: shown only to the first waiting fighter during an unlocked countdown
+// the world's Enable bots / Disable bots button: shown only to the first waiting fighter during an unlocked countdown
 let worldBotsUi = null;
 function syncWorldBots(w = lastWorld) {
   worldBotsUi?.sync(w, { myName, firstFighter: members.members[0]?.name ?? '', watching: spectating });
@@ -359,7 +359,7 @@ function showMemberStatus() {
       chip.className = `chip ${kind} ${status[kind].level}`;
     }
   }
-  $('lobbyWarnings').replaceChildren(...lobbyWarnings(names, pings, healths, { world: inWorld, canToggleBots: inWorld && !$('worldBots').hidden }).map((text) => Object.assign(document.createElement('li'), { textContent: text })));
+  $('lobbyWarnings').replaceChildren(...lobbyWarnings(names, pings, healths, { world: inWorld, canDisableBots: inWorld && !$('worldBots').hidden && lastWorld?.bots !== false }).map((text) => Object.assign(document.createElement('li'), { textContent: text })));
 }
 
 // Diagnostics: while a match runs, the lobby connection (which stays open) carries a DIAG report every 5 s and a last one when the match

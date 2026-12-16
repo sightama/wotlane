@@ -115,7 +115,7 @@ const exe = join(v.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(v.runtime,
 const iso = readFileSync(join(v.runtime, '.wotm_iso'), 'utf8').trim();
 const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
-const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
+const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-bots', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
   ...(v.clock ? ['--server-clock'] : []),
   ...(v.thin || v['stream-first'] || v['native-stream-first'] || v['member-stream-first'] ? ['--thin-stream'] : []),
   // the copy checks the right-stick bytes the game makes against wotm_orbitturn's (a thin player from the start turns by those)

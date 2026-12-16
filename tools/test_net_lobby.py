@@ -171,7 +171,7 @@ class LobbyTest(unittest.TestCase):
         # takes a watcher once started
         self.server.kill()
         self.server.wait()
-        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-wait', '1'], stdout=subprocess.DEVNULL)
+        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-bots', '--world-wait', '1'], stdout=subprocess.DEVNULL)
         time.sleep(0.3)
         with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a:
             a.join('WRLD', 'Ana', 3)
@@ -188,7 +188,7 @@ class LobbyTest(unittest.TestCase):
         # joiner's reserved seat when its lobby connection goes before its game reaches the fight)
         self.server.kill()
         self.server.wait()
-        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-wait', '1'], stdout=subprocess.DEVNULL)
+        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-bots', '--world-wait', '1'], stdout=subprocess.DEVNULL)
         time.sleep(0.3)
         tool = [sys.executable, str(REPO / 'tools' / 'net_lobby.py'), '--server', f'127.0.0.1:{self.port}', '--build', 'b1']
         ana = subprocess.Popen(tool + ['--code', 'WRLD', '--name', 'Ana', '--monster', '3', '--stay'], stdout=subprocess.PIPE,

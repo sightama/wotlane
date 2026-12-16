@@ -34,7 +34,8 @@ export function canToggleWorldBots(w, { myName = '', firstFighter = '', watching
   return !!(w && !w.fighting && !w.rotating && !watching && w.startIn !== null && !w.botsLocked && firstFighter && firstFighter === myName);
 }
 
-// wires the world waiting card's Bots toggle button to `setBots(nextBots)` and updates its visibility/label/aria-pressed state
+// wires the world waiting card's bots button to `setBots(nextBots)` and updates its visibility and label: Enable bots while the world
+// has none (its default), Disable bots once the starter turned them on
 export function bindWorldBots({ button, isActive, getWorld, setBots, onError }) {
   button.addEventListener('click', async () => {
     if (!isActive()) return;
@@ -51,9 +52,7 @@ export function bindWorldBots({ button, isActive, getWorld, setBots, onError }) 
   return {
     sync(w, state) {
       button.hidden = !isActive() || !canToggleWorldBots(w, state);
-      const on = w?.bots !== false;
-      button.textContent = on ? 'Bots: on' : 'Bots: off';
-      button.setAttribute('aria-pressed', on ? 'true' : 'false');
+      button.textContent = w?.bots === false ? 'Enable bots' : 'Disable bots';
     },
   };
 }
@@ -163,7 +162,7 @@ export function fellBehind(storage, text, now) {
   let last = NaN;
   try { last = Number(storage?.getItem(BEHIND_KEY)); } catch { /* storage refused */ }
   if (Number.isFinite(last) && last > 0 && now - last < BEHIND_RETRY_MS)
-    return { rejoin: false, line: 'Your device fell behind the fight again. Close other apps and tabs, then join again (the first to join an empty world can turn Bots off).' };
+    return { rejoin: false, line: 'Your device fell behind the fight again. Close other apps and tabs, then join again (an empty world starts with bots off).' };
   try { storage?.setItem(BEHIND_KEY, String(now)); } catch { /* storage refused: no cap, a minute's rejoins at most */ }
   return { rejoin: true, line: 'Your device fell behind the fight. Rejoining.' };
 }

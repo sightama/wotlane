@@ -85,6 +85,9 @@ namespace wotm_net
         std::string worldMods = "glass,grow,kills";   // the world's modifiers, canonical list (wotm_modifiers.hpp): low health, growth per kill, kills and deaths counted
         std::string worldBuild;                 // the simulation id the world takes; "" = the first member's, until the world empties
         int worldStartWaitMs = 15000;
+        // whether a world countdown starts with bots on: false seats only the humans unless the countdown starter turns bots on
+        // (SET bots=1); true fills the empty seats with bots unless the starter turns them off
+        bool worldBots = false;
         // the world's stage rotation: each fight lasts worldRotateMs (0: it never rotates and stays on its first stage), then everyone goes back
         // to wait and the next fight is on the next stage of worldStages (stock city numbers, wotm_world_stages.hpp); in the last worldVoteMs
         // of a fight the members vote (VOTE <stage>) and the city with most votes is next, ties and no votes going by the list's order
@@ -521,7 +524,7 @@ namespace wotm_net
             Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
             bool worldCounting = false;
             int worldStarter = -1;              // the fighter that started the countdown (may toggle SET bots=0|1 while waiting; -1 after a restart)
-            bool worldBotsOff = false;          // SET bots=0 during the countdown: seat only the humans, restart on mid-fight JOIN
+            bool worldBotsOff = false;          // bots off for this countdown (!worldBots, or SET bots=0): seat only the humans, restart on mid-fight JOIN
             bool worldRestarted = false;        // true after a bots-off restart until the world empties past grace: locks bots off
             Clock::time_point worldLastRestart{};        // enforces worldRestartCooldownMs between restarts whatever the fighter count
             Clock::time_point worldRestartGraceUntil{};  // holds bots-off and waits for worldReturning before starting a restarted fight

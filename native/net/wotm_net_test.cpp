@@ -6668,6 +6668,7 @@ namespace
         c.world = true;
         c.worldStartWaitMs = 300;
         c.worldMods = "jump";
+        c.worldBots = true;   // most world tests are about bot seats and drop-in; the no-bots default has tests of its own
         return c;
     }
 
@@ -6753,7 +6754,7 @@ namespace
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=glass,grow,kills");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=glass,grow,kills bots=0");
     }
 
     // ---- the world's stage rotation and vote (wotm_world_stages.hpp) ----
@@ -14197,6 +14198,66 @@ namespace
         LineSocket c;
         CHECK(joinWorld(c, cfg.port, "Cy", 7) == "JOINED WRLD");
         CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+    }
+
+    // ---- Global world: no bots unless the countdown starter turns them on (the server's default; --world-bots seats them) ----
+
+    // a world on the server's defaults: the starter's countdown has bots off, and with nobody turning them on the fight seats only
+    // the humans
+    TEST(world_has_no_bots_by_default)
+    {
+        CHECK(!ServerConfig{}.worldBots);
+        ServerConfig cfg = worldConfig();
+        cfg.worldBots = false;
+        cfg.worldStartWaitMs = 250;
+        RunningServer rs(cfg);
+        LineSocket a, probe;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump bots=0");
+        const std::string w = readUntil(a, "WORLD ");
+        CHECK(w.find("bots=0") != std::string::npos && w.find("locked=1") == std::string::npos);
+        const auto m = worldMatch(a);
+        CHECK(m.at("players") == "1" && m.at("monsters") == "3" && !m.count("bots"));
+        hello(probe, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        probe.sendLine("LIST");
+        CHECK(readUntil(probe, "LOBBY WRLD").find("bots=0") != std::string::npos);
+    }
+
+    // the starter enables bots during the countdown: the fight fills the empty seats with bots
+    TEST(world_starter_enables_bots_and_the_fight_fills_its_seats)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldBots = false;
+        cfg.worldStartWaitMs = 400;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=1");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        CHECK(readUntil(a, "WORLD ").find("bots=0") == std::string::npos);
+        const auto m = worldMatch(a);
+        CHECK(m.at("players") == "8" && matchField(m, "bots") == "1,2,3,4,5,6,7");
+    }
+
+    // once the world has no fighter left, the next starter's countdown is back to no bots
+    TEST(world_goes_back_to_no_bots_when_its_fighters_leave)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldBots = false;
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=1");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        a.sendLine("LEAVE");
+        CHECK(readUntil(a, "LEFT") == "LEFT WRLD");
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 1) == "JOINED WRLD");
+        CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump bots=0");
+        CHECK(readUntil(c, "WORLD ").find("bots=0") != std::string::npos);
     }
 
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----

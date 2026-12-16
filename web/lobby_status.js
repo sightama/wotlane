@@ -49,8 +49,9 @@ export function memberStatus(name, pings, healths) {
 
 // `world`: the lobby is the global world, where the server's clock gives each member a delay of its own (docs/ONLINE.md "The server clock"):
 // a slow device or a far ping lags that member only
-// `canToggleBots`: this page's player is the one who can turn bots off (world.js canToggleWorldBots), the only one the hint helps
-export function lobbyWarnings(names, pings, healths, { world = false, canToggleBots = false } = {}) {
+// `canDisableBots`: bots are on and this page's player is the one who can turn them off (world.js canToggleWorldBots), the only one the
+// hint helps
+export function lobbyWarnings(names, pings, healths, { world = false, canDisableBots = false } = {}) {
   const out = [];
   const alone = (name) => `${name} (the others are not slowed)`;
   for (const name of names) {
@@ -58,7 +59,7 @@ export function lobbyWarnings(names, pings, healths, { world = false, canToggleB
       out.push(world ? `${name}: ping ${pings[name]} ms is high, so ${name}'s own input will feel laggy (the others are not slowed).`
         : `${name}: ping ${pings[name]} ms is high, so everyone's input will feel laggy.`);
     const h = own(healths, name);
-    const helps = canToggleBots ? 'Closing other apps and tabs or picking Bots: off helps.' : 'Closing other apps and tabs helps.';
+    const helps = canDisableBots ? 'Closing other apps and tabs or disabling bots helps.' : 'Closing other apps and tabs helps.';
     if (h?.softwareGl)
       out.push(world ? `${name}: this browser draws without the graphics card (hardware acceleration off), so the fight will lag for ${alone(name)}.`
         : `${name}: this browser draws without the graphics card (hardware acceleration off) and would slow the match for everyone.`);

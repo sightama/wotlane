@@ -54,7 +54,7 @@ const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
 const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const children = [
-  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', ...(Number(v.delay) > 0 ? ['--delay', v.delay] : []), ...v['server-arg']], { stdio: ['ignore', log, log] }),
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-bots', '--world-wait', '20', ...(Number(v.delay) > 0 ? ['--delay', v.delay] : []), ...v['server-arg']], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', v.site, '--data', v.data], { stdio: ['ignore', log, log] }),
 ];
 const stop = () => children.forEach((c) => c.kill());
