@@ -473,6 +473,7 @@ constexpr uint32_t kTakeHit = wotm::fn::playTakeHit__12MonsterSoundP7Monster;
 constexpr int kAmbientSlot = 21;      // BANK_AMBIENT: GenAmb_s.bnk (GenAm_ls.bnk in fights of 3 and 4, same sound numbers)
 static uint32_t g_ownBankTypes = 0;   // a bit per game type with a custom that has its own bank
 static bool g_ambientBanks = false;   // some custom has its own common bank
+static bool g_specialBanks = false;   // some custom has its borrowed special's own bank
 static wotm::snd::BankSwaps g_swaps;
 uint32_t loadOwnBank(const wotm::mods::Custom &cu, const std::filesystem::path &file, const char *what)
 {
@@ -490,6 +491,7 @@ uint32_t loadOwnBank(const wotm::mods::Custom &cu, const std::filesystem::path &
 }
 uint32_t ownBank(const wotm::mods::Custom &cu) { return loadOwnBank(cu, cu.bank, "own sound bank"); }
 uint32_t ambientBank(const wotm::mods::Custom &cu) { return loadOwnBank(cu, cu.ambientBank, "own common bank"); }
+uint32_t specialBank(const wotm::mods::Custom &cu) { return loadOwnBank(cu, cu.specialBank, "special's bank"); }
 // The customs' banks, loaded ahead (when the game loads one of its banks, between screens) so a fight's first sound never waits. In
 // Registry::ownBanks order, the same on every PC: a mod bank's handle is its place in that order (Engine::loadModBank).
 static_assert(wotm::mods::kMaxOwnBanks == wotm::snd::kModBanks, "the registry refuses the banks the engine has no room for");
@@ -502,11 +504,24 @@ void preloadOwnBanks()
     for (const wotm::mods::OwnBank &b : wotm::mods::Registry::get().ownBanks())
     {
         const wotm::mods::Custom &cu = *b.custom;
-        if (b.common && ambientBank(cu))
+        if (b.kind == wotm::mods::OwnBank::Common && ambientBank(cu))
             g_ambientBanks = true;
-        else if (!b.common && wotm::snd::monsterBankSlot(uint32_t(cu.type)) >= 0 && ownBank(cu))
+        else if (b.kind == wotm::mods::OwnBank::Sound && wotm::snd::monsterBankSlot(uint32_t(cu.type)) >= 0 && ownBank(cu))
             g_ownBankTypes |= 1u << cu.type;
+        else if (b.kind == wotm::mods::OwnBank::Special && wotm::snd::monsterBankSlot(uint32_t(cu.special)) >= 0 && specialBank(cu))
+            g_specialBanks = true;
     }
+}
+// The borrowed special's bank of custom m (Custom::specialBank) into the special's owner's entry: the special plays its sounds from
+// that type's bank, which is only loaded with that monster in the fight
+bool swapSpecialBankFor(uint8_t *rdram, uint32_t m, wotm::snd::BankSwaps::Swap &s)
+{
+    if (!m || !g_specialBanks)
+        return false;
+    const wotm::mods::Custom *cu = wotmCustomOwnFiles(rdram, m);
+    const int slot = cu && !cu->specialBank.empty() ? wotm::snd::monsterBankSlot(uint32_t(cu->special)) : -1;
+    const uint32_t want = slot >= 0 ? specialBank(*cu) : 0u;
+    return want && g_swaps.swap(rdram, wotm::sym::gSoundBanks, slot, want, s);
 }
 // Monster m's own bank into its type's entry, or the game's back inside another's swap
 bool swapBankFor(uint8_t *rdram, uint32_t m, wotm::snd::BankSwaps::Swap &s)
@@ -543,7 +558,7 @@ PS2Runtime::RecompiledFunction g_soundOrig = nullptr;
 template <uint32_t A, int Owner>
 void ownBankHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
-    if (ctx->pc != A || (!g_ownBankTypes && !g_ambientBanks))
+    if (ctx->pc != A || (!g_ownBankTypes && !g_ambientBanks && !g_specialBanks))
     {
         g_soundOrig<A>(rdram, ctx, rt);
         return;
@@ -564,9 +579,10 @@ void ownBankHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         m = monsterById(rdram, FAST_READ32(self - kWeaponSound + kWeaponOwner));
     else
         m = FAST_READ32(self - kBugSound + kBugOwner);
-    wotm::snd::BankSwaps::Swap s1, s2, s3;
-    const bool a = swapBankFor(rdram, m, s1), b = swapBankFor(rdram, attacker, s2), c = swapAmbientBankFor(rdram, m, s3);
-    if (!a && !b && !c)
+    wotm::snd::BankSwaps::Swap s1, s2, s3, s4;
+    const bool a = swapBankFor(rdram, m, s1), b = swapBankFor(rdram, attacker, s2), c = swapAmbientBankFor(rdram, m, s3),
+               d = swapSpecialBankFor(rdram, m, s4);
+    if (!a && !b && !c && !d)
     {
         g_soundOrig<A>(rdram, ctx, rt);
         return;
@@ -574,6 +590,7 @@ void ownBankHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     const uint32_t ra = getRegU32(ctx, 31);
     g_soundOrig<A>(rdram, ctx, rt);
     wotmFinishGuestCall(rdram, ctx, rt, ra);   // the swap holds to the end, even with the function paused midway
+    g_swaps.unswap(rdram, wotm::sym::gSoundBanks, s4);
     g_swaps.unswap(rdram, wotm::sym::gSoundBanks, s3);
     g_swaps.unswap(rdram, wotm::sym::gSoundBanks, s2);
     g_swaps.unswap(rdram, wotm::sym::gSoundBanks, s1);
