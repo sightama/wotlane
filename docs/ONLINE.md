@@ -434,7 +434,10 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   until a player takes it, then respawns at a start point (`native/runtime/wotm_world.inc`). A joiner takes a free seat 5 to N with
   drop-in, with no restart, and a copy host that connects mid-fight starts the copy as in any drop-in fight; a joiner below wire 13 is
   refused (`world-busy`, reload). Seats 2 to 4 stay parked (game players never change hands), so a solo start takes at most 1 + 4
-  humans on 8 seats, 1 + 12 with `--players 16`. Design: `docs/investigacoes/2026-12-07/world-bots-off/README.md` section 4.
+  humans on 8 seats, 1 + 12 with `--players 16`. A starter (seats 1 to 4) who leaves or whose page reloads gives its seat back to the
+  bot mark and it parks; the reloaded page comes back as a joiner and takes a free seat from 5 up (`world-busy` when every one is
+  held), never its old seat. Design: `docs/investigacoes/2026-12-07/world-bots-off/README.md` section 4; offline checks:
+  `sh tools/park_selftest.sh`.
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its
   match being made; then every member gets `WORLD WRLD rotating stage=<city> next=<city>`, is refused out of the match (`Reject`
   `world-rotating next=<city> ...`) and leaves the world's lobby (`LEFT WRLD`), and the empty world starts over on `next`. The cities are
