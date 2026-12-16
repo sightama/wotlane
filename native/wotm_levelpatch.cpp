@@ -26,7 +26,7 @@
 // ("Stage objects", "Stage collision"); tools/lvl.py patch applies the same patch to the disc's image, in the same order and with the
 // same arithmetic, and checks the collision of the result. New nodes (a ROTATE in place of a TRANSLATE that turns, a GROUP holding the
 // original and its copies, each copy's cloned spine with the animation state of its animated parts, rewritten actions, the ANIM_MGR
-// that registers the cloned CHAR_INSTANCEs, collision paths and cell list nodes) go to the arena (kArena), cleared on every load. Each
+// that registers the cloned CHAR_INSTANCEs, collision paths and cell list nodes) go to the arena (kArena, or kBigArena behind the big-map gate: arenaFor), cleared on every load. Each
 // entry checks what it may take from the arena and from the 1024 Interactives before it writes; one that does not fit is skipped whole.
 //
 // Determinism: what this file computes reaches guest RAM in network matches, so every build and machine must write the same bits. It is
@@ -65,7 +65,7 @@ constexpr uint32_t kId2Max = 0x7FF;            // ActAnim::ids.anim and _hierhea
 constexpr uint16_t kActAnimMonster = 0x1800;   // ACTANIM_PLAYER | ACTANIM_AI: the target is a monster
 bool cbOp(uint32_t o) { return o <= 4 || o == 6 || o == 11 || o == 17 || o == 30 || o == 40 || o == 41; }
 constexpr uint32_t kPickupLo = 0x12C0, kPickupHi = 0x13EC, kExclLo = 0x7D0, kExclHi = 0x898, kKeepLo = 0x1A90, kKeepHi = 0x1B58;
-constexpr int64_t kInteractives = 1024, kInteractiveSpare = 32;   // Interactives::s_dbInteractive, unchecked; spare for monsters etc.
+constexpr int64_t kInteractiveSpare = 32;   // Interactives::s_dbInteractive (kInteractives, unchecked): spare for monsters etc.
 // Actions (ActionDispatch.cpp, lvl.py GLOBAL_ACTS/DOMINO_OFF): ANIM, RUNSCRIPT and GENERICEVENT act on a fixed part of the stage (a copy
 // drops them); DelayAction::doIt ignores type 6 (what a DOMINO whose target was deleted becomes)
 bool globalAct(uint32_t t) { return t == 2 || t == 12 || t == 14; }
@@ -359,6 +359,9 @@ bool segInPoly(const V3 &a, const V3 &b, const std::vector<P2> &poly, double mar
 struct Stage
 {
     uint8_t *ram;
+    uint32_t ramMask = kRamMask;           // the guest RAM `ram` holds, less one (Options::ramSize)
+    Arena ar{kArena, kArenaEnd};           // the arena this load writes (arenaFor)
+    int64_t interCap = kInteractives;      // the Interactives the copies and props may fill
     uint32_t hi = kNgpCeiling, arenaTop = kArena;
     std::vector<uint32_t> roots;
     std::unordered_map<uint32_t, std::vector<uint32_t>> parents;
@@ -382,16 +385,16 @@ struct Stage
     std::vector<uint32_t> animAdded;                     // cloned CHAR_INSTANCEs not in the ANIM_MGR yet
     std::vector<uint32_t> hpNodes;                       // the DESTRUCTIBLEs "hp" changed (WOTM_LEVELPATCH_HP checks their health in the game)
 
-    uint32_t u32(uint32_t a) const { uint32_t v; std::memcpy(&v, ram + (a & kRamMask), 4); return v; }
-    uint16_t u16(uint32_t a) const { uint16_t v; std::memcpy(&v, ram + (a & kRamMask), 2); return v; }
+    uint32_t u32(uint32_t a) const { uint32_t v; std::memcpy(&v, ram + (a & ramMask), 4); return v; }
+    uint16_t u16(uint32_t a) const { uint16_t v; std::memcpy(&v, ram + (a & ramMask), 2); return v; }
     int16_t s16(uint32_t a) const { return int16_t(u16(a)); }
-    uint8_t u8(uint32_t a) const { return ram[a & kRamMask]; }
-    double f32(uint32_t a) const { float v; std::memcpy(&v, ram + (a & kRamMask), 4); return v; }
-    void w32(uint32_t a, uint32_t v) { guestmem::put<uint32_t>(ram, a & kRamMask, v); }
-    void w16(uint32_t a, uint16_t v) { guestmem::put<uint16_t>(ram, a & kRamMask, v); }
-    void wf32(uint32_t a, double v) { guestmem::put<float>(ram, a & kRamMask, float(v)); }
-    void copyBytes(uint32_t dst, uint32_t src, uint32_t n) { guestmem::move(ram, dst & kRamMask, src & kRamMask, n); }
-    bool ok(uint32_t a, uint32_t n = 4) const { return (a >= kBase && a + n <= hi) || (a >= kArena && a + n <= arenaTop); }
+    uint8_t u8(uint32_t a) const { return ram[a & ramMask]; }
+    double f32(uint32_t a) const { float v; std::memcpy(&v, ram + (a & ramMask), 4); return v; }
+    void w32(uint32_t a, uint32_t v) { guestmem::put<uint32_t>(ram, a & ramMask, v); }
+    void w16(uint32_t a, uint16_t v) { guestmem::put<uint16_t>(ram, a & ramMask, v); }
+    void wf32(uint32_t a, double v) { guestmem::put<float>(ram, a & ramMask, float(v)); }
+    void copyBytes(uint32_t dst, uint32_t src, uint32_t n) { guestmem::move(ram, dst & ramMask, src & ramMask, n); }
+    bool ok(uint32_t a, uint32_t n = 4) const { return (a >= kBase && a + n <= hi) || (a >= ar.base && a + n <= arenaTop); }
     uint32_t op(uint32_t n) const { return u32(n) & 63; }
     uint32_t ident(uint32_t n) const { return u32(n) >> 18; }
     void setPtr(uint32_t slot, uint32_t target) { w32(slot, (u32(slot) & ~kMask) | target); }
@@ -399,17 +402,17 @@ struct Stage
     uint32_t alloc(uint32_t size, uint32_t align = 4)
     {
         const uint32_t a = (arenaTop + align - 1) & ~(align - 1);
-        if (a + size > kArenaEnd) throw PatchError("the 4 MB arena is full");
+        if (a + size > ar.end) throw PatchError(fmt("the %u MB arena is full", (ar.end - ar.base) >> 20));
         guestmem::fill(ram, arenaTop, 0, a + size - arenaTop);   // the alignment gap too: every byte under the top is the same on every peer
         arenaTop = a + size;
-        stats["arena bytes"] = int(arenaTop - kArena);
+        stats["arena bytes"] = int(arenaTop - ar.base);
         return a;
     }
     // Gives back what the arena took since its top was `top` (an entry refused after its first allocation)
     void rollback(uint32_t top)
     {
         arenaTop = top;
-        stats["arena bytes"] = int(arenaTop - kArena);
+        stats["arena bytes"] = int(arenaTop - ar.base);
     }
 
     // Child pointers the way dbsTraverse goes down, plus the DESTRUCTIBLE's states and the CONTROL's two children (lvl.py child_slots)
@@ -1210,7 +1213,7 @@ struct Stage
     }
 
     // ------------------------------------------------------------------ deep copy (MODS.md, "Under the hood"; lvl.py, same names)
-    uint32_t arenaFree() const { return kArenaEnd - arenaTop; }
+    uint32_t arenaFree() const { return ar.end - arenaTop; }
     int stat(const std::string &k) const { const auto it = stats.find(k); return it == stats.end() ? 0 : it->second; }
     // Bytes the copy clones of node n; 0 = an op of unknown size (or with more children than childSlots walks)
     uint32_t nodeSize(uint32_t n) const
@@ -1714,9 +1717,9 @@ struct Stage
         std::unordered_map<uint32_t, Weight> wm;
         weigh(h, wm);
         const int64_t need = int64_t(places.size()) * (wm[h].load + wm[h].deb);
-        if (interUsed + need > kInteractives)
+        if (interUsed + need > interCap)
             throw PatchError(fmt("copy of %07x: %zu copies take %lld interactives, %lld of %lld are taken", h, places.size(), (long long)need,
-                                 (long long)interUsed, (long long)kInteractives));
+                                 (long long)interUsed, (long long)interCap));
         interUsed += need;
         const uint32_t p = parentOf(h);
         const M4 before = world(h, false);
@@ -2076,7 +2079,7 @@ struct Stage
         {
             const std::array<int64_t, 3> b = interactives();
             log.push_back(fmt("interactives: %lld of %lld before the patch, %lld after (%lld taken at load, %lld debris pickups at most, "
-                              "%lld spare)", (long long)(interBefore[0] + interBefore[1] + interBefore[2]), (long long)kInteractives,
+                              "%lld spare)", (long long)(interBefore[0] + interBefore[1] + interBefore[2]), (long long)interCap,
                               (long long)(b[0] + b[1] + b[2]), (long long)b[0], (long long)b[1], (long long)b[2]));
             interUsed = b[0] + b[1] + b[2];   // the count by entry is an upper bound (a copy reached twice); the props start here
         }
@@ -2963,7 +2966,7 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
                         throw PatchError(fmt("model %s: slot %u without a texture in prop.json", name.c_str(), slot));
                 }
             const uint32_t at = st.alloc(uint32_t(pm.ngp.size()), 0x80), delta = at - kBase;
-            guestmem::copy(st.ram, at & kRamMask, pm.ngp.data(), pm.ngp.size());
+            guestmem::copy(st.ram, at & st.ramMask, pm.ngp.data(), pm.ngp.size());
             st.w32(at + 4, st.u32(at + 4) + delta);
             for (uint32_t off : pm.ptr[0]) st.w32(at + off, st.u32(at + off) + delta);
             for (uint32_t off : pm.ptr[1])
@@ -3034,7 +3037,7 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
                         for (const std::vector<uint8_t> &b : blobs)
                         {
                             const uint32_t em = st.alloc(0xB0, 16);
-                            guestmem::copy(st.ram, em & kRamMask, b.data(), b.size());
+                            guestmem::copy(st.ram, em & st.ramMask, b.data(), b.size());
                             all.push_back(em);
                         }
                         const uint32_t gr = st.alloc(0x20 + 4 * uint32_t(all.size()), 16);
@@ -3102,8 +3105,8 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
                 if (dstr)
                 {
                     cost += 0x10 + 15 + 0xC + 12 * nSt + 15 + smokeCost;
-                    if (st.interUsed + 1 > kInteractives)
-                        bad = fmt("the stage has no Interactives slot left (%lld of %lld taken)", (long long)st.interUsed, (long long)kInteractives);
+                    if (st.interUsed + 1 > st.interCap)
+                        bad = fmt("the stage has no Interactives slot left (%lld of %lld taken)", (long long)st.interUsed, (long long)st.interCap);
                 }
                 std::vector<std::vector<uint32_t>> full;
                 for (const std::vector<uint32_t> &c0 : instChains)
@@ -3261,7 +3264,7 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
     for (const std::string &s : summary) sum += (sum.empty() ? "" : ", ") + s;
     st.log.push_back(fmt("props: %s; %u bytes of the arena", sum.c_str(), st.arenaTop - start));
     st.log.push_back(fmt("interactives: %lld of %lld with the props (%lld destructible props, one slot each)", (long long)st.interUsed,
-                         (long long)kInteractives, (long long)(st.interUsed - iuStart)));
+                         (long long)st.interCap, (long long)(st.interUsed - iuStart)));
 }
 struct RawRam
 {
@@ -3332,6 +3335,12 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
 {
     Result r;
     Stage st{ram};
+    const uint32_t ramSize = opt.ramSize ? opt.ramSize : kRamMask + 1u;
+    st.ar = arenaFor(opt.bigMap, ramSize);
+    st.arenaTop = st.ar.base;
+    st.ramMask = ramSize - 1u;
+    st.interCap = st.ar.base == kBigArena ? kBigInteractives : kInteractives;
+    r.arena = r.arenaTop = st.ar.base;
     if (!st.load())
         return r;
     r.loaded = true;
@@ -3377,7 +3386,7 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     r.hpNodes = st.hpNodes;
     r.arenaTop = st.arenaTop;
     // the rest of the top's 4 KB page: the rollback snapshot and the state hash take the arena by whole pages
-    if (const uint32_t page = (r.arenaTop + 0xFFFu) & ~0xFFFu; r.arenaTop > kArena && page > r.arenaTop)
+    if (const uint32_t page = (r.arenaTop + 0xFFFu) & ~0xFFFu; r.arenaTop > st.ar.base && page > r.arenaTop)
         guestmem::fill(ram, r.arenaTop, 0, page - r.arenaTop);
     return r;
 }

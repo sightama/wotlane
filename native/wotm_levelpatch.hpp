@@ -23,6 +23,19 @@ constexpr uint32_t kNgpCeiling = 0x1F10000u;   // end of the region of the stage
 // layout (wotm_bigfight.hpp kSpillMargin), so its load reaches the arena exactly when the games' does. The runtime refuses a patch when the
 // stage's loads reach it.
 constexpr uint32_t kArenaSize = 0x400000u, kArena = 0x3BFE000u - kArenaSize, kArenaEnd = kArena + kArenaSize;
+// The big arena: 16 MB above the 64 MB layout, ending at the super map's moved tables (wotm_bigmap.hpp kBase = 0x7E00000), used only
+// while the big-map gate is active on a runtime with the RAM (the 128 MB server copy). Spilled files stop under it (wotm_bigfight.hpp
+// kSpillLimit). docs/investigacoes/2026-12-16/supermap-phase2-arena/README.md
+constexpr uint32_t kBigArenaSize = 0x1000000u, kBigArenaEnd = 0x7E00000u, kBigArena = kBigArenaEnd - kBigArenaSize;
+// The Interactives table's slots the copies and props may fill: the game's 1024, or the moved table's 2048 behind the gate
+// (wotm_bigmap.hpp kInteractiveSlots)
+constexpr int64_t kInteractives = 1024, kBigInteractives = 2048;
+struct Arena { uint32_t base, end; };
+// The arena a patch writes: the big one when the gate is active and `ramSize` (the runtime's guest RAM) holds it, else the 4 MB one
+constexpr Arena arenaFor(bool bigMap, uint32_t ramSize)
+{
+    return bigMap && ramSize >= kBigArenaEnd ? Arena{kBigArena, kBigArenaEnd} : Arena{kArena, kArenaEnd};
+}
 
 // The traffic and pedestrian path nets (PathNet::fodder and ::ped) in guest RAM, which the patch cuts around each moved, turned or
 // copied collision box; 0 = no net
@@ -59,6 +72,8 @@ struct Options
     bool pedReport = false;   // emit pedReport even when the patch has no "peds" (WOTM_LEVELPATCH=2)
     Nets nets;
     PropEnv props;
+    bool bigMap = false;                    // the big-map gate is active for this load (the big arena and 2048 Interactives, arenaFor)
+    uint32_t ramSize = 0;                   // the guest RAM `ram` holds, a power of two (0: the build's, guestmem::kRamMask + 1)
 };
 
 struct Result
@@ -71,6 +86,7 @@ struct Result
     std::vector<uint32_t> wraps;            // the GROUPs the copies made: child 0 is the original, the others its copies
     std::vector<uint32_t> hpNodes;          // the DESTRUCTIBLEs "hp" set
     std::vector<OwnTex> ownTex;             // own textures placed by "props" (for wotmPropTexture)
+    uint32_t arena = kArena;                // the arena this load used (arenaFor)
     uint32_t arenaTop = kArena;             // the arena's first free byte
 };
 
@@ -80,7 +96,7 @@ std::vector<uint32_t> loadedTexIds(const uint8_t *ram);
 uint32_t maxLoadedTexId(const uint8_t *ram);
 
 // Applies `patch` (a parsed levels/<STAGE>.json) to the stage image at kBase in `ram` (the runtime's guest RAM, or a buffer of the
-// 64 MB layout in the tests). Allocations start at kArena; every byte from kArena to the end of arenaTop's 4 KB page is written
+// 64 MB layout in the tests). Allocations start at the arena (arenaFor); every byte from it to the end of arenaTop's 4 KB page is written
 // (zero where no node is), so what an earlier load left there never shows; the bytes past that page are left as they were. Never
 // throws: a refused part is a log line.
 Result apply(uint8_t *ram, const json::Value &patch, const Options &opt = {});

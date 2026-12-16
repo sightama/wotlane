@@ -64,20 +64,23 @@ int main(int argc, char **argv)
 {
     if (argc < 4)
     {
-        std::fprintf(stderr, "usage: levelpatch_apply <image.bin> <patch.json> <out prefix> [--fodder <bin>] [--ped <bin>] [--props-meta <json>]\n"
+        std::fprintf(stderr, "usage: levelpatch_apply <image.bin> <patch.json> <out prefix> [--fodder <bin>] [--ped <bin>] [--props-meta <json>] [--big]\n"
                              "  image.bin: the stage image as linked at 0xA00000 (tools/levelpatch_golden.py writes it)\n"
-                             "  writes <prefix>image.bin (same size), <prefix>arena.bin (0x%X up to the arena's top) and <prefix>log.txt\n",
-                     wotm::levelpatch::kArena);
+                             "  writes <prefix>image.bin (same size), <prefix>arena.bin (0x%X up to the arena's top) and <prefix>log.txt\n"
+                             "  --big: a 128 MB RAM with the big-map gate active (the arena at 0x%X, 2048 Interactives)\n",
+                     wotm::levelpatch::kArena, wotm::levelpatch::kBigArena);
         return 2;
     }
     namespace lp = wotm::levelpatch;
     std::string fodderPath, pedPath, propsMetaPath;
+    bool big = false;
     for (int i = 4; i < argc; ++i)
     {
         const std::string a = argv[i];
         if (a == "--fodder" && i + 1 < argc) fodderPath = argv[++i];
         else if (a == "--ped" && i + 1 < argc) pedPath = argv[++i];
         else if (a == "--props-meta" && i + 1 < argc) propsMetaPath = argv[++i];
+        else if (a == "--big") big = true;
         else { std::fprintf(stderr, "levelpatch_apply: unknown argument %s\n", a.c_str()); return 2; }
     }
     const std::vector<uint8_t> image = readFile(argv[1]);
@@ -94,9 +97,11 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "levelpatch_apply: %s: %s\n", argv[2], err.c_str());
         return 1;
     }
-    std::vector<uint8_t> ram(64u << 20);
+    std::vector<uint8_t> ram(size_t(big ? 128u : 64u) << 20);
     std::copy(image.begin(), image.end(), ram.begin() + lp::kBase);
     lp::Options opt;
+    opt.bigMap = big;
+    opt.ramSize = uint32_t(ram.size());
     if (!fodderPath.empty())
     {
         const std::vector<uint8_t> d = readFile(fodderPath);
@@ -151,7 +156,7 @@ int main(int argc, char **argv)
     for (const std::string &l : r.log)
         log += l + "\n";
     bool ok = writeFile(prefix + "image.bin", ram.data() + lp::kBase, image.size()) &&
-              writeFile(prefix + "arena.bin", ram.data() + lp::kArena, r.arenaTop - lp::kArena) &&
+              writeFile(prefix + "arena.bin", ram.data() + r.arena, r.arenaTop - r.arena) &&
               writeFile(prefix + "log.txt", reinterpret_cast<const uint8_t *>(log.data()), log.size());
     if (ok && opt.nets.fodder)
         ok = writeFile(prefix + "fodder.bin", ram.data() + kFodderNet, kNetBytes);
