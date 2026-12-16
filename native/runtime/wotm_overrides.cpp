@@ -3531,6 +3531,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     wotmTrainingInstall(runtime);   // last: the outermost hook on update/takeHit/takeDamage (sees the damage the cheats let through)
     wotmLevelReloadInstall(runtime);   // offline only: F10 / WOTM_LEVELRELOAD stage reload and WOTM_SPAWN
     wotm_bigfight::install(runtime);   // after the 64 MB loader and the other hooks on the loaders and the file accessors: it wraps theirs
+    wotm_bigmap::install(runtime);     // a super map stage goes on past the PS2's 4 MB of resident texture VRAM
     wotmArcadeInstall(runtime);   // after everything: its userintMain is outside the WOTM_MATCH's
     wotmLmsInstall(runtime);      // after the arcade: its end-of-fight hooks are outside the arcade's
     wotmTrigCheckInstall(runtime);
