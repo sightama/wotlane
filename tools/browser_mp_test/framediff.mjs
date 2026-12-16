@@ -9,8 +9,9 @@ const USAGE = `usage: node tools/browser_mp_test/framediff.mjs <A> <B> [--png DI
                  (drawbench.mjs --frameshots writes <variant>_<round>_...; a native run writes frameshot_... in its folder)
   --png DIR      writes a_<A prefix>_<frame>.png, b_<B prefix>_<frame>.png and diff_<frame>.png (the difference times 8) for each pair
   --max-over8 N  exit 1 when a pair has more than N pixels over 8 levels apart (default 0)
-Pairs the captures by frame asked. A pair whose frames drawn differ (the presentation skipped a different frame) is reported and not
-compared. Exit 1 also when a set is empty or a frame asked is in only one set.`;
+Pairs the captures by frame asked and prints how many pairs it compared. A pair whose frames drawn differ (the presentation skipped a
+different frame) is reported and not compared. Exit 1 also when a set is empty, a frame asked is in only one set, a pair's sizes differ
+(the two runs were not set up alike) or no pair was compared.`;
 
 const args = process.argv.slice(2);
 if (args.includes('-h') || args.includes('--help')) { console.log(USAGE); process.exit(0); }
@@ -31,16 +32,16 @@ function captures(set) {
 }
 
 const [A, B] = args.map(captures);
-let bad = 0;
+let bad = 0, pairs = 0, compared = 0;
 if (!A.size || !B.size) { console.error(`no captures in ${!A.size ? args[0] : args[1]}`); process.exit(1); }
 if (pngDir) mkdirSync(pngDir, { recursive: true });
 for (const want of [...new Set([...A.keys(), ...B.keys()])].sort((x, y) => x - y)) {
   const a = A.get(want), b = B.get(want);
   if (!a || !b) { console.log(`frame ${want}: only in ${a ? args[0] : args[1]}`); ++bad; continue; }
-  if (a.frame !== b.frame || a.w !== b.w || a.h !== b.h) {
-    console.log(`frame ${want}: not compared, drawn ${a.frame} ${a.w}x${a.h} against ${b.frame} ${b.w}x${b.h}`);
-    continue;
-  }
+  ++pairs;
+  if (a.w !== b.w || a.h !== b.h) { console.log(`frame ${want}: sizes differ, ${a.w}x${a.h} against ${b.w}x${b.h}`); ++bad; continue; }
+  if (a.frame !== b.frame) { console.log(`frame ${want}: not compared, drawn ${a.frame} against ${b.frame}`); continue; }
+  ++compared;
   const ra = readFileSync(a.path), rb = readFileSync(b.path);
   const d = diffRgba(ra, rb, a.w, a.h);
   const pct = (n) => `${n} (${(100 * n / d.pixels).toFixed(3)}%)`;
@@ -60,4 +61,5 @@ for (const want of [...new Set([...A.keys(), ...B.keys()])].sort((x, y) => x - y
     writeFileSync(join(pngDir, `diff_${want}.png`), encodePng(diff, a.w, a.h));
   }
 }
-process.exit(bad ? 1 : 0);
+console.log(`compared ${compared} of ${pairs} frames`);
+process.exit(bad || !compared ? 1 : 0);

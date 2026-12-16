@@ -1,8 +1,12 @@
 // ABOUTME: Tests for lib/framediff.mjs: two raw RGBA frames compared (pixels that differ, over 2 and over 8 levels, the worst channel,
-// ABOUTME: the box around them, alpha apart) and a frame written as a PNG. Run: node --test tools/browser_mp_test/test/
+// ABOUTME: the box around them, alpha apart), a frame written as a PNG and framediff.mjs's exit code. Run: node --test tools/browser_mp_test/test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { diffRgba, encodePng, parseFrameName } from '../lib/framediff.mjs';
 
 const frame = (w, h, fill = 10) => new Uint8Array(w * h * 4).fill(fill);
@@ -43,4 +47,43 @@ test('a frame file name: the frame asked, the frame drawn and the size', () => {
   assert.deepEqual(parseFrameName('base_1_600_604_1280x720.rgba'), { prefix: 'base_1', want: 600, frame: 604, w: 1280, h: 720 });
   assert.deepEqual(parseFrameName('frameshot_300_300_844x390.rgba'), { prefix: 'frameshot', want: 300, frame: 300, w: 844, h: 390 });
   assert.equal(parseFrameName('notes.txt'), null);
+});
+
+// framediff.mjs on two capture sets written to a fresh folder: [{set, want, frame, w, h, fill}] -> its exit code and output
+function cli(captures) {
+  const dir = mkdtempSync(join(tmpdir(), 'framediff-'));
+  for (const c of captures) writeFileSync(join(dir, `${c.set}_${c.want}_${c.frame}_${c.w}x${c.h}.rgba`), frame(c.w, c.h, c.fill ?? 10));
+  const r = spawnSync(process.execPath, [new URL('../framediff.mjs', import.meta.url).pathname, join(dir, 'a'), join(dir, 'b')], { encoding: 'utf8' });
+  return { code: r.status, out: r.stdout + r.stderr };
+}
+
+test('the CLI: alike pairs pass and say how many were compared', () => {
+  const r = cli([{ set: 'a', want: 5, frame: 5, w: 2, h: 2 }, { set: 'b', want: 5, frame: 5, w: 2, h: 2 }]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /compared 1 of 1 frames/);
+});
+
+test('the CLI: pixels over 8 levels apart fail', () => {
+  const r = cli([{ set: 'a', want: 5, frame: 5, w: 2, h: 2 }, { set: 'b', want: 5, frame: 5, w: 2, h: 2, fill: 30 }]);
+  assert.equal(r.code, 1, r.out);
+});
+
+test('the CLI: captures of different sizes fail (the runs were not set up alike)', () => {
+  const r = cli([{ set: 'a', want: 5, frame: 5, w: 2, h: 2 }, { set: 'b', want: 5, frame: 5, w: 3, h: 3 }]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /sizes differ/);
+});
+
+test('the CLI: a pair drawn at different frames is reported, and a run that compared nothing fails', () => {
+  const r = cli([{ set: 'a', want: 20, frame: 20, w: 2, h: 2 }, { set: 'b', want: 20, frame: 21, w: 2, h: 2 }]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /drawn 20 against 21/);
+  assert.match(r.out, /compared 0 of 1 frames/);
+});
+
+test('the CLI: a pair drawn at different frames next to one compared passes and shows the count', () => {
+  const r = cli([{ set: 'a', want: 5, frame: 5, w: 2, h: 2 }, { set: 'b', want: 5, frame: 5, w: 2, h: 2 },
+                 { set: 'a', want: 20, frame: 20, w: 2, h: 2 }, { set: 'b', want: 20, frame: 21, w: 2, h: 2 }]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /compared 1 of 2 frames/);
 });
