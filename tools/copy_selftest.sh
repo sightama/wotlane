@@ -8,7 +8,7 @@ usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
                               [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--stay-thin]
-                              [--drop-promote] [--host-after <s>] [--lag-member <frame>] [--world-mods <list>] [--member-env NAME=value]...
+                              [--drop-promote] [--host-after <s>] [--lag-member <frame>] [--park] [--world-mods <list>] [--member-env NAME=value]...
                               [--joiner-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
@@ -27,6 +27,8 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 on-demand copy VM does once the first press wakes it: the fight starts with no copy (on the clock all the same), the
                 late host starts its copy from a member's state, and the copy referees once its hashes hold the room's. Checks
                 those steps and prints when each came; a copy seeded from a member's state reports no Score
+  --park        a bots-off fight with parked seats (wotm_server --world-park-seats; implies --clock): checks the games got
+                WOTM_NETPARK, the free seats parked from the first frame, a joiner took a seat with no restart and it unparked
   --lag-member  with 2 members (implied): Bia joins able to be demoted (--stream-first: promote=1 demote=1) and her game burns 60 ms
                 a frame for 180 fight frames from this one (WOTM_FRAMESPIN), so she falls behind the clock; checks that she was
                 demoted to the copy's stream of her seat instead of taken out (implies --thin and --clock)
@@ -60,7 +62,7 @@ EOF
 }
 
 members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= drop_promote= repair= world_mods= member_env= joiner_env= out=
-host_after= lag_member=
+host_after= lag_member= park=
 while [ $# -gt 0 ]; do
     case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--host-after|--lag-member|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
@@ -83,6 +85,7 @@ while [ $# -gt 0 ]; do
         --repair) repair=1; shift ;;
         --host-after) host_after=$2 copy_host=1 clock=1; shift 2 ;;
         --lag-member) lag_member=$2 members=2 thin=1 clock=1; shift 2 ;;
+        --park) park=1 clock=1; shift ;;
         --world-mods) world_mods=$2; shift 2 ;;
         --member-env)
             case $2 in   # the last pattern: no "=" in it
@@ -138,6 +141,8 @@ timing="--delay 3"   # lockstep with a fixed delay of 3 frames; on the clock eac
 [ -z "$clock" ] || timing="--server-clock"
 [ -z "$thin" ] || timing="$timing --thin-stream"
 [ -z "$drop_promote" ] || timing="$timing --test-drop-promote"
+bots=--world-bots   # bots on (the checks below seat a joiner in a bot's seat); a parked fight is a bots-off one
+[ -z "$park" ] || timing="$timing --world-park-seats" bots=
 # the copy's files: given to the server, or with --copy-host to the copy host (the server then gets the secret and its copy port)
 set -- --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out"
 if [ -n "$copy_host" ]; then
@@ -152,7 +157,7 @@ if [ -n "$copy_host" ]; then
     set -- --copy-secret-file "$out/copy.secret" --copy-listen "127.0.0.1:$((port + 100))"   # the copy port, on loopback here
 fi
 # shellcheck disable=SC2086
-"$server" --port "$port" --world --world-bots --world-wait 5 ${world_mods:+--world-mods "$world_mods"} $timing --diag-dir "$out/diag" "$@" \
+"$server" --port "$port" --world $bots --world-wait 5 ${world_mods:+--world-mods "$world_mods"} $timing --diag-dir "$out/diag" "$@" \
     --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} ${thin_exit:+--sim-env "WOTM_THIN_EXITAT=$thin_exit"} ${thin_sync:+--sim-env WOTM_THIN_RECORDSYNC=1} \
     >"$out/server.log" 2>&1 &
 pids="$pids $!"
@@ -278,6 +283,15 @@ if [ -n "$host_after" ]; then
     check "the member-seeded copy's kills and deaths were not heard" "$(no_if 'event=score' "$out"/diag/*)"
 else
     check "the copy reported the kills and deaths (Score)" "$(yes_if 'event=score' "$out"/diag/*)"
+fi
+if [ -n "$park" ]; then
+    check "the members' fight parks its free seats (WOTM_NETPARK)" "$(yes_if '^WOTM_NETPARK=1' "$out/Ana.env")"
+    check "Ana's game parked the free seats from the first frame" "$(yes_if '^\[world\] seat [0-9]+ parked from frame 0$' "$out/Ana.err.log")"
+    check "nobody's join restarted the fight" "$(no_if 'restarting the fight' "$out/server.log")"
+    if [ "$join_after" -gt 0 ]; then
+        check "Cy's seat unparked on Ana's game" "$(yes_if '^\[world\] seat [0-9]+ unparked \(a player takes it\)' "$out/Ana.err.log")"
+        check "Cy's seat unparked on the copy" "$(yes_if '^\[world\] seat [0-9]+ unparked \(a player takes it\)' "$copy_log")"
+    fi
 fi
 if [ -n "$lag_member" ]; then
     check "Bia (slowed from frame $lag_member) was demoted to her seat's stream" "$(yes_if 'event=demoted player=Bia' "$out"/diag/*)"
