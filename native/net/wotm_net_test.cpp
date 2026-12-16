@@ -13129,6 +13129,36 @@ namespace
         CHECK(copy->answered >= 1 && !state.empty() && tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }
 
+    // a thin seat taken mid-fight gets none of the copy's frames while its game loads the stage (it sends no samples yet), so they do not
+    // share its line with the load; its first sample (its game is at the fight and draws) starts them
+    TEST(thin_joiner_gets_frames_from_its_first_sample)
+    {
+        for (const char *how : {"promote=1", "thin=1"})
+        {
+            CopyStarts starts;
+            ServerConfig cfg = thinPlayerConfig(starts);
+            RunningServer rs(cfg);
+            LineSocket a, t;
+            std::map<std::string, std::string> fight;
+            auto ana = startWorldFight(cfg, a, fight);
+            auto copy = playCopy(starts.wait());
+            SeatSceneSender sender(*copy);
+            CHECK(waitFor([&] { return ana->frame > 100; }, 15000));
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", how) == "JOINED WRLD");
+            const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+            CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join"));
+            ThinPlayer tia;
+            std::string err;
+            CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+            const uint32_t loadingFrom = static_cast<uint32_t>(copy->frame);
+            CHECK(waitFor([&] { return copy->frame > loadingFrom + 30u; }, 5000));   // a second of the copy's frames while it loads
+            CHECK(tia.client.sceneStats().frames == 0u);
+            tia.play(tia.client.firstMissing());
+            CHECK(waitFor([&] { return tia.client.sceneStats().frames >= 2u; }, 5000));
+            CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+        }
+    }
+
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
     // being sealed when it came: its inputs then start at the state's frame, so its game can run from there
     TEST(stream_first_joiner_sharing_a_transfer_gets_inputs_from_the_states_frame)

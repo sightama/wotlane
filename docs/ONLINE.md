@@ -891,7 +891,9 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   game skips the drop-in (`wotm_dropin.inc`), and it says it is ready once its game stops at the fight. Its inputs start at the frame
   being sealed when it connects, which the server tells it (`ThinStart`), and it keeps only the last 256 frames of them. The server
   seats it at once, from a frame its delay can reach, as a member outside the quorum. A seat its last holder left starts over for it:
-  its frames start alone (none packed against the last holder's).
+  its frames start alone (none packed against the last holder's). The copy's frames go to a seat taken mid-fight (this join, and a
+  stream-first one with `promote=1`) only from its first sample (`Slot::sceneHeld`): until then its game loads the stage and draws
+  nothing, and the frames, 4 to 10 Mbit/s, would share its line with that download.
 - **The fight's hashes:** with no member seated that runs the game (bots and thin players only), the copy's hash is the fight's, so a
   joiner that runs the game is checked against it.
 - **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound mixed for it.

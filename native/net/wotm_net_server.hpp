@@ -317,6 +317,9 @@ namespace wotm_net
             std::vector<std::vector<uint8_t>> sceneOut;
             size_t scenePart = 0;
             uint32_t sceneFrame = 0xFFFFFFFFu;
+            // a thin seat taken mid-fight gets none of the copy's drawing until its first sample: till then its game loads the stage and
+            // cannot draw, and the frames would only share its line with that download
+            bool sceneHeld = false;
             std::string config;              // a watcher's config hash, checked against the fight's once that is known
             // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest
             bool bot = false;
