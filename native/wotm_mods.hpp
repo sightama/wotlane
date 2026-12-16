@@ -62,6 +62,32 @@ inline const MonsterInfo *customBase(const std::string &s) {
     return nullptr;
 }
 
+// A name a mod gives for a file the port looks up by name (a narrator's narrator/<name>.mp3): lowercase letters, digits, _ and -, up to
+// 32, so it can't climb out of the folder it is looked up in
+inline bool plainName(const std::string &s) {
+    return !s.empty() && s.size() <= 32 && s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos;
+}
+// A file a mod names in its JSON ("logo", "portrait"): `rel` looked up in `folder` (the monster's), then in the mod root `mod`, and only
+// inside `mod`: an absolute path, '..' climbing out or a link that leads out of the mod finds nothing. The path found (normalized), or
+// empty.
+inline std::filesystem::path insideMod(const std::filesystem::path &mod, const std::filesystem::path &folder, const std::string &rel) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path r = fs::u8path(rel);
+    if (rel.empty() || r.is_absolute() || r.has_root_name() || r.has_root_directory()) return {};
+    const fs::path root = fs::weakly_canonical(mod, ec);
+    if (ec) return {};
+    for (const fs::path &base : {folder, mod}) {
+        const fs::path p = (base / r).lexically_normal();
+        if (!fs::is_regular_file(p, ec)) continue;
+        const fs::path real = fs::weakly_canonical(p, ec);
+        if (ec) continue;
+        const fs::path inside = real.lexically_relative(root);
+        if (!inside.empty() && *inside.begin() != "..") return p;
+    }
+    return {};
+}
+
 // AiReset::setAi's file name ("rst/lizard1.aic", or "<stage>/lizard1.aic" in the adventure) for a custom with its own .AIC:
 // "rst/<stem><difficulty>.aic" (the custom has no per-stage .AIC). Empty when the name has no difficulty digit 0..2 before ".aic".
 inline std::string ownAicName(const std::string &game, const std::string &stem) {
@@ -780,7 +806,12 @@ private:
         }
         const json::Value *ai = v.get("ai");
         k.ai = ai && ai->asBool(false);
-        if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) k.narrator = lower(na->s);
+        if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str && !na->s.empty()) {
+            if (plainName(lower(na->s)))
+                k.narrator = lower(na->s);
+            else
+                std::fprintf(stderr, "[mods] skin %s: \"narrator\" %s may only use letters, digits, _ and -\n", where.c_str(), na->s.c_str());
+        }
         k.mod = mod;
         k.dir = folder;
         return true;
@@ -984,16 +1015,19 @@ private:
                     if (const json::Value *sc = cam->get("scale"); sc && sc->type == json::Value::Int && sc->i >= 10 && sc->i <= 1000)   // in %
                         c.cameraScale = float(sc->i) / 100.f;
                 }
-                if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) c.narrator = lower(na->s);
+                if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str && !na->s.empty()) {
+                    if (plainName(lower(na->s)))
+                        c.narrator = lower(na->s);
+                    else
+                        std::fprintf(stderr, "[mods] monster %s: \"narrator\" %s may only use letters, digits, _ and -\n", where.c_str(), na->s.c_str());
+                }
                 if (const json::Value *cn = v.get("costumeName"); cn && cn->type == json::Value::Str) c.costumeName = cn->s;
                 // "logo": a 2:1 PNG with the name drawn in (like SHELL.TEX's 256x128 logos), in the monster's folder or the mod root
                 if (const json::Value *lo = v.get("logo"); lo && lo->type == json::Value::Str && !lo->s.empty()) {
-                    fs::path p = s / fs::u8path(lo->s);
-                    if (!fs::is_regular_file(p, ec)) p = m / fs::u8path(lo->s);
-                    if (fs::is_regular_file(p, ec))
+                    if (const fs::path p = insideMod(m, s, lo->s); !p.empty())
                         c.logo = p;
                     else
-                        std::fprintf(stderr, "[mods] monster %s: \"logo\" %s not found\n", where.c_str(), lo->s.c_str());
+                        std::fprintf(stderr, "[mods] monster %s: \"logo\" %s not found in the mod\n", where.c_str(), lo->s.c_str());
                 }
                 if (const json::Value *sr = v.get("specialRoar")) c.specialRoar = sr->asBool(false);
                 if (const json::Value *sp = v.get("special"); sp && sp->type == json::Value::Str) {
@@ -1029,12 +1063,11 @@ private:
                 // "portrait": HUD portrait PNG (in the monster's folder or the mod root), replacing the <PREFIX><costume>.RTX image
                 // with texId "portraitTex" (default: ASSBOSS1's, 6; the last entry in the .RTX, 128x64)
                 if (const json::Value *po = v.get("portrait"); po && po->type == json::Value::Str && !po->s.empty()) {
-                    fs::path p = s / fs::u8path(po->s);
-                    if (!fs::is_regular_file(p, ec)) p = m / fs::u8path(po->s);
+                    const fs::path p = insideMod(m, s, po->s);
                     const json::Value *pt = v.get("portraitTex");
                     c.portraitTex = pt && pt->type == json::Value::Int ? int(pt->i) : (c.type == 13 && c.costume == 1 ? 6 : -1);
-                    if (!fs::is_regular_file(p, ec))
-                        std::fprintf(stderr, "[mods] monster %s: \"portrait\" %s not found\n", where.c_str(), po->s.c_str());
+                    if (p.empty())
+                        std::fprintf(stderr, "[mods] monster %s: \"portrait\" %s not found in the mod\n", where.c_str(), po->s.c_str());
                     else if (c.portraitTex < 0)
                         std::fprintf(stderr, "[mods] monster %s: \"portrait\" without \"portraitTex\" (portrait texId in the .RTX)\n", where.c_str());
                     else
@@ -1194,7 +1227,7 @@ private:
                         continue;
                     }
                     const std::string nl = lower(na->s);
-                    if (!nl.empty() && (nl.size() > 32 || nl.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)) {
+                    if (!nl.empty() && !plainName(nl)) {
                         stageNote("[stages] " + where + " ignored: \"narrator\" \"" + na->s + "\" may only use letters, digits, _ and -");
                         continue;
                     }

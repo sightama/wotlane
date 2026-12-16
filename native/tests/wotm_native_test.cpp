@@ -5343,6 +5343,53 @@ TEST(mods_custom_special_with_grafted_parts)
 // alone must open that gate, or a mod with only it does nothing in the fight
 // monster.json's "costumeName" and "logo", skin.json's "narrator": the custom a costume belongs to (its own files' or a skin of it),
 // the narration chain (skin, then custom, before the type's) and a save row's title cased like the game's names
+// A path a mod names in its JSON ("logo", "portrait") stays inside that mod's folder: looked up in the monster's folder, then the mod
+// root; '../', an absolute path or a link out of the mod finds nothing, with a log line from the scan
+TEST(mods_paths_stay_inside_the_mod)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_inside";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    const fs::path mod = root / "mods" / "M", mon = mod / "monsters" / "x";
+    put(mon / "logo.png", "png");
+    put(mod / "shared" / "top.png", "png");
+    put(root / "mods" / "Other" / "theirs.png", "png");
+    put(root / "outside.png", "png");
+    using wotm::mods::insideMod;
+    CHECK(insideMod(mod, mon, "logo.png") == mon / "logo.png");
+    CHECK(insideMod(mod, mon, "shared/top.png") == mod / "shared" / "top.png");   // the mod root, after the monster's folder
+    CHECK(insideMod(mod, mon, "../x/logo.png") == mon / "logo.png");             // '..' that stays inside is fine
+    CHECK(insideMod(mod, mon, "../../../Other/theirs.png").empty());              // another mod's
+    CHECK(insideMod(mod, mon, "../../../../outside.png").empty());
+    CHECK(insideMod(mod, mon, (root / "outside.png").string()).empty());          // absolute
+    CHECK(insideMod(mod, mon, "missing.png").empty() && insideMod(mod, mon, "").empty());
+    std::error_code ec;
+    fs::create_symlink(root / "outside.png", mon / "link.png", ec);
+    if (!ec)   // a link out of the mod (where the file system has links)
+        CHECK(insideMod(mod, mon, "link.png").empty());
+    put(mon / "monster.json", R"({"id": "x", "base": "togera", "logo": "../../../../outside.png", "narrator": "../../x", "portrait": ")" +
+                                  (root / "outside.png").generic_string() + R"(", "portraitTex": 6})");
+    put(mod / "skins" / "s" / "skin.json", R"({"monster": "togera", "id": "s", "narrator": "..\\..\\y"})");   // narrator names: plain names only
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root / "mods");
+    const std::string log = err.take();
+    const wotm::mods::Custom *x = reg.custom("x");
+    CHECK(x && x->logo.empty() && x->portrait.empty() && x->narrator.empty());
+    const wotm::mods::Skin *sk = reg.skin(3, "togera/s");
+    CHECK(sk && sk->narrator.empty());
+    CHECK(log.find("[mods] monster M/monsters/x: \"narrator\" ../../x may only use letters, digits, _ and -") != std::string::npos);
+    CHECK(log.find("[mods] skin M/skins/s: \"narrator\" ..\\..\\y may only use letters, digits, _ and -") != std::string::npos);
+    CHECK(log.find("[mods] monster M/monsters/x: \"logo\" ../../../../outside.png not found in the mod") != std::string::npos);
+    CHECK(log.find("[mods] monster M/monsters/x: \"portrait\" " + (root / "outside.png").generic_string() + " not found in the mod") !=
+          std::string::npos);
+    fs::remove_all(root);
+}
+
 TEST(mods_custom_names_logo_narrator)
 {
     namespace fs = std::filesystem;
