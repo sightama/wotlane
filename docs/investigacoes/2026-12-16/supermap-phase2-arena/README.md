@@ -190,8 +190,9 @@ Prerequisites:
   - Tabs opened during the trial stay on C's page after the rollback, since R shares C's simulation id, so the move to a lobby's other
     build (`followLobbyBuild`) never fires, and a reload keeps C's page. A world fight refuses such a tab for its mods ("the mods
     (creations) differ"). The page then moves by itself to the newest page of its id, which is R's (`web/builds.js` `newerPageUrl`,
-    `window.wotmWorldNewerPage`), and rejoins the world as after a rotation. A C tab therefore neither holds R players out of a fight
-    nor stays stuck on the city.
+    `window.wotmWorldNewerPage`), and rejoins the world as after a rotation. Until then the stall shows the refusal's own text.
+    C tabs drain fight by fight, not at once: a fight whose seats a C tab took refuses R players (their mods differ) until it ends,
+    and a C tab moves only once a fight refuses it, so an idle C tab can still start a C fight until it has been refused once.
     - Chosen over giving R its own simulation id: the id covers code only, by design (so the 64 and 128 MB builds share lobbies), and
       R differs from C in mods alone. Its own id would need a code change made only for the rollback. The mods-mismatch move helps
       any deploy that changes only mods.

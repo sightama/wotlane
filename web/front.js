@@ -226,7 +226,7 @@ window.wotmWorldFellBehind = (text) => {
 
 // a world fight refused this page because its mods differ, and the site has a newer page of the same simulation id (a deploy that
 // changed only the mods, like the big-map trial's rollback): the page remembers its seat and moves there, where it rejoins by itself
-// as after a rotation (builds.js newerPageUrl). The status line, or null when this is no such refusal
+// as after a rotation (builds.js newerPageUrl). The stall keeps the refusal's own text unless the move happens: then it says so
 window.wotmWorldNewerPage = (text) => {
   if (!inWorld || leavingForNextCity || !pageSim || !/the mods \(creations\) differ/.test(text)) return null;
   leavingForNextCity = true;
@@ -234,9 +234,11 @@ window.wotmWorldNewerPage = (text) => {
     const url = newerPageUrl(text, pageSim, index, location);
     if (!url) { leavingForNextCity = false; return; }
     storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster, watch: spectating }, Date.now());
+    const line = document.getElementById('stallText');
+    if (line) line.textContent = 'The game was updated: opening the new version. Rejoining the world.';
     location.replace(url);
   }).catch(() => { leavingForNextCity = false; });
-  return 'The game was updated: opening the new version. Rejoining the world.';
+  return null;
 };
 
 // the reloaded page of a player the rotation moved: the same name and monster in the world again (a watcher as a watcher); the world is
