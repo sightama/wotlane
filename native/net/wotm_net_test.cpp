@@ -7434,6 +7434,9 @@ namespace
         std::vector<uint8_t> state;
         std::chrono::milliseconds pace{5};
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
+        // a slow uplink that the upload fills: its game sends nothing (no proposals) for this long before the state goes, as a page's
+        // inputs wait behind the state's bytes on its one connection
+        std::chrono::milliseconds answerStall{0};
         std::chrono::milliseconds firstFrameDelay{0};   // a page whose first fight frame takes this long to draw (software GL)
         std::chrono::milliseconds loadDelay{0};         // a joiner that takes this long to load before it restores the state
         std::chrono::milliseconds takeoverDelay{0};     // and this long to draw its first frame of its own seat
@@ -7503,6 +7506,7 @@ namespace
                         askSeenAt = frame.load();
                     if (answerAsks && asked != MatchClient::kNoFrame && frame == asked)
                     {
+                        pauseFor(answerStall);
                         if (answerDelay.count() == 0)
                             client.sendSnapshot(frame, state);
                         else
@@ -11332,6 +11336,61 @@ namespace
         CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
         CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
         CHECK(!ana->failed && !bia->failed);
+    }
+
+    // a member sending the fight's state on a slow uplink sends no proposals while the state fills it (prod, 2026-12-15: a donor 7.9 s
+    // behind, taken out right after sending, and the joiner refused). While its share of the state is on its way it is not counted
+    // behind the clock: both donors stall 3 s (the limit is 1 s here), keep their seats, and the joiner gets the state
+    TEST(clock_donor_on_a_slow_uplink_keeps_its_seat)
+    {
+        const fs::path dir = tempDir("donorslow");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 1000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        ana->answerStall = bia->answerStall = std::chrono::milliseconds(3000);
+        ana->play();
+        bia->play();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitForDiag(dir / "diag", "event=drop_in_state_asked").find("donors=") != std::string::npos);
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        CHECK(readDiagDir(dir / "diag").find("event=dropped") == std::string::npos);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // a donor that stalls past the transfer's timeout (snapshotTimeoutMs) is asked no more, and from then on counts behind the clock as
+    // any member does: taken out. The joiner gets the state from the other member
+    TEST(clock_donor_that_stalls_is_still_taken_out)
+    {
+        const fs::path dir = tempDir("donorstall");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 1000;
+        cfg.clockGraceMs = 0;
+        cfg.snapshotTimeoutMs = 2000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        ana->answerStall = std::chrono::milliseconds(60000);   // never sends it
+        ana->play();
+        bia->play();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return ana->client.status() == MatchClient::Status::Rejected; }, 15000));
+        CHECK(ana->client.message().find("could not keep up") != std::string::npos);
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        CHECK(bia->client.status() == MatchClient::Status::Running && !bia->failed && !cy->failed);
     }
 
 #ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)

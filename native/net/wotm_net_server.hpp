@@ -649,6 +649,8 @@ namespace wotm_net
         // the member to save the room's state: a desktop before a phone, then the one trailing least, then the shortest round trip;
         // never a joiner, a bot, one away, one in `tried` or one in `skip`. -1: nobody
         int pickDonor(const Match &m, const std::vector<int> &skip = {}) const;
+        // whether seat `si` is a donor of the transfer under way whose share of the state has not all come yet
+        bool sendingState(const Match &m, int si) const;
         // asks `donors` members for the state at a frame past the room's first incomplete one, for every joiner waiting: kTransferLead plus the
         // most any donor runs past that frame (its rollback budget) and the frames of its round trip (an ask lost on the way comes again
         // a round trip later), so that no donor has passed the frame when the ask reaches it;

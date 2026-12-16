@@ -1491,6 +1491,13 @@ namespace wotm_net
             dropWatcher(m, wi, why);
     }
 
+    bool Server::sendingState(const Match &m, int si) const
+    {
+        const Match::Transfer &t = m.transfer;
+        return t.active && !t.complete &&
+               std::any_of(t.copies.begin(), t.copies.end(), [si](const Match::Transfer::Copy &c) { return c.donor == si && !c.complete; });
+    }
+
     int Server::pickDonor(const Match &m, const std::vector<int> &skip) const
     {
         int best = -1;
@@ -5101,7 +5108,10 @@ namespace wotm_net
             Slot &s = m.slots[i];
             if (!s.peer || s.gone || s.bot)
                 continue;
-            if (s.repairing)   // bounded by s.loadBy (repairLoadMs): neither demoted nor kicked by behind_clock mid-repair
+            // bounded by s.loadBy (repairLoadMs): neither demoted nor kicked by behind_clock mid-repair. A donor whose share of the
+            // fight's state is still on its way is not behind either: on a slow uplink its proposals wait behind the state's bytes.
+            // Bounded by snapshotTimeoutMs: a donor that misses it is asked no more (tickTransfer) and counts again from then
+            if (s.repairing || sendingState(m, static_cast<int>(i)))
             {
                 c.behindSince[i] = {};
                 continue;
