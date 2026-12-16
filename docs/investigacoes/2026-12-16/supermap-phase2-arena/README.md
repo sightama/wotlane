@@ -139,7 +139,9 @@ What it shows:
 1. **#512** (the shadow packet guard) must be merged: without it a one-player fight on the full Maua patch freezes at fight frame ~211 (shadow packets run over `MemoryStack::global`).
 2. **A 128 MB copy on the copy VM.** `tools/build_runtime_linux.sh` configures no `WOTM_GUEST_RAM_MB`, so the Linux build is 64 MB,
    which cannot arm the gate. It needs a 128 MB Linux build (as `tools/setup_server_build.sh` does on the Mac), and the server needs
-   `--bigmap-stages`.
+   `--bigmap-stages`. #524 adds it (`build_runtime_linux.sh --ram 128`, `runtime/build_linux128`, the server running it with
+   `--sim-env LINUX_COPY_BUILD=build_linux128`). Under Rosetta on this Mac its copy took 29.5 ms per frame on Maua with 2 monsters and
+   108 ms with 8, against 5.0 and 18.3 ms for the Mac build. That is emulation, so it says nothing about the VM.
 3. **The copy's CPU on the VM.** Measure a Maua world's copy on the copy VM before a trial. Here it took about one M1 Max core with
    8 seats and slowed the world under load. If the VM's core is slower, the trial needs fewer seats, a lighter patch, or a faster VM.
 4. **Which way pages join.** These runs joined with `?thin=1`. The page's default is a stream-first member, which switches to running
