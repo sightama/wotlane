@@ -68,3 +68,57 @@ level patch's arena (beside the file table), and reading the RAM size from the b
 - the copy and the thin player both turn the big-map gate on and apply the patch with the moved table's 2048 Interactives;
 - the thin player holds seat 1 of the 8-seat fight on the server clock (`WOTM_THIN=1`, `WOTM_NETCLOCK=1`) and draws the copy's frames:
   `[thin] frame 300: 300 frames drawn in 10.0 s (30.1 a second), 4775 kbit/s on the wire`, play 0.22 ms a frame, none refused.
+
+## The browser's 128 MB build (second slice)
+
+- **The build.** `sh tools/build_web.sh --big` also builds the game with 128 MB of guest RAM (`runtime/build_web128`) into
+  `<dist>/big/` and names its wasm's hash and RAM in `version.json` (`"big": {"wasm": ..., "ram": 128}`).
+- **The page.** It says `ram=128` in its lobby HELLO when its `version.json` has the 128 MB build: the build decides, not a flag
+  (`web/lobby.js helloRam`). The server adds `bigmap=1` to a big-map stage's MATCH, the match environment turns it into
+  `WOTM_BIGMAP=1`, and `boot.js` loads `big/wotm.js` for that match only. The glue finds its wasm and its threads' script beside it.
+  Every other match keeps loading the 64 MB build.
+- **One simulation id.** `build_server` and `build_web128` are `build_dev`'s and `build_web`'s code with more guest RAM, so
+  `tools/build_id.py` gives them `build_dev`'s simulation id. Without that, the match refused the 128 MB game: its id differed from the
+  one the page's lobby connection had said.
+- **The level check.** The copy sends a signature of its loaded level with each streamed frame (`native/wotm_levelsig.hpp`: the file
+  table and the level patch's arena, right after the patch). A thin client whose own differs draws nothing and says so once.
+- **The particle pool** needed no change: `Particles::kShadowBytes` already caps each buffer at 32 MB whatever the guest RAM.
+
+### Measurements (2026-12-16, M1 Max, headless and muted)
+
+| | 64 MB build | 128 MB build |
+|---|---|---|
+| `wotm.wasm` raw / gzip / brotli | 44.67 MB / 6.63 MB / 4.22 MB | 44.68 MB / 6.63 MB / 4.22 MB |
+| `wotm.js` raw / brotli | 181 KB / 38.6 KB | 181 KB / 38.6 KB |
+| wasm heap (Chromium and Firefox) | 512 MB | 512 MB |
+| Chromium page total (`measureUserAgentSpecificMemory`) | 3134 MB | 3134 MB |
+| Offline fight on CENTRAL, Chrome (GPU): work per frame, fps | 1.32 ms, 60 | 1.22 ms, 60 (gate on) |
+| Offline fight on CENTRAL, Firefox: work per frame, fps | 2.01 ms, 120 | 1.89 ms, 120 (gate on) |
+
+A thin player on a big-map world (`tools/browser_mp_test/bigmap_thin_page.mjs`: the world on CENTRAL with a patch that says
+`"bigMap": true`, the 128 MB native copy, a phone-sized page joining with `?world=1&thin=1`). Chromium and Firefox each:
+- the page is let in with `ram=128`;
+- it loads `big/wotm.js`;
+- its game arms the gate;
+- its level matches the copy's;
+- it draws its seat at 29.3 to 30 frames a second (Chromium) and 29.6 to 30 (Firefox), with 0.22 to 0.25 ms of play a frame;
+- the wire carried 2.6 to 8.2 Mbit/s.
+
+The native check (`tools/bigmap_thin_check.sh`) drew at 30.0 a second and left no copy running.
+
+### Phone feasibility, from these numbers
+
+The 128 MB build costs a phone nothing more than the 64 MB one. The download is the same to the kilobyte, because the guest RAM is
+memory reserved at start, not data in the wasm. The wasm heap is the same 512 MB, because the build already starts with 512 MB
+(`-sINITIAL_MEMORY=512MB`) and the extra 64 MB of guest RAM fits inside it. A phone that runs today's page can load the 128 MB one.
+The limit both share is that 512 MB reservation. On a thin client the game runs nothing during the fight (0.22 to 0.25 ms of play a
+frame here), so the phone's work is the drawing. Measure on a real phone before turning it on there: these are desktop numbers.
+
+### Open: the browser cannot draw the whole Maua stage
+
+The offline Maua fight on the 128 MB page (gate on, the full patch: 576 props, 926 of 2048 Interactives, 8,229,248 arena bytes) loads
+and applies everything, then never shows its first frame: the draw thread is busy the whole time (`[time] ... drawMs=175625` over 176
+s), in Chrome and in Chromium. On the same page CENTRAL with the gate draws at 60 fps. The 64 MB page draws the partial Maua (5 props)
+at 60 fps. So the browser's renderer stalls on a scene of this size before any network question comes in. A thin client on such a
+stage would draw the same scene, so this needs solving before a dense city is offered in the browser, thin or not. Where to start:
+the first redraw's GPU mesh building for thousands of cloned nodes (`Scene::residentDraw`, `WOTM_DRAWSTATS=1`).

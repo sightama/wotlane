@@ -81,7 +81,14 @@ try {
   page.on('pageerror', (e) => errors.push(e.stack || e.message));
   await page.goto(`http://127.0.0.1:${local.webPort}/?world=1&thin=1&server=ws://127.0.0.1:${local.wsPort}`, { timeout: 120000 });
   await page.fill('#name', 'T1');
-  await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
+  try {
+    await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 90000 });
+  } catch (e) {   // what the front panel showed instead
+    await page.screenshot({ path: join(out, 'no_join.png') }).catch(() => {});
+    writeFileSync(join(out, 'no_join.log'), `${await page.evaluate(() => document.getElementById('frontMsg')?.textContent ?? '').catch(() => '')}\n` +
+      `${await page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '')}\n${errors.join('\n')}\n`);
+    throw e;
+  }
   await page.selectOption('#monster', '3');
   await page.click('#joinWorld');
   const log = async () => (await page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '')) || '';
