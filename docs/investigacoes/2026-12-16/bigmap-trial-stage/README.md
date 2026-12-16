@@ -37,4 +37,53 @@ Checked with the folder enabled (copied as `bigmap_trial`), on this Mac:
 - `node tools/browser_mp_test/bigmap_thin_page.mjs --browser chromium`: 0 failed. The page loaded `big/wotm.js`, armed the gate,
   matched the copy's level and drew 29.5 to 30 fps.
 
-Next, if the trial should also stress capacity: option 1.
+## Built: option 1, a dense CENTRAL
+
+`mods/_bigmap_dense/levels/CENTRAL.json` (disabled, like `_bigmap_trial`; a trial enables one of the two) comes from
+`python tools/bigmap_dense.py --out mods/_bigmap_dense/levels/CENTRAL.json` on the user's disc.
+- Contents: 732 copies of CENTRAL's own objects:
+  - 20 ground buildings;
+  - 40 driving cars along the traffic net (`PTS/CENTRAL.FOP`);
+  - 672 parked cars, off the lanes.
+- It reaches 1080 Interactives: more than a 64 MB game's 1024, within the big map's 2048.
+- It holds handles and coordinates only, and `lvl.py` applies it with collision ok.
+
+Building copies alone cannot pass 1024 on CENTRAL:
+- The free ground inside its walls takes about 150 copies of its small buildings (one slot each).
+- The 5-slot buildings are 300 to 700 units across and find no room.
+- The copies share their meshes, so the arena barely grows (0.1 MB).
+- Cars (one slot each, no static collision) fill the rest. Free spots are tested against each collision path's convex hull, not
+  its box, which would close the streets beside every rotated building.
+
+The number of driving cars is a parameter (`--driving`). The default is 40 because of a limit found here:
+- With 16 monsters, 45 or more extra driving cars crash the fight at its start. That is 80 traffic cars with the stage's own 35.
+  The game calls a null pointer from `AiActionGroup::update` (0x1034D0), and the EE's main thread stops.
+- 44 run. With 8 monsters, 100 extra (135 in all) run.
+- So some table scales with the monsters as well as the traffic. The cause is not found yet: it is open, like the shadow packets were.
+
+Copy CPU, offline and headless (`tools/headless_cost.sh`, the 128 MB `build_server`, every seat under the AI, 30 Hz; process CPU per
+fight frame, median):
+
+| CENTRAL | 8 monsters | 16 monsters (4 players, 12 AIs) |
+|---|---|---|
+| plain big map (`_bigmap_trial`) | 7.5 ms (23% of a core) | 13.1 ms (39%) |
+| dense, 0 driving | 10.4 ms (31%) | 16.1 ms (48%) |
+| dense, 40 driving (the default) | | 16.1 ms (15.3 to 16.7) |
+| dense, 50 driving | 11.1 ms (33%) | crashes at the start |
+| dense, 100 driving | 12.0 ms (36%) | crashes at the start |
+
+A world (`tools/browser_mp_test/bigmap_world.mjs --seats 8|16 --c1 chrome`: the 128 MB copy, a native 128 MB thin player, Chrome and
+Firefox 128 MB thin pages; bots in the other seats), 60 s measured:
+
+| World | Seat fps (C1, F1, N1) | Wire per thin player, median (C1, F1, N1) | Copy CPU per fight frame |
+|---|---|---|---|
+| plain, 8 seats | 30, 30, 30 | 4.9, 4.7, 4.1 Mbit/s | 15.7 ms (45% of a core) |
+| plain, 16 seats | 30, 30, 30 | 11.3, 10.6, 9.5 Mbit/s | 24.9 ms (76%) |
+| dense 40 driving, 8 seats | 30, 30, 30 | 7.0, 6.9, 5.6 Mbit/s | 20.8 ms (59%) |
+| dense 40 driving, 16 seats | 30, 30, 30 | 10.0, 9.6, 9.8 Mbit/s | 28.5 ms (86%, peaks 98%) |
+| dense 100 driving, 8 seats | 30, 29.8, 30 | 8.0, 8.1, 6.6 Mbit/s | 22.7 ms (69%) |
+| dense 100 driving, 16 seats | none: the copy crashed at the fight's start | | |
+
+The world's copy costs more than the offline run: it also records the thin stream and referees. The Mac was loaded by other jobs
+(load average 9 to 13). The dense city at 16 seats leaves the copy about 5 ms of a 33 ms frame. Rollback's synctest on the dense
+city with 100 driving and 8 monsters: 1500 checks, no mismatch; with the default 40 driving and 16 monsters: 1200 checks, no mismatch.
