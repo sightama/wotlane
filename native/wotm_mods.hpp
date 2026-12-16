@@ -80,9 +80,61 @@ inline int costumeOfFile(const std::string &name) {
 // Another type's special ("special" in monster.json): empty = it works on any body; otherwise the model from its owner's .NGP it uses.
 // The database registers those models from the monster that brings them (effect, bugs, head, disc, projectiles); on another type's
 // body they don't exist and the special never starts, holds the monster in its wind-up or brings the game down.
+// A custom with its own files can bring copies of those parts under ids the game ignores (tools/ngpgraft.py: weapon model 4000..4042
+// -> id + 0x100, SpecFxAnim -> id + 0x80); the port registers them for that monster only (wotm_custom.inc). specialParts: the ids its own
+// .NGP must have for that type's special to work; empty = that special can't use copied parts yet.
+inline std::vector<uint32_t> specialParts(int type) {
+    switch (type) {
+    case 2: return {4005 + 0x100, 0x11FF + 0x80};   // the missile (weapon 13) and the shock dome it opens on impact
+    default: return {};
+    }
+}
+// The node ids of a monster .NGP image (uncompressed, prelinked at 0xA00000): its roots and the GROUPs down to 4 levels under them
+inline std::vector<uint32_t> ngpNodeIds(const std::filesystem::path &p) {
+    std::vector<uint32_t> out;
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return out;
+    const std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    constexpr uint32_t kBase = 0xA00000;
+    auto u32 = [&](uint32_t a, uint32_t &v) {
+        if (a < kBase || a - kBase + 4 > d.size()) return false;
+        std::memcpy(&v, d.data() + (a - kBase), 4);
+        return true;
+    };
+    // a mod's file: each node once and at most 4096 of them, whatever loops or fan-out it was made with
+    std::set<uint32_t> seen;
+    auto walk = [&](auto &&self, uint32_t n, int depth) -> void {
+        uint32_t w = 0, cnt = 0;
+        if (depth > 4 || seen.size() >= 4096 || !seen.insert(n & 0x0FFFFFFFu).second || !u32(n & 0x0FFFFFFFu, w)) return;
+        out.push_back(w >> 18);
+        if ((w & 63) != 1 || !u32((n & 0x0FFFFFFFu) + 8, cnt)) return;
+        for (uint32_t k = 0, c = 0; k < (cnt & 0xFFFFu) && k < 512; ++k)
+            if (u32((n & 0x0FFFFFFFu) + 0x20 + 4 * k, c)) self(self, c, depth + 1);
+    };
+    uint32_t roots = 0;
+    if (d.size() < 8 || !u32(kBase, roots)) return out;
+    for (uint32_t i = 0, r = 0; i < roots && i < 16; ++i)
+        if (u32(kBase + 4 + 4 * i, r)) walk(walk, r, 0);
+    return out;
+}
+// An .NGP in the own files folder has every one of `ids`
+inline bool filesHaveIds(const std::filesystem::path &files, const std::vector<uint32_t> &ids) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(files, ec); it != fs::directory_iterator(); it.increment(ec)) {
+        if (ec) break;
+        std::string ext = it->path().extension().string();
+        for (char &ch : ext) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        if (ext != ".NGP") continue;
+        const std::vector<uint32_t> have = ngpNodeIds(it->path());
+        if (std::all_of(ids.begin(), ids.end(), [&](uint32_t i) { return std::find(have.begin(), have.end(), i) != have.end(); }))
+            return true;
+    }
+    return false;
+}
 inline const char *specialNeeds(int type) {
     switch (type) {
-    case 2: return "the shock wave (SpecFxAnim, from ROBOT)";
+    case 2: return "the missile and the shock dome (weapon 4005 and SpecFxAnim 0x11FF, from ROBOT)";
     case 4: return "the hook's ball (OgreMace, from SHOGUN)";
     case 5: return "the bugs (HomingBug, from MANTIS)";
     case 8: return "the lava rocks (weapons, from LAVA)";
@@ -116,6 +168,9 @@ struct Custom {
     // empty = the type's. One named GENAM* (GENAMB_S.BNK, GENAM_LS.BNK) is its own common bank instead (BANK_AMBIENT: sprint, ram, drag...)
     std::filesystem::path bank;
     std::filesystem::path ambientBank;
+    // A .BNK in "files" named after the borrowed special's owner ("special"; ROBOT_S.BNK): the sounds the special plays from that type's
+    // bank come from it (wotm_snd.inc); empty = the game's bank, which is only loaded with that monster in the fight
+    std::filesystem::path specialBank;
     bool specialRoar = false;   // "specialRoar": its special starts with its cry (the entry cinema's sound; wotm_custom.inc)
     int special = 0;            // the type whose special it uses ("special": "congar"; wotm_custom.inc); 0 = its own type's
     // "rootTurn": {"<animation>": [degrees...]}: how far the character turns during the animation, cumulative from its first frame, one
@@ -138,14 +193,14 @@ struct Custom {
 // The custom has something of its own the fight hooks act on (wotm_custom.inc, wotm_snd.inc): without any, they skip it
 inline bool usesOwnFiles(const Custom &c) {
     return c.ownChr || c.ownAic || !c.bank.empty() || !c.ambientBank.empty() || c.specialRoar || c.special || !c.rootTurn.empty() ||
-           c.fallBlend >= 0 || c.landOnTouch;
+           c.fallBlend >= 0 || c.landOnTouch || !c.specialBank.empty();
 }
 
 // A custom's own bank (Registry::ownBanks)
 struct OwnBank {
     const Custom *custom;
     std::filesystem::path file;
-    bool common;   // its common bank (GENAM*), not its sound bank
+    enum Kind { Sound, Common, Special } kind;   // its sound bank, its common bank (GENAM*), its borrowed special's bank
 };
 
 // Mod costume (mods/<mod>/skins/<folder>/skin.json)
@@ -514,13 +569,14 @@ public:
 
     // ---- custom monsters ----
     const std::vector<Custom> &customs() const { return m_customs; }
-    // The customs' own banks in the order the sound engine loads them, which gives their handles (wotm_snd.inc): by custom id, its bank
-    // then its common bank. The same on every PC with the same mods.
+    // The customs' own banks in the order the sound engine loads them, which gives their handles (wotm_snd.inc): by custom id, its bank,
+    // its common bank, then its special's bank. The same on every PC with the same mods.
     std::vector<OwnBank> ownBanks() const {
         std::vector<OwnBank> v;
         for (const Custom &c : m_customs) {
-            if (!c.bank.empty()) v.push_back({&c, c.bank, false});
-            if (!c.ambientBank.empty()) v.push_back({&c, c.ambientBank, true});
+            if (!c.bank.empty()) v.push_back({&c, c.bank, OwnBank::Sound});
+            if (!c.ambientBank.empty()) v.push_back({&c, c.ambientBank, OwnBank::Common});
+            if (!c.specialBank.empty()) v.push_back({&c, c.specialBank, OwnBank::Special});
         }
         return v;
     }
@@ -771,17 +827,17 @@ private:
         int n = 0;
         std::string last;
         for (Custom &c : m_customs)
-            for (const bool common : {false, true}) {
-                std::filesystem::path &p = common ? c.ambientBank : c.bank;
-                if (p.empty()) continue;
+            for (std::filesystem::path *p : {&c.bank, &c.ambientBank, &c.specialBank}) {
+                if (p->empty()) continue;
                 if (n < kMaxOwnBanks) {
                     ++n;
                     last = c.id;
                     continue;
                 }
                 std::fprintf(stderr, "[mods] monster %s: %s %s refused: room for %d custom sound banks (%s took the last)\n", c.id.c_str(),
-                             common ? "common bank" : "sound bank", p.filename().string().c_str(), kMaxOwnBanks, last.c_str());
-                p.clear();
+                             p == &c.bank ? "sound bank" : p == &c.ambientBank ? "common bank" : "special's bank",
+                             p->filename().string().c_str(), kMaxOwnBanks, last.c_str());
+                p->clear();
             }
     }
     void scanResetFiles(Custom &c) {
@@ -790,13 +846,16 @@ private:
         fs::path chr, aicAny, aic[3];
         c.bank.clear();
         c.ambientBank.clear();
+        c.specialBank.clear();
+        const MonsterInfo *sp = c.special ? monsterInfo(c.special) : nullptr;
         for (auto it = fs::recursive_directory_iterator(c.files, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (ec) break;
             if (!it->is_regular_file(ec)) continue;
             const std::string ext = key(it->path().extension().string()), stem = key(it->path().stem().string());
             fs::path *slot = nullptr;
             if (ext == ".CHR") slot = &chr;
-            else if (ext == ".BNK") slot = stem.rfind("GENAM", 0) == 0 ? &c.ambientBank : &c.bank;
+            else if (ext == ".BNK")
+                slot = stem.rfind("GENAM", 0) == 0 ? &c.ambientBank : sp && stem.rfind(sp->prefix, 0) == 0 ? &c.specialBank : &c.bank;
             else if (ext == ".AIC") slot = !stem.empty() && stem.back() >= '0' && stem.back() <= '2' ? &aic[stem.back() - '0'] : &aicAny;
             if (!slot) continue;
             if (!slot->empty())
@@ -829,6 +888,8 @@ private:
             what += std::string(what.empty() ? "" : ", ") + "sound bank " + c.bank.filename().string();
         if (!c.ambientBank.empty())
             what += std::string(what.empty() ? "" : ", ") + "common bank " + c.ambientBank.filename().string();
+        if (!c.specialBank.empty())
+            what += std::string(what.empty() ? "" : ", ") + "special's bank " + c.specialBank.filename().string();
         if (!what.empty())
             std::fprintf(stderr, "[mods] monster %s: %s (RST/%s)\n", c.id.c_str(), what.c_str(), c.resetStem.c_str());
     }
@@ -905,9 +966,14 @@ private:
                     if (!b)
                         std::fprintf(stderr, "[mods] monster %s: \"special\" %s is not a monster (togera, congar, ..., assboss, jelly, final); the type's stays\n",
                                      where.c_str(), sp->s.c_str());
-                    else if (b->type != c.type && *specialNeeds(b->type))
-                        std::fprintf(stderr, "[mods] monster %s: %s's special uses %s, which only its own model has; the type's stays\n",
-                                     where.c_str(), b->name, specialNeeds(b->type));
+                    else if (const std::vector<uint32_t> parts = specialParts(b->type);
+                             b->type != c.type && *specialNeeds(b->type) && !parts.empty() && !c.files.empty() && filesHaveIds(c.files, parts)) {
+                        c.special = b->type;
+                        std::fprintf(stderr, "[mods] monster %s: %s's special with the parts in its own files\n", where.c_str(), b->name);
+                    } else if (b->type != c.type && *specialNeeds(b->type))
+                        std::fprintf(stderr, "[mods] monster %s: %s's special uses %s, which only its own model has%s; the type's stays\n",
+                                     where.c_str(), b->name, specialNeeds(b->type),
+                                     parts.empty() ? "" : " (copy them into its own files: tools/ngpgraft.py)");
                     else if (b->type != c.type)
                         c.special = b->type;
                 }

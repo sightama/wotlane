@@ -5226,7 +5226,7 @@ TEST(mods_custom_own_banks_order_and_cap)
     auto list = [](const wotm::mods::Registry &r) {
         std::vector<std::string> v;
         for (const wotm::mods::OwnBank &b : r.ownBanks())
-            v.push_back(b.custom->id + (b.common ? "/common" : "/bank"));
+            v.push_back(b.custom->id + (b.kind == wotm::mods::OwnBank::Common ? "/common" : "/bank"));
         return v;
     };
     const std::vector<std::string> want = {"a1/bank", "a1/common", "b2/bank", "b2/common", "c3/bank", "c3/common"};
@@ -5238,6 +5238,76 @@ TEST(mods_custom_own_banks_order_and_cap)
     CHECK(log.find("[mods] monster d4: common bank GENAMB_S.BNK refused: room for 6 custom sound banks (c3 took the last)") != std::string::npos);
     fs::remove_all(pc1);
     fs::remove_all(pc2);
+}
+
+// Robo-47's special on another body needs its parts copied into the custom's own .NGP (tools/ngpgraft.py: the missile 4005 -> 0x4105,
+// the shock dome 0x11FF -> 0x127F); with them the special is taken, without them refused with a pointer to the tool. A .BNK named after
+// Robo-47 (ROBOT_S.BNK) is the special's own bank.
+TEST(mods_custom_special_with_grafted_parts)
+{
+    namespace fs = std::filesystem;
+    CHECK(wotm::mods::specialParts(2) == std::vector<uint32_t>({4005 + 0x100, 0x11FF + 0x80}) && wotm::mods::specialParts(1).empty());
+    // a monster .NGP image prelinked at 0xA00000: 1 root, a GROUP (id `top`) with one GROUP child per id
+    auto ngpWith = [](uint32_t top, const std::vector<uint32_t> &kids) {
+        std::vector<uint8_t> d(0x40 + 0x20 * kids.size(), 0);
+        auto w32 = [&](uint32_t off, uint32_t v) { std::memcpy(d.data() + off, &v, 4); };
+        w32(0, 1);
+        w32(4, 0xA00010);
+        w32(0x10, top << 18 | 1);
+        w32(0x18, uint32_t(kids.size()));
+        for (size_t k = 0; k < kids.size(); ++k)
+        {
+            w32(0x30 + 4 * uint32_t(k), 0xA00040 + 0x20 * uint32_t(k));
+            w32(0x40 + 0x20 * uint32_t(k), kids[k] << 18 | 1);
+        }
+        return std::string(d.begin(), d.end());
+    };
+    const fs::path root = fs::temp_directory_path() / "wotm_test_grafted";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "M" / "monsters" / "rob" / "monster.json", R"({"id": "rob", "base": "togera", "files": true, "special": "robo-47"})");
+    put(root / "M" / "monsters" / "rob" / "files" / "LIZARD0.NGP", ngpWith(0x60, {4005 + 0x100, 0x11FF + 0x80}));
+    put(root / "M" / "monsters" / "rob" / "files" / "LIZARD0.PTR", std::string(16, '\0'));
+    put(root / "M" / "monsters" / "rob" / "files" / "ROBOT_S.BNK", "bank");
+    put(root / "M" / "monsters" / "half" / "monster.json", R"({"id": "half", "base": "togera", "files": true, "special": "robo-47"})");
+    put(root / "M" / "monsters" / "half" / "files" / "LIZARD0.NGP", ngpWith(0x60, {4005 + 0x100}));
+    put(root / "M" / "monsters" / "half" / "files" / "LIZARD0.PTR", std::string(16, '\0'));
+    put(root / "M" / "monsters" / "bare" / "monster.json", R"({"id": "bare", "base": "togera", "special": "robo-47"})");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    const std::string log = err.take();
+    const wotm::mods::Custom *rob = reg.custom("rob"), *half = reg.custom("half"), *bare = reg.custom("bare");
+    CHECK(rob && rob->special == 2 && rob->specialBank.filename() == "ROBOT_S.BNK" && rob->bank.empty());
+    CHECK(log.find("[mods] monster M/monsters/rob: robo-47's special with the parts in its own files") != std::string::npos);
+    CHECK(half && half->special == 0 && bare && bare->special == 0);
+    CHECK(log.find("[mods] monster M/monsters/half: robo-47's special uses the missile and the shock dome (weapon 4005 and SpecFxAnim "
+                   "0x11FF, from ROBOT), which only its own model has (copy them into its own files: tools/ngpgraft.py); the type's stays")
+          != std::string::npos);
+    // a crafted .NGP whose GROUP lists itself 512 times: each node is visited once (no 512^4 walk at boot), ids capped
+    {
+        std::vector<uint8_t> d(0x20 + 4 * 512, 0);
+        auto w32 = [&](uint32_t off, uint32_t v) { std::memcpy(d.data() + off, &v, 4); };
+        w32(0, 1);
+        w32(4, 0xA00008);
+        w32(0x8, 0x60u << 18 | 1);
+        w32(0x10, 512);
+        for (uint32_t k = 0; k < 512; ++k)
+            w32(0x28 + 4 * k, 0xA00008);
+        put(root / "loop.NGP", std::string(d.begin(), d.end()));
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::vector<uint32_t> ids = wotm::mods::ngpNodeIds(root / "loop.NGP");
+        CHECK(ids == std::vector<uint32_t>({0x60}));
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1));
+    }
+    std::vector<int> kinds;
+    for (const wotm::mods::OwnBank &b : reg.ownBanks())
+        if (b.custom == rob) kinds.push_back(int(b.kind));
+    CHECK(kinds == std::vector<int>({int(wotm::mods::OwnBank::Special)}));
+    fs::remove_all(root);
 }
 
 // monster.json's move rules: "special" (another type's special; refused when it needs a model only its owner's .NGP has), "rootTurn",
@@ -5258,6 +5328,7 @@ TEST(mods_custom_uses_own_files)
     CHECK(with([](Custom &c) { c.ownAic = true; }));
     CHECK(with([](Custom &c) { c.bank = "A_S.BNK"; }));
     CHECK(with([](Custom &c) { c.ambientBank = "GENAMB_S.BNK"; }));
+    CHECK(with([](Custom &c) { c.specialBank = "ROBOT_S.BNK"; }));
 }
 
 TEST(mods_custom_move_rules)
@@ -13991,6 +14062,7 @@ TEST(bigfight_ngp_holding_reads_the_table_in_use)
     name(f + 0xB1 + 9, "LIZARD1"); name(f + 0xB1 + 18, "AGAMO3");
     CHECK(bf::ngpHolding(ram.data(), 0x2000040u) == "LIZARD1");
     CHECK(bf::ngpHolding(ram.data(), 0x2180000u) == "AGAMO3");
+    CHECK(bf::ngpStartHolding(ram.data(), 0x2180000u) == 0x2100000u && bf::ngpStartHolding(ram.data(), 0x2200000u) == 0u);
     CHECK(bf::ngpHolding(ram.data(), 0x2200000u).empty());   // past the last file
     CHECK(bf::ngpHolding(ram.data(), 0x1000000u).empty());   // the stage is never a monster
     // big fight: file 20 lives only in the 32-file table
@@ -14000,6 +14072,7 @@ TEST(bigfight_ngp_holding_reads_the_table_in_use)
     wr32v(ram, bf::FileTable::countAt(bf::kNgp), 21u);
     name(bf::FileTable::nameAddr(20), "LIZARD7");
     CHECK(bf::ngpHolding(ram.data(), 0x2200000u + 0x100000u * 18 + 0x10u) == "LIZARD7");
+    CHECK(bf::ngpStartHolding(ram.data(), 0x2200000u + 0x100000u * 18 + 0x10u) == 0x2200000u + 0x100000u * 18);
     CHECK(bf::ngpHolding(ram.data(), 0x2000040u) == "LIZARD1");   // the table took the retail entries over
     bf::FileTable::deactivate(ram.data());
 }

@@ -240,10 +240,19 @@ that type's model and files, or its own (`files`, below). The first one is Golia
   bank when it has one). Log: `[custom] <id>: cry on the special`.
 - `special`: another type's special move (`"special": "congar"`: Congar's roar on a Togera body), by the game's name like `base`. It
   plays the custom's own animations 160 to 162, and type checks inside the move follow the base type (the fire only sets things alight
-  on a Raptros). Specials that need a model only their owner's file has are refused at boot with the reason: Robo-47 (shock wave),
-  Ultra-V (hook ball), Preytor (bugs), Magmo (lava rocks), Agamo (head), Zorgulon (disc) and Goliath (cannon shells). A custom with
-  Jelly's or Cerebulon's shock fires it with the buttons and aims it like a playable Jelly. Needs `files` (the costume tells the custom
-  from the game's monster of the same type). Log: `[custom] <id>: <type>'s special`.
+  on a Raptros). Specials that need a model only their owner's file has are refused at boot with the reason: Ultra-V (hook ball),
+  Preytor (bugs), Magmo (lava rocks), Agamo (head), Zorgulon (disc) and Goliath (cannon shells), and Robo-47 unless its parts are in
+  the custom's own files (below). A custom with Jelly's or Cerebulon's shock fires it with the buttons and aims it like a playable
+  Jelly. Needs `files` (the costume tells the custom from the game's monster of the same type). Log: `[custom] <id>: <type>'s special`.
+  - **Robo-47's special** (the homing missile) works on a custom whose own model (`<PREFIX>0.NGP` with its `.PTR`, `.TEX` and `.RTX` in
+    `files`) carries Robo-47's missile, shock dome and locked reticle: `python3 tools/ngpgraft.py <files folder> robo-47` copies them
+    from your ISO (`--iso`, default the one `sh tools/setup_runtime.sh` recorded; `--disc` for an extracted folder) under ids the game
+    ignores (missile 4005 as 0x4105, dome SpecFxAnim 0x11FF as 0x127F), so a Robo-47 in the same fight keeps its own. Running it again
+    changes nothing. The port registers the copies for that custom only. Logs: `[mods] monster <...>: robo-47's special with the parts
+    in its own files`, `[custom] copied SpecFxAnim 0x127f (of 0x11ff) registered for dup <n>` and
+    `[custom] <id>: the special's projectile 13 with its own model (node 0x4105)`.
+  - A `.BNK` in `files` named after the special's owner (`ROBOT_S.BNK`) is the special's own bank: the sounds the special plays from
+    that type's bank come from it, since the game's is only loaded with that monster in the fight. It counts as one of the 6 banks.
 - `rootTurn`: `{"<animation>": [degrees...]}`: how far the monster turns during one of its animations, one entry per frame, cumulative
   from the first (positive toward +x, like the game's heading). For animations made without the body's turn (a tail swipe that spins
   the whole character): the game turns the monster by the curve as the animation plays, and it ends facing that way. Animation ids 1

@@ -758,6 +758,132 @@ namespace wotm_custom
         }
         g_origMonsterUpdate(rdram, ctx, runtime);
     }
+
+    // The borrowed special's parts in the custom's own files (tools/ngpgraft.py; Registry: specialParts). Some specials use models the
+    // database registers from their owner's .NGP (dbProcInteractive): Robo-47's missile is weapon model 4005 (Weapons::m_epNodes[13], one
+    // for everybody) and its shock dome is SpecFxAnim instance 0x11FF (one per monster, by the file's m_curDupId, with its 3 animations).
+    // The copies in the custom's .NGP have ids the game ignores (weapon + 0x100, SpecFxAnim + 0x80), so they never clash with a Robo-47
+    // in the same fight:
+    // - dbProcInteractive registers the copied SpecFxAnim as the game does its own (addInstance with the m_curDupId);
+    // - isInstanceAvailable/getInstance of a custom with a borrowed special ask for the copy's id when it exists for it
+    //   (RobotSpecial::transitionOK only lets the special start with a free dome; Weapon::DetonateWeapon opens it);
+    // - Weapon::InitWeapon of the special's projectile puts the copy from the owner's file in the type's m_epNodes, during the call only.
+    constexpr uint32_t kProcInteractive = wotm::fn::dbProcInteractive__FP9_hierheadP8_fvectorPA3_f,
+                       kFxAvail = wotm::fn::isInstanceAvailable__10SpecFxAnimP7Monsteri,
+                       kFxGet = wotm::fn::getInstance__10SpecFxAnimP7Monsteri, kFxAdd = wotm::fn::addInstance__10SpecFxAnimP9_hierheadi,
+                       kFxReset = wotm::fn::initBeforeDbLoad__10SpecFxAnim, kInitWeapon = wotm::fn::InitWeapon__6Weapon;
+    constexpr uint32_t kCurDupId = 0x120448, kWeapons = 0x112490;   // TheGame::m_curDupId, the Weapons' m_epNodes
+    constexpr uint32_t kDupId = 0x1C, kWeaponType = 0x4C, kWeaponOwnerId = 0x120;   // Monster::m_dupId; Weapon: type, owner's id
+    constexpr uint32_t kFxShift = 0x80, kWeaponShift = 0x100;
+    constexpr uint32_t kWeaponNode[][2] = {{13, 4005}};   // Weapon type -> its model id (Weapons::AddWeaponEpNode)
+    PS2Runtime::RecompiledFunction g_origProcInteractive = nullptr, g_origFxAvail = nullptr, g_origFxGet = nullptr, g_origFxReset = nullptr,
+                                   g_origInitWeapon = nullptr;
+    std::set<uint64_t> g_ownFx;   // copied SpecFxAnims registered by this load: id << 32 | dup (a load's, not a fight frame's state)
+    bool specFxId(uint32_t id) { return id - 0x11F9u < 2u || id == 0x11FD || id == 0x11FE || id == 0x11FF || id == 0x1201; }
+    void procInteractive(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t h = ctx->pc == kProcInteractive ? GPR_U32(ctx, 4) : 0;
+        const uint32_t id = h ? READ32(h) >> 18 : 0;
+        if (!h || id < kFxShift || !specFxId(id - kFxShift))
+        {
+            g_origProcInteractive(rdram, ctx, runtime);
+            return;
+        }
+        const uint32_t ra = GPR_U32(ctx, 31), dup = READ32(kGameObj + kCurDupId);
+        wotm_modes4::call(rdram, ctx, runtime, kFxAdd, {h, dup});
+        if (g_ownFx.insert(uint64_t(id) << 32 | dup).second)
+            std::fprintf(stderr, "[custom] copied SpecFxAnim %#x (of %#x) registered for dup %u\n", id, id - kFxShift, dup);
+        ctx->pc = ra;
+    }
+    void fxReset(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ownFx.clear();
+        g_origFxReset(rdram, ctx, runtime);
+    }
+    // isInstanceAvailable(Monster *, int id) and getInstance(Monster *, int id): the custom's copy in place of the game's id
+    template <uint32_t A, PS2Runtime::RecompiledFunction *Orig>
+    void fxFind(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == A && !g_ownFx.empty())
+        {
+            const uint32_t m = GPR_U32(ctx, 4), id = GPR_U32(ctx, 5);
+            if (m && specFxId(id) && g_ownFx.count(uint64_t(id + kFxShift) << 32 | READ32(m + kDupId)))
+                if (const wotm::mods::Custom *cu = ownFilesCustom(rdram, m); cu && cu->special)
+                    ctx->r[5] = _mm_set_epi64x(0, static_cast<int64_t>(id + kFxShift));
+        }
+        (*Orig)(rdram, ctx, runtime);
+    }
+    // Node `id` among the roots (and the GROUPs down to 4 levels under them) of the loaded .NGP image that holds monster m's root node.
+    // The image is found in the file table in use (bigfight::ngpStartHolding: 32 files in a fight past 8 monsters).
+    uint32_t ownNode(uint8_t *rdram, uint32_t m, uint32_t id)
+    {
+        const uint32_t cs = m ? FAST_READ32(m + kCs) & 0x1FFFFFFFu : 0, ep = cs ? FAST_READ32(cs) & 0x1FFFFFFFu : 0;   // _cs +0: the node
+        const uint32_t img = ep ? wotm::bigfight::ngpStartHolding(rdram, ep) : 0;
+        if (!img)
+            return 0;
+        uint32_t found = 0;
+        std::set<uint32_t> seen;   // each node once, at most 4096: a mod's file
+        auto walk = [&](auto &&self, uint32_t node, int depth) -> void {
+            node &= 0x1FFFFFFFu;
+            if (found || depth > 4 || node < 0x1000u || node + 0x24u > PS2_RAM_SIZE || seen.size() >= 4096 || !seen.insert(node).second)
+                return;
+            const uint32_t w = FAST_READ32(node);
+            if (w >> 18 == id)
+            {
+                found = node;
+                return;
+            }
+            if ((w & 63) == 1)
+                for (uint32_t k = 0, c = (FAST_READ32(node + 8) & 0xFFFFu); k < c && k < 512; ++k)
+                    self(self, FAST_READ32(node + 0x20 + 4 * k), depth + 1);
+        };
+        for (uint32_t i = 0, roots = FAST_READ32(img); i < roots && i < 16; ++i)
+            walk(walk, FAST_READ32(img + 4 + 4 * i), 0);
+        return found;
+    }
+    // The fight Monster that owns Weapon w (by the id at +0x120): every m_monsters entry (30 in a past-16 fight)
+    uint32_t weaponOwner(uint8_t *rdram, uint32_t w)
+    {
+        const uint32_t id = FAST_READ32(w + kWeaponOwnerId) & 0x7FFu;
+        const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; id && i < n; ++i)
+            if (const uint32_t o = FAST_READ32(wotm::bigfight::monsterEntryAddr(kGameObj, i)); o && (FAST_READ32(o + kId) & 0x7FFu) == id)
+                return o;
+        return 0;
+    }
+    // The own model of projectile `type` for the custom owner m (with a borrowed special); 0 = the game's
+    uint32_t ownWeaponNode(uint8_t *rdram, uint32_t m, uint32_t type)
+    {
+        const wotm::mods::Custom *cu = m ? ownFilesCustom(rdram, m) : nullptr;
+        if (!cu || !cu->special)
+            return 0;
+        for (const auto &e : kWeaponNode)
+            if (e[0] == type)
+                if (const uint32_t node = ownNode(rdram, m, e[1] + kWeaponShift))
+                {
+                    static std::set<std::string> logged;
+                    if (logged.insert(cu->id).second)
+                        std::fprintf(stderr, "[custom] %s: the special's projectile %u with its own model (node %#x)\n", cu->id.c_str(), type,
+                                     e[1] + kWeaponShift);
+                    return node;
+                }
+        return 0;
+    }
+    void initWeapon(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t w = ctx->pc == kInitWeapon ? GPR_U32(ctx, 4) : 0;
+        const uint32_t type = w ? READ32(w + kWeaponType) : 0, own = w && type < 45 ? ownWeaponNode(rdram, weaponOwner(rdram, w), type) : 0;
+        if (!own)
+        {
+            g_origInitWeapon(rdram, ctx, runtime);
+            return;
+        }
+        const uint32_t slot = kGameObj + kWeapons + 4 * type, prev = READ32(slot), ra = GPR_U32(ctx, 31);
+        WRITE32(slot, own);
+        g_origInitWeapon(rdram, ctx, runtime);
+        wotmFinishGuestCall(rdram, ctx, runtime, ra);
+        WRITE32(slot, prev);
+    }
 } // namespace wotm_custom
 
 // The custom whose costume a fight Monster wears, when it has its own files to use; nullptr = a game monster. The own sound banks
@@ -796,6 +922,16 @@ void wotmCustomInstall(PS2Runtime &runtime)
         runtime.registerFunction(kSetBossState, &setBossState);
     if ((g_origLoadBank = runtime.lookupFunction(kLoadBank)))
         runtime.registerFunction(kLoadBank, &loadBank);
+    if ((g_origProcInteractive = runtime.lookupFunction(kProcInteractive)))
+        runtime.registerFunction(kProcInteractive, &procInteractive);
+    if ((g_origFxReset = runtime.lookupFunction(kFxReset)))
+        runtime.registerFunction(kFxReset, &fxReset);
+    if ((g_origFxAvail = runtime.lookupFunction(kFxAvail)))
+        runtime.registerFunction(kFxAvail, &fxFind<kFxAvail, &g_origFxAvail>);
+    if ((g_origFxGet = runtime.lookupFunction(kFxGet)))
+        runtime.registerFunction(kFxGet, &fxFind<kFxGet, &g_origFxGet>);
+    if ((g_origInitWeapon = runtime.lookupFunction(kInitWeapon)))
+        runtime.registerFunction(kInitWeapon, &initWeapon);
     if ((g_origInitDynamics = runtime.lookupFunction(kInitDynamics)))
         runtime.registerFunction(kInitDynamics, &initDynamics);
     if ((g_origJumpUpdate = runtime.lookupFunction(kJumpUpdate)))
