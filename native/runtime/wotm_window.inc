@@ -85,15 +85,17 @@ struct State
     float lastAlpha = -1.f;    // alpha of the last redraw (-1: no blending)
 };
 
-// Loaded stage: only the header of the level image at 0xA00000 (N and the N root-node pointers, docs/FORMATOS.md) and the texture
+// Loaded stage: only the header of the level image (NGP file 0: 0xA00000, or a super map's above the 64 MB layout; N and the N
+// root-node pointers, docs/FORMATOS.md) and the texture
 // address. The nodes right after it are live state (the menu rewrites matrices there every frame during screen transitions, which
 // invalidated the whole scene each frame: screens at ~16/s).
 inline uint32_t levelSignature(const wotm::Ram &ram)
 {
     uint32_t h = ram.u32(wotm::addr::tempVramTexAddr) * 2654435761u;
-    const uint32_t n = std::min<uint32_t>(ram.u32(0xA00000), 255u);
+    const uint32_t img = wotm::FileView<wotm::Ram>(ram).addr(1, 0);
+    const uint32_t n = std::min<uint32_t>(ram.u32(img), 255u);
     for (uint32_t k = 0; k <= n; ++k)
-        h = (h ^ ram.u32(0xA00000 + 4 * k)) * 16777619u;
+        h = (h ^ ram.u32(img + 4 * k)) * 16777619u;
     return (h ^ ::wotmLevelPatchLoads()) * 16777619u;
 }
 

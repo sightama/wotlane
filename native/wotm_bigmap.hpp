@@ -4,11 +4,13 @@
 
 #include "wotm_guestmem.hpp"
 #include "wotm_levelpatch.hpp"   // a stage's big map settings (StageInfo, choose)
+#include "wotm_stagemap.hpp"   // the stage tree's child slots (relocateTree)
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace wotm::bigmap
 {
@@ -181,6 +183,78 @@ struct Gate
         return active ? kOn : kOff;
     }
 };
+
+// Moves a stage image loaded at `img` instead of the address it is linked for (kStockStage): what dbsRelocateViaPtrListFile does
+// for a monster's image, which the game never does for the stage. The image's header roots (words 1..N, N = word 0) and the words
+// its .PTR's first list names (byte offsets into the image) move by img - kStockStage; the .PTR's other two lists (texIds, GS words)
+// are dbsRelocateFileZero's. `list` is the .PTR as dbsRelocateFileZero read it (at the next texture load address, untouched until
+// dbInitDb). Returns the words moved: 0 when the image is at its linked address or when the header or the list names a word past
+// the image's `size` bytes (nothing is written then).
+inline uint32_t relocateStage(uint8_t *ram, uint32_t img, uint32_t size, uint32_t list, uint32_t ramSize)
+{
+    if (img == kStockStage || uint64_t(img) + size > ramSize || size < 4)
+        return 0;
+    const uint32_t roots = rd32(ram, img);
+    if (uint64_t(roots) * 4 + 4 > size || uint64_t(list) + 4 > ramSize)
+        return 0;
+    const uint32_t n = rd32(ram, list);
+    if (uint64_t(list) + 4 + uint64_t(n) * 4 > ramSize)
+        return 0;
+    for (uint32_t k = 0; k < n; ++k)
+    {
+        const uint32_t off = rd32(ram, list + 4 + 4 * k);
+        if (uint64_t(off) + 4 > size)
+            return 0;
+    }
+    const uint32_t delta = img - kStockStage;
+    for (uint32_t k = 1; k <= roots; ++k)
+        guestmem::put<uint32_t>(ram, img + 4 * k, rd32(ram, img + 4 * k) + delta);
+    for (uint32_t k = 0; k < n; ++k)
+    {
+        const uint32_t at = img + rd32(ram, list + 4 + 4 * k);
+        guestmem::put<uint32_t>(ram, at, rd32(ram, at) + delta);
+    }
+    return roots + n;
+}
+
+// The child slots the .PTR's pointer list leaves out. On the disc's stages that is every INTERACTIVE_STATE's child (+0xC), which
+// dbsTraverse follows at dbInitDb (tools/stage_ptr_check.py --tree). After relocateStage, walks the moved image's tree from its
+// header roots through every node's child slots (wotm::stagemap::slots, the map creator's table of them) and moves each slot still
+// holding an address in the image's linked range. Returns the slots moved.
+inline uint32_t relocateTree(uint8_t *ram, uint32_t img, uint32_t size, uint32_t ramSize)
+{
+    if (img == kStockStage || uint64_t(img) + size > ramSize || size < 4)
+        return 0;
+    const uint32_t delta = img - kStockStage;
+    const stagemap::Mem m{{stagemap::Region{img, ram + img, size}}};
+    auto moved = [&](uint32_t v) { return v >= img && v - img < size; };
+    std::vector<bool> seen(size / 4 + 1, false);
+    std::vector<uint32_t> todo;
+    const uint32_t roots = rd32(ram, img);
+    for (uint32_t k = 1; k <= roots && uint64_t(k) * 4 + 4 <= size; ++k)
+        todo.push_back(rd32(ram, img + 4 * k));
+    uint32_t count = 0;
+    while (!todo.empty())
+    {
+        const uint32_t n = todo.back();
+        todo.pop_back();
+        if (!moved(n) || seen[(n - img) / 4])
+            continue;
+        seen[(n - img) / 4] = true;
+        for (const uint32_t s : stagemap::slots(m, n))
+        {
+            uint32_t v = rd32(ram, s);
+            if (v >= kStockStage && v - kStockStage < size)
+            {
+                v += delta;
+                guestmem::put<uint32_t>(ram, s, v);
+                ++count;
+            }
+            todo.push_back(v);
+        }
+    }
+    return count;
+}
 
 // texmResRelocate places each .RTX's resident textures in the PS2's 4 MB of VRAM and calls exit(0) ("TRYING TO LOAD TOO MUCH TEXTURE
 // INTO SPACKLE TEXTURE LOCATION") when they would pass the spackle texture's place. The call returns to 0x206B28, the loop's next
