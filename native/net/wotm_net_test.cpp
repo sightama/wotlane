@@ -9814,18 +9814,12 @@ namespace
         CHECK(!ana->failed && !copy->failed);
     }
 
-#ifndef _WIN32
     // ---- The copy host: the server's copy on another machine (docs/investigacoes/2026-12-07/on-demand-copy) ----
 
     const std::string kCopySecret = "a-test-secret-of-the-copy-host-0123";
-    const std::string kHostNonce = "0123456789abcdef0123456789abcdef";   // what a test's hand-made copy host sends in COPYHOST
 
-    // the copy host's "game": /bin/sh running a script in the ELF's place. This one writes the environment it got, then runs until
-    // SIGTERM, which it notes in stopped.txt
-    const std::string kHostedCopyScript = "env > env.tmp && mv env.tmp env.txt\ntrap 'echo stopped > stopped.txt; exit 0' TERM\n"
-                                          "while :; do sleep 0.05; done\n";
-
-    // a server with no game of its own that takes copy hosts proving the test secret on its copy port (loopback here)
+    // a server with no game of its own that takes copy hosts proving the test secret on its copy port (loopback here); with no host
+    // connected its world fights have no copy (the clock tests with no copy use it on every platform)
     ServerConfig hostedCopyConfig(const fs::path &dir)
     {
         ServerConfig c = worldConfig();
@@ -9835,6 +9829,14 @@ namespace
         c.copyPort = freePort();
         return c;
     }
+
+#ifndef _WIN32
+    const std::string kHostNonce = "0123456789abcdef0123456789abcdef";   // what a test's hand-made copy host sends in COPYHOST
+
+    // the copy host's "game": /bin/sh running a script in the ELF's place. This one writes the environment it got, then runs until
+    // SIGTERM, which it notes in stopped.txt
+    const std::string kHostedCopyScript = "env > env.tmp && mv env.tmp env.txt\ntrap 'echo stopped > stopped.txt; exit 0' TERM\n"
+                                          "while :; do sleep 0.05; done\n";
 
     wotm_net::CopyHostConfig copyHostConfig(const ServerConfig &server, const fs::path &dir, const std::string &script,
                                   const std::string &secret = kCopySecret)
@@ -10036,8 +10038,8 @@ namespace
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 
-    // with no host connected (its machine is still booting, or the secret is wrong) a world fight runs without a copy, in lockstep
-    // even with the server clock on; a host that connects later runs the next fight's copy, and that one runs on the server's frames
+    // with no host connected (its machine is still booting, or the secret is wrong) a world fight runs without a copy, still on the
+    // server clock; a host that connects later runs the next fight's copy
     TEST(copy_host_missing_leaves_the_fight_without_a_copy_until_the_next_one)
     {
         const fs::path dir = tempDir("copyhostlate");
@@ -10050,7 +10052,7 @@ namespace
         LineSocket a, b;
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
-        CHECK(fight.count("clock") == 0u);
+        CHECK(fight.count("clock") && fight.at("clock") == "1");
         CHECK(waitForDiag(dir / "diag", "event=sim_failed").find("why=no-host") != std::string::npos);
         CHECK(!wrong->connected.load() && !fs::exists(dir / "env.txt"));
         wrong.reset();
@@ -11207,6 +11209,89 @@ namespace
         const uint32_t at = ana->frame;
         CHECK(waitFor([&] { return ana->frame > at + 30; }));
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // ---- The server clock with no copy (its host asleep or still booting: docs/investigacoes/2026-12-15/global-lag) ----
+
+    // a world fight that starts with no copy host connected runs on the server clock all the same: Bia's round trip climbing to 600 ms
+    // raises her own delay to the cap and nobody else's. Ana keeps the server's pace and a delay from her own path (in lockstep both
+    // would get half of Bia's round trip, 10 frames, and Ana would wait for Bia's inputs)
+    TEST(clock_without_a_copy_far_member_raises_nobody_elses_delay)
+    {
+        const fs::path dir = tempDir("clocknocopy");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitForDiag(dir / "diag", "event=sim_failed").find("why=no-host") != std::string::npos);
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        rs.server.setTestRtt(600, bia->client.localPlayer());
+        CHECK(waitFor([&] { return bia->client.delayTarget() >= 15u; }, 8000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 24.0 && fps < 36.0);
+        CHECK(ana->client.delayTarget() <= 4u);   // its loopback path and at most the slack's 2
+        std::istringstream diag(readDiagDir(dir / "diag"));
+        for (std::string line; std::getline(diag, line);)   // every delay Ana was given came from her own round trip, on the clock
+            if (line.find("event=delay player=Ana ") != std::string::npos)
+            {
+                const auto kv = p::keyValues(p::words(line.substr(line.find("event="))));
+                CHECK(line.find(" clock=1") != std::string::npos && std::stoul(kv.at("rtt_level_ms")) < 150u);
+            }
+        rs.server.setTestRtt(0);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed);
+    }
+
+    // with no copy there is no stream to demote a member to: one whose game stops is taken out once it is clockBehindMs (5 s) behind
+    // the sealed frames, and the other keeps the server's pace all along
+    TEST(clock_without_a_copy_member_behind_is_taken_out)
+    {
+        const fs::path dir = tempDir("clocknocopybehind");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.thinStream = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        const auto halted = std::chrono::steady_clock::now();
+        bia->halt();
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 24.0 && fps < 36.0);
+        CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 9000));
+        CHECK(std::chrono::steady_clock::now() - halted >= std::chrono::milliseconds(cfg.clockBehindMs - 500));
+        CHECK(bia->client.message().find("could not keep up") != std::string::npos && bia->client.demotedAt() == MatchClient::kNoFrame);
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30; }));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // a joiner of a clock fight with no copy gets the fight's state from a member, as in lockstep, and takes its bot's seat
+    TEST(clock_without_a_copy_joiner_takes_its_seat_from_a_member)
+    {
+        const fs::path dir = tempDir("clocknocopyjoin");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("clock") && fight.at("clock") == "1");
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitForDiag(dir / "diag", "event=drop_in_state_asked").find("donors=Ana") != std::string::npos);
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const uint32_t t = bia->client.takeoverFrame();
+        const size_t seat = static_cast<size_t>(bia->client.localPlayer());
+        CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
+        CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
+        CHECK(!ana->failed && !bia->failed);
     }
 
     // Demotion (docs/investigacoes/2026-12-07/tier1-rollback/README.md section 8.2): a fight on the server clock with its copy and thin
