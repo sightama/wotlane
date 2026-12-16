@@ -1,5 +1,8 @@
 # In-game proximity voice chat: design and plan (2026-12-03)
 
+*Dated design record, kept as written on 2026-12-03. Voice chat was built afterwards (#297, #378); what was built is in
+`docs/investigacoes/2026-12-05/proximity-voice/README.md` and `docs/ONLINE.md`.*
+
 Design only; nothing here is built. The browser version plays online fights of 2 to 8 players through `wotm_server` (lockstep, inputs
 only) and the global world lobby `WRLD`; the goal later is 10 to 30 players in one fight. This note designs voice chat whose volume
 follows the monsters' distance in the fight, compares the transports with numbers, and ends with a phased plan.
