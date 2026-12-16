@@ -957,6 +957,7 @@ namespace wotm_net
         s.halfRate = c.halfRate;
         s.thin = thinPlayerFor(m, c, static_cast<size_t>(seat), true), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
         s.promote = s.thin && !c.thin;   // a stream-first joiner: thin until its game holds the sealed frames (onPromote)
+        s.sceneHeld = s.thin;
         s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
         s.repairable = c.repair;
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
@@ -978,7 +979,7 @@ namespace wotm_net
         const size_t k = static_cast<size_t>(&s - m.slots.data());
         s.joiner = false;
         s.joined = false;
-        s.thin = s.promote = s.streamable = s.repairable = s.repairing = false;
+        s.thin = s.promote = s.streamable = s.repairable = s.repairing = s.sceneHeld = false;
         s.promotedFrom = 0;
         s.demotedAt = s.promoteStateAt = s.repairedAt = s.loadBy = {};
         s.promoteStateRetries = 0;
@@ -3908,7 +3909,7 @@ namespace wotm_net
 
     void Server::sendScene(Match &m, Slot &w)
     {
-        if (!w.thin || !w.peer || w.gone)
+        if (!w.thin || !w.peer || w.gone || w.sceneHeld)
             return;
         // a frame on its way is finished first; then the newest of its seat while that seat's keep up with seat 0's (seat 0's until the
         // copy draws that one, and when it stops: a view it no longer has), if newer than the last it got, packed against the one before
@@ -4392,6 +4393,8 @@ namespace wotm_net
             s.lastInput = arrived;
             ++s.window.packets;
             notePlay(*m, s, in.own.states);
+            if (!in.own.states.empty())   // its first sample: its game is at the fight and draws
+                s.sceneHeld = false;
             for (size_t q = 0; q < in.acks.size() && q < s.need.size(); ++q)
                 s.need[q] = std::max(s.need[q], in.acks[q]);
             if (m->clock.on)   // a proposal: it waits for its frame's seal
