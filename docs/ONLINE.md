@@ -638,7 +638,8 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full` (headless, muted
   pages against the site's server and copy: a stream-first join, a slow member demoted and promoted back, a desync repaired, a second
   one taken out, a bots-off join restarting the fight, a fifth joiner refused; `--defaults` uses the site's switches, `--vm` reads
-  the server's own logs back).
+  the server's own logs back). Its `--url` defaults to the live site, whose public world it then plays in; against any other server,
+  `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
 
 ### The copy on another machine
 

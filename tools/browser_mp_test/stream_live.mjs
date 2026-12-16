@@ -15,7 +15,10 @@
 //                 joiner (it restarts), so stream-first joins and demotion need bot seats
 //   seats-full    five joiners from tools/net_lobby.py (the lobby only, no game) 300 ms apart: the first four take the four bot seats a
 //                 joiner can take (5 to 8 of 8; seats 3 and 4 stay the game's), the fifth is refused at its JOIN (world-busy), and the
-//                 members play on. --lobby: the server's lobby (default net_lobby.py's, the shared game server)
+//                 members play on. --lobby: the server's TCP lobby, required unless --url is the live site (net_lobby.py's default
+//                 is the shared game server, so a run against another server without it is refused)
+//   --url defaults to the live site, https://playwotm.com/: its scenarios then play in the public world, beside anyone in it.
+//   tools/browser_mp_test/dropin_live.mjs checks the other kind of mid-fight join: a donor member's state, then the bot's seat.
 //   --vm, --zone, --project: the site VM (gcloud compute ssh over IAP): the server's journal and diag files of this run are read
 //                 back and checked too (the server's side of each scenario); without them only the pages' own logs are checked
 //   --server-log <file> --diag-dir <dir>: the same for a server on this machine (its output and its --diag-dir), in place of --vm;
@@ -30,6 +33,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 import { envInit } from './lib/player.mjs';
+import { lobbyRefusal, PageLog, serverLogsRead } from './lib/stream_live.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (name, d) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : d);
@@ -46,6 +50,11 @@ if (!['join', 'demote', 'repair', 'repair-twice', 'bots-off', 'seats-full'].incl
 }
 const site = new URL(arg('--url', 'https://playwotm.com/'));
 site.searchParams.set('world', '1');
+const refusal = lobbyRefusal({ scenario, url: site.href, serverLog, lobby });
+if (refusal) {
+  console.log(`error: ${refusal}`);
+  process.exit(2);
+}
 const engine = arg('--browser', 'firefox');
 const defaults = argv.includes('--defaults');   // the switches left out of every address: the site's own defaults
 const joinAfter = Number(arg('--join-after', '25')), runAfter = Number(arg('--run-after', '40'));
@@ -63,6 +72,7 @@ function check(name, ok, detail = '') {
 const pw = await loadPlaywright();
 const browsers = [];
 const pages = [];
+const pollers = [];
 // every page in a browser of its own: pages that share one get throttled behind the newest
 async function open(name, { query = '', env = {}, phone = false } = {}) {
   const [browser] = await launchBrowsers(pw, { n: 1, browser: engine, unlockFrames: true });   // headless, muted
@@ -77,7 +87,19 @@ async function open(name, { query = '', env = {}, phone = false } = {}) {
   page.on('pageerror', (e) => errors.push(e.stack || e.message));
   await page.goto(site.href + (defaults ? query.replace(/&WOTM_(STREAMFIRST|REPAIR)=1/g, '') : query), { timeout: 120000 });
   await page.fill('#name', name);
-  const p = { name, page, errors, log: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+  // wotmLog starts over on every load (a world page taken out goes back to the choice and rejoins): the log is kept across loads, and
+  // the reloads are counted, so a page taken out and back in never reads as one that stayed in the fight
+  const pageLog = new PageLog();
+  page.on('load', () => pageLog.loaded());
+  const p = {
+    name, page, errors, reloads: () => pageLog.reloads,
+    log: async () => {
+      pageLog.update(await page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => null));
+      return pageLog.text();
+    },
+  };
+  // read every 500 ms, so lines written just before a reload (a take-out reloads 1.2 to 3 s after it) are kept
+  pollers.push(setInterval(() => p.log(), 500));
   pages.push(p);
   return p;
 }
@@ -167,8 +189,8 @@ try {
     check('its presentation caught up to the live frame', !!sped, sped || 'no speed-up end');
     await sleep(runAfter * 1000);
     const jText = await joiner.log();
-    check('the joiner stayed in the fight', !/\[net\] stopped/.test(jText) && !/staying on the stream/.test(jText),
-      /\[net\] stopped[^\n]*|[^\n]*staying on the stream/.exec(jText)?.[0] ?? '');
+    check('the joiner stayed in the fight', !/\[net\] stopped/.test(jText) && !/staying on the stream/.test(jText) && joiner.reloads() === 0,
+      /\[net\] stopped[^\n]*|[^\n]*staying on the stream/.exec(jText)?.[0] ?? (joiner.reloads() ? `the page reloaded ${joiner.reloads()} time(s)` : ''));
     const tText = await spectator.log();
     const windows = [...tText.matchAll(/\[thin\] frame \d+: 300 frames drawn in [\d.]+ s \(([\d.]+) a second\)[^\n]*, (\d+) refused, (\d+) that did not open/g)];
     check('the thin spectator (no switches) kept drawing the copy\'s frames', windows.length >= 2 && windows.every((w) => w[2] === '0' && w[3] === '0'),
@@ -183,8 +205,8 @@ try {
     timings.demotedToPromotedMs = Number(/\((\d+) ms after demotion/.exec(back)?.[1] ?? NaN);
     await sleep(runAfter * 1000);
     const text = await m1.log();
-    check('M1 was demoted once and stayed in the fight', (text.match(/server demoted seat at frame/g) || []).length === 1 && !/\[net\] stopped/.test(text),
-      `${(text.match(/server demoted seat at frame/g) || []).length} demotion(s)`);
+    check('M1 was demoted once and stayed in the fight', (text.match(/server demoted seat at frame/g) || []).length === 1 && !/\[net\] stopped/.test(text) &&
+      m1.reloads() === 0, `${(text.match(/server demoted seat at frame/g) || []).length} demotion(s), ${m1.reloads()} reload(s)`);
   } else if (scenario === 'bots-off') {
     // the joiner restarts the fight: everyone, the joiner too, starts the new one (the members' pages reload and rejoin)
     await sleep(joinAfter * 1000);
@@ -224,7 +246,8 @@ try {
     writeFileSync(join(out, 'joiners.log'), joiners.map((j) => `== ${j.name} (exit ${j.exit})\n${j.text}`).join('\n'));
     await sleep(runAfter * 1000);
     const stopped = (await Promise.all([m1, m2].map((p) => p.log()))).map((t) => /\[net\] stopped[^\n]*/.exec(t)?.[0]).filter(Boolean);
-    check('both members played on', stopped.length === 0, stopped.join(' | '));
+    const reloaded = [m1, m2].filter((p) => p.reloads()).map((p) => `${p.name} reloaded ${p.reloads()} time(s)`);
+    check('both members played on', stopped.length === 0 && reloaded.length === 0, [...stopped, ...reloaded].join(' | '));
   } else {
     const restored = await waitFor(m2, /\[dropin\] repair: restored the copy's state of frame \d+[^\n]*/, 300000);
     check('M2 (made to desync at frame 900) loaded the copy\'s state', !!restored, restored || 'no repair');
@@ -236,7 +259,7 @@ try {
     } else {
       await sleep(runAfter * 1000);
       const stopped = /\[net\] stopped[^\n]*/.exec(await m2.log())?.[0] ?? '';
-      check('M2 played on after the repair', !stopped, stopped);
+      check('M2 played on after the repair', !stopped && m2.reloads() === 0, stopped || (m2.reloads() ? `the page reloaded ${m2.reloads()} time(s)` : ''));
     }
   }
   // in the repair scenarios M2 is made to desync: every other page must stay in step
@@ -252,7 +275,12 @@ try {
     const s = serverText();
     writeFileSync(join(out, 'server.log'), s);
     const has = (re) => re.test(s);
-    if (scenario === 'join') {
+    // a read that failed, or found nothing of this run, must not let the "nobody was taken out" checks pass on an empty text
+    const read = serverLogsRead(s, tag);
+    check('server: its logs were read (lines naming this run)', read, read ? '' : (s.split('\n')[0] || 'no line names this run').slice(0, 200));
+    if (!read) {
+      // the server's side cannot be judged: its checks are left out, and the run has failed on the one above
+    } else if (scenario === 'join') {
       check('server: the joiner ran the game from a frame after the stream', has(new RegExp(`J-${tag} in seat \\d+ runs the game from frame \\d+`)),
         new RegExp(`[^\\n]*J-${tag} in seat[^\\n]*`).exec(s)?.[0] ?? '');
       check('server: no one was taken out', !has(/taken out/), /[^\n]*taken out[^\n]*/.exec(s)?.[0] ?? '');
@@ -288,6 +316,7 @@ try {
   check('the run', false, e.message.split('\n')[0]);
 } finally {
   pressing = false;
+  for (const t of pollers) clearInterval(t);
   for (const p of pages) writeFileSync(join(out, `${p.name}.log`), await p.log());
   for (const b of browsers) await b.close().catch(() => {});
 }
