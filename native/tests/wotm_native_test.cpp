@@ -62,6 +62,7 @@
 #include "net/wotm_confighash.hpp"
 #include "wotm_dust.hpp"
 #include "wotm_gpumesh.hpp"
+#include "wotm_frameshots.hpp"
 #include "wotm_shadowkey.hpp"
 #include "wotm_flare_gpu.hpp"
 #include "wotm_part_gpu.hpp"
@@ -4665,6 +4666,27 @@ TEST(dust_texture_same_bits_on_every_machine)
     for (const int c : bg) mix(uint32_t(c));
     for (const uint32_t p : px) mix(p);
     CHECK(digestIs("dust", h, 0x2eec5750c0f832dcull));
+}
+
+// WOTM_FRAMESHOTS: the listed fight frames (g_frame) are each taken once, the first time the presented frame reaches them; a frame the
+// presentation skips is taken at the next one it presents (the caller logs which frame it got)
+TEST(frameshots_take_each_listed_frame_once)
+{
+    wotm::FrameShots none(nullptr), empty("");
+    CHECK(!none.any() && !empty.any());
+    CHECK(none.take(0) == wotm::FrameShots::kNone);
+    wotm::FrameShots s("300,600,900x");   // what doesn't parse ends the list
+    CHECK(s.any());
+    CHECK(s.take(298) == wotm::FrameShots::kNone);
+    CHECK(s.take(300) == 300);
+    CHECK(s.take(300) == wotm::FrameShots::kNone);   // once
+    CHECK(s.take(604) == 600);                        // 600 skipped: taken at 604
+    CHECK(s.take(900) == 900);
+    CHECK(s.take(900) == wotm::FrameShots::kNone);
+    CHECK(s.take(0) == wotm::FrameShots::kNone);      // the next round's frames start over: nothing left
+    wotm::FrameShots twoLate("10,20");
+    CHECK(twoLate.take(25) == 10);   // two listed frames passed at once: one a call, in order
+    CHECK(twoLate.take(26) == 20);
 }
 
 // A run of GPU mesh draws binds only what changes from one draw to the next: the program, vertex array and texture once, the MVP and
