@@ -2,7 +2,7 @@
 #define ENEMY_INFO_H
 
 /* Pairwise table between the monster slots: s_info[i][j'] describes slot j as seen from slot i, where j' = j - 1 once j is past i
-   (a slot has no entry for itself). Rebuilt every frame by EnemyInfo::update. */
+   (a slot has no entry for itself). Rebuilt every frame by EnemyInfo::update. 15 rows: the symbol is 0x2A30 bytes, rows of 0x2D0. */
 class Monster;
 class EnemyInfo {
 public:
@@ -16,7 +16,7 @@ public:
         int los;          /* 0x20: clear line of sight */
         char pad24[0xC];
     };
-    static Info s_info[16][15];
+    static Info s_info[15][15];
 
     static Info *info(int i, int j)
     {
