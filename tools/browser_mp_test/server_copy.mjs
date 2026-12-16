@@ -50,6 +50,10 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
   --join-firefox       the joiner page in Firefox instead of --browser
+  --park               a bots-off world with parked seats (wotm_server --world-park-seats instead of --world-bots): checks every
+                       game parked the free seats from the first frame, the joiner took a seat with no restart and its seat unparked
+  --host-after S       the copy runs on a copy host (a second wotm_server --copy-host) that connects S seconds into the fight: the
+                       fight starts with no copy, the late copy takes a member's state and referees, and the joiner gets the copy's state
   --stream-first       with --clock and --join-after: the joiner page uses ?WOTM_STREAMFIRST=1 (starts on the copy's stream, then promotes)
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
   --server-arg A       one more wotm_server argument (repeatable: --server-arg=--world-monsters --server-arg=16 for a 16-monster world)
@@ -67,6 +71,7 @@ const { values: v } = parseArgs({
     'thin-env': { type: 'string', multiple: true, default: [] },
     'thin-firefox': { type: 'boolean', default: false },
     'join-firefox': { type: 'boolean', default: false },
+    park: { type: 'boolean', default: false }, 'host-after': { type: 'string', default: '0' },
     'stream-first': { type: 'boolean', default: false },
     'native-stream-first': { type: 'boolean', default: false },
     'native-env': { type: 'string', multiple: true, default: [] },
@@ -93,6 +98,7 @@ if (Number(v['thin-profile']) > 0 && (v['thin-firefox'] || !v.thin)) {   // the 
 // the server runs its copy in the ELF's folder and this script runs the native member there: every path is made absolute
 for (const k of ['site', 'data', 'runtime', 'copy-exe']) if (v[k]) v[k] = resolve(v[k]);
 const members = Number(v.members), firefoxMembers = Number(v.firefox), joinAfter = Number(v['join-after']), runS = Number(v.run);
+const hostAfter = Number(v['host-after']);
 const desyncAt = v['desync-at'];
 const loadBots = Number(v['load-bots']);
 const natives = Math.max(Number(v.natives), v.native ? 1 : 0);
@@ -115,12 +121,18 @@ const exe = join(v.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(v.runtime,
 const iso = readFileSync(join(v.runtime, '.wotm_iso'), 'utf8').trim();
 const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
-const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-bots', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
+// the copy's files: the server's own (--sim-exe), or with --host-after a copy host's, which the server waits for on its copy port
+const copyFiles = ['--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work];
+const copyPort = hostAfter > 0 ? await freePort() : 0;
+if (hostAfter > 0) writeFileSync(join(work, 'copy.secret'), 'a-test-secret-of-the-copy-host-0123\n', { mode: 0o600 });
+const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', ...(v.park ? ['--world-park-seats'] : ['--world-bots']),
+  '--world-wait', '20', '--diag-dir', join(work, 'diag'),
   ...(v.clock ? ['--server-clock'] : []),
   ...(v.thin || v['stream-first'] || v['native-stream-first'] || v['member-stream-first'] ? ['--thin-stream'] : []),
   // the copy checks the right-stick bytes the game makes against wotm_orbitturn's (a thin player from the start turns by those)
   ...(v['thin-player'] && v['thin-start'] ? ['--sim-env', 'WOTM_ORBITLOG=1'] : []),
-  ...(Number(v.delay) > 0 && !v.clock ? ['--delay', v.delay] : []), '--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work,
+  ...(Number(v.delay) > 0 && !v.clock ? ['--delay', v.delay] : []),
+  ...(hostAfter > 0 ? ['--copy-secret-file', join(work, 'copy.secret'), '--copy-listen', `127.0.0.1:${copyPort}`] : copyFiles),
   ...v['server-arg']];
 const children = [
   spawn(join(REPO, 'native/net/build/wotm_server'), serverArgs, { stdio: ['ignore', log, log] }),
@@ -308,14 +320,36 @@ try {
   while (Date.now() < fight && !fightLine.test(serverLog())) await sleep(1000);
   const copyLine = /the server's copy of the fight starts \(pid \d+\)/;   // logged just after the match line: waited for too
   const copyBy = Date.now() + 30000;
-  while (Date.now() < copyBy && fightLine.test(serverLog()) && !copyLine.test(serverLog())) await sleep(500);
+  while (hostAfter === 0 && Date.now() < copyBy && fightLine.test(serverLog()) && !copyLine.test(serverLog())) await sleep(500);
   let text = serverLog();
   check('the world fight started', fightLine.test(text), new RegExp(`match with ${seats} player\\(s\\) \\([^)]*\\)`).exec(text)?.[0] ?? '');
-  check('the server started its copy of the fight', copyLine.test(text));
+  if (hostAfter === 0)
+    check('the server started its copy of the fight', copyLine.test(text));
+  else
+    check('the fight started with no copy (no host yet)', /copy of the fight did not start \(no-host\)/.test(text));
   const started = Date.now();
   while (Date.now() < started + 600000 && players.filter((p) => !p.native).some((p) => frameOf(p.name) < 1)) await sleep(1000);
-  check('the copy reached the fight from its first frame', /\(server\) reached the match \(watching\)/.test(serverLog()) &&
-    /event=watch_attached player=\(server\) from=0/.test(diagText()));
+  if (hostAfter === 0)
+    check('the copy reached the fight from its first frame', /\(server\) reached the match \(watching\)/.test(serverLog()) &&
+      /event=watch_attached player=\(server\) from=0/.test(diagText()));
+  if (v.park) {
+    const logs = await Promise.all(players.map((p) => p.gameLog()));
+    check('every member\'s game parked the free seats from the first frame', logs.every((l) => /\[world\] seat \d+ parked from frame 0 /.test(l)),
+      /\[world\] seat \d+ parked from frame 0[^\n]*/.exec(logs[0])?.[0] ?? 'no parked seat line');
+  }
+  if (hostAfter > 0) {   // the copy VM wakes on a press and connects later: its copy starts from a member's state and referees
+    await sleep(Math.max(0, started + hostAfter * 1000 - Date.now()));
+    const hostAt = Date.now();
+    children.push(spawn(join(REPO, 'native/net/build/wotm_server'), ['--copy-host', `127.0.0.1:${copyPort}`, '--copy-secret-file',
+      join(work, 'copy.secret'), ...copyFiles], { stdio: ['ignore', log, log] }));
+    const refereesBy = Date.now() + 120000;
+    while (Date.now() < refereesBy && !/it referees from frame/.test(serverLog())) await sleep(500);
+    text = serverLog();
+    check('the late host started the copy in the fight in progress', /copy of the fight starts on the copy host in the fight in progress/.test(text));
+    check('a member sent the copy the fight\'s state', /(M\d|N\d+)(,\w+)* sends? the fight's state at frame/.test(text),
+      /[^\n]*sends? the fight's state[^\n]*/.exec(text)?.[0] ?? '');
+    check('the late copy referees', /it referees from frame/.test(text), `${((Date.now() - hostAt) / 1000).toFixed(1)} s after the host started`);
+  }
   check('the copy runs headless', /^\[boot\].*no window \(WOTM_HEADLESS\)/m.test(copyLog()));
 
   let thin = null;
@@ -518,8 +552,9 @@ try {
     const joinerLog = await joiner.gameLog();
     if (v['stream-first'] && firstFrameMs === null && /\[thin\] stream-first: first frame \d+ drawn/.test(joinerLog))
       firstFrameMs = promotedMs;
-    check('the joiner\'s state was asked of the copy alone', /\(server\) sends the fight's state at frame \d+ for/.test(text) &&
-      !/(M\d|N\d+)[^\n]* send[s]? the fight's state/.test(text), /[^\n]*send[s]? the fight's state[^\n]*/.exec(text)?.[0] ?? '');
+    const sends = [...text.matchAll(/[^\n]*sends? the fight's state at frame[^\n]*/g)].map((m) => m[0]);   // (a late copy's own came from members)
+    check('the joiner\'s state was asked of the copy alone', /\(server\) sends the fight's state at frame \d+ for/.test(sends.at(-1) ?? '') &&
+      (hostAfter > 0 || !sends.some((l) => /(M\d|N\d+)[^\n]* sends? the fight's state/.test(l))), sends.at(-1) ?? '');
     check('the copy\'s state went to the joiner on its own', /state at frame \d+ arrived \([^)]*1 of 1 donor\(s\) alike\)/.test(text),
       /state at frame[^\n]*arrived[^\n]*/.exec(text)?.[0] ?? '');
     check('the joiner took its seat', /J1 takes seat \d+ over/.test(text), /J1 takes seat[^\n]*/.exec(text)?.[0] ?? '');
@@ -534,7 +569,16 @@ try {
       streamFirstTiming = { firstFrameMs, promotedMs, firstLine, switchLine, promLine, srvProm };
     }
     const memberLogs = await Promise.all(players.map((p) => p.gameLog()));
-    check('no member uploaded a state', memberLogs.every((l) => !/\[dropin\] sent the state/.test(l)));
+    if (hostAfter === 0)   // (with a late host the members sent the copy its state)
+      check('no member uploaded a state', memberLogs.every((l) => !/\[dropin\] sent the state/.test(l)));
+    if (v.park) {
+      const seat = /J1 takes seat (\d+) over/.exec(text)?.[1];
+      const unparked = new RegExp(`\\[world\\] seat ${seat} unparked \\(a player takes it\\) from frame \\d+ \\(special weapon [1-9]`);
+      check('nobody\'s join restarted the fight', !/restarting the fight/.test(text));
+      check('the joiner\'s seat unparked on every member\'s game and the copy, with its special weapon',
+        !!seat && memberLogs.every((l) => unparked.test(l)) && unparked.test(copyLog()),
+        unparked.exec(memberLogs[0])?.[0] ?? `seat ${seat}: no unpark line`);
+    }
     players.push(joiner);
   }
 
@@ -634,7 +678,10 @@ try {
       /\[thin\] stream-first: switching to the game[^\n]*null_fx=0\)/.test(m1Log),
       `${demEvents.length} demote, ${promEvents.length} promote | ${/\[dropin\] demotion: promoted back[^\n]*/.exec(m1Log)?.[0] ?? 'none'}`);
   }
-  check('the copy reported kills and deaths', /event=score frame=\d+ kills=/.test(diag), /event=score[^\n]*/.exec(diag)?.[0] ?? '');
+  if (hostAfter === 0)
+    check('the copy reported kills and deaths', /event=score frame=\d+ kills=/.test(diag), /event=score[^\n]*/.exec(diag)?.[0] ?? '');
+  else   // a copy seeded from a member's state reports none (Slot::memberState)
+    check('the late copy\'s kills and deaths were not heard', !/event=score/.test(diag));
   const headless = [...copyLog().matchAll(/\[headless\] fight frame (\d+): ([\d.]+) frames\/s, ([\d.]+) ms of process CPU per frame/g)]
     .map((m) => ({ frame: Number(m[1]), fps: Number(m[2]), cpuMs: Number(m[3]) }));
   check('the copy kept pace and reported its cost', headless.length > 0, JSON.stringify(headless.slice(-3)));
