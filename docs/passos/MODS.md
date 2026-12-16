@@ -278,6 +278,8 @@ that type's model and files, or its own (`files`, below). The first one is Golia
 - `landOnTouch`: `true` hides the landing pose (35) while still in the air and shows it whole on touchdown, instead of a pose bracing
   for the landing near the ground. `rootTurn`, `fallBlend` and `landOnTouch` keep a row of state per monster
   (`native/wotm_custommoves.hpp`) in every rollback snapshot.
+- `kind`: the port's own rules for the monster. Only `"mecha"` (section "Mecha" below), which needs `"base": "jelly"` and its own
+  `files`; any other value, or a mecha without them, is refused with a `[mods]` line.
 - `ai`: whether a CPU can use it (default no); without it the select screen shows "PLAYERS ONLY" in the CPU's frame. With `"ai": true` the CPU can
   pick it in the select screen's CUSTOM slot; the launcher only offers customs to the player. A custom with a playable base fights as a CPU
   (`WOTM_MATCH=1,moddedtogera,1`, with `"base": "togera"`: it walks, attacks, breathes fire and loses the round like a Togera), and so do Jelly and
@@ -308,7 +310,7 @@ that type's model and files, or its own (`files`, below). The first one is Golia
 ### Cerebulon (the `mods/Cerebulon/` mod, in the repo)
 The two phases of the final boss that are `Monster`s: `jelly` ("JELLY", base `jelly`, Togera's camera at 3x) and `cerebulon` ("CEREBULON",
 base `final`), both with `"ai": true` and the `cerebulon` narrator. The first phase, the Mecha, is a piece of the final stage
-(`FinalBoss::updateMecha`), not a `Monster`, and is not included.
+(`FinalBoss::updateMecha`), not a `Monster`; `tools/mechamon.py` builds it as a monster from your disc (section "Mecha" below).
 - **What the port does for them** (`wotm_custom.inc`): visible and controllable with AIs (`SetAIMonster` turned off types 0x1C0 and
   0x1E0 and counted them as AI), also visible as CPUs outside the adventure, the `Final_s.bnk` sound bank outside the final stage and the name in the
   HUD ("JELLY WINS", "CEREBULON CRUSHED").
@@ -329,6 +331,36 @@ base `final`), both with `"ai": true` and the `cerebulon` narrator. The first ph
 
 Example: the select screen of screen 6 (1 player against CPU), CUSTOM → GOLIATH PRIME, the CPU refused in the slot,
 a fight in Midtown Park with camera, sound and name. Photo: `docs/screenshots/2026-10-23/2026-10-23_selecao_casa_custom_goliath.png`.
+
+### Mecha (a mod `tools/mechamon.py` writes from your disc)
+The robot of the final boss's first phase as a Jelly-based monster (`"base": "jelly"`, `"files": true`, `"kind": "mecha"`, Togera's
+camera at 3.5x, `"ai": true`, the `cerebulon` narrator). Its files are modified game files, so the repo has none of it:
+`python3 tools/mechamon.py <runtime>/discroot/mods` (or `--iso <iso>`, `--disc <dir>`) writes the mod `Mecha/monsters/mecha/`
+(`monster.json` and `files/MECHA.NGP`, `.PTR`, `.TEX`, `.RTX`) there, where `tools/sync_mods.sh` leaves it alone. It refuses the repo's
+`mods/`: every file of a repo mod ships with the browser build. Ported from Yan Moura's upstream Mecha.
+- **What `mechamon.py` does:** `MON/JELLY0` is the template (shadow, reticle, `COLL_GRID`), and root 0 points to the Mecha instance
+  copied from `LVL/CAPITOL.NGP`. The main instance becomes type 0x1C0, the shield 0x1D8 and the beam 0x1D9. The laser emitter (0x27AA)
+  becomes locator 0x80B, and claw tips become 0x802/0x803/0x808. The animations are renumbered to the ones `Monster` asks for
+  (`ANIM_MAP`: walk, recoil, the special 160/161/162, death 120; the turret's turn and tilt, the boss's 11 and 12, become 290 and 291).
+  The textures of `CAPITOL.TEX` go to the end of `JELLY0.TEX`.
+- **Shield** (like `FinalBoss::updateMecha`): it starts raising, and while it is up the Mecha takes 1/4 of the damage. After each shot
+  it drops for 240 frames (full damage, no laser) and comes back up.
+- **Laser** (its only special; always available with the shield up): a player fires it with **Triangle + Circle** and an enemy within
+  2500; a CPU fires it whenever the game's `transitionOK` lets it. It uses Jelly's `StateUltraTazer` as the animation and timing script
+  (charge, 180 frames of burst, shut down). During the burst the beam is the boss's: from the mouth (0x80B) up to 4000 toward the nearest
+  enemy's chest (`hdLosCSTest`; straight ahead with nobody). A monster hit takes 0.4 per frame (`takeDamage` credited to the Mecha) and
+  is pushed; buildings and objects add up in its own `HurtHistory` and take a 5.01 hit every 5 (`dispatchHit`); sparks at the point
+  (from the game's own random numbers). The turret turns and tilts toward the aim (blends of animations 290 and 291) and the beam
+  stretches to the point. In a fight of more than 16 monsters the beam hits every slot.
+- **Sounds:** the boss's (`FinalBossSound`, `Final_s.bnk`): charge, the laser loop, the impact loop on the monster hit (`Monster+0x1A84`,
+  like the boss) and the shield going down and up. The loops are turned off by hand at the end of the burst.
+- **Memory and rollback** (`native/wotm_mecha.hpp`): the game structures the game's functions hold (6 `_animHandle`, 2 `AnimBlend`,
+  the `HurtHistory` and the `FinalBossSound`, 0x1C0 per Mecha, and 0x80 of scratch) sit at `kLayoutTop - 0xD00` (`NATIVO.md`, the
+  top-of-RAM slots); the shield's and turret's state is the `custom: mechas` rollback piece. Two Mechas per fight get the shield and
+  laser; a third fights as Jelly.
+- It does not jump. Test without a controller: `WOTM_MATCH=mecha,1,1 WOTM_MECHATEST=1` (the player's Mecha fires whenever its shield
+  allows); `WOTM_AIVSAI=1` for CPU against CPU. Log: `[custom] Mecha (dup 0): shield, laser and turret found`,
+  `[custom] Mecha: shield down (240 frames of full damage); burst: 180 frames on a monster (-72.0 health), 0 on objects`.
 
 ## Level patches (move, turn, delete and copy stage objects)
 
