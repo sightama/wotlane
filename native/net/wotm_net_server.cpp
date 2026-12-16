@@ -1299,7 +1299,6 @@ namespace wotm_net
             s.need.assign(m.slots.size(), t.frame);
             s.sent = s.need;
             s.stateSent = 0;
-            s.stateTrusted = t.trusted;
             log("lobby %s: %s gets the kept state of frame %u", l.code.c_str(), s.name.c_str(), t.frame);
             diagEvent(l, "event=watch_attached player=" + s.name + " from=" + std::to_string(t.frame) + " cached=1");
             return;
@@ -1641,9 +1640,6 @@ namespace wotm_net
         }
         const size_t donors = t.copies.size();
         t.trusted = alike >= 2 || agreed->donor == kRefereeDonor || onlyVoter(m, agreed->donor);
-        for (Slot &w : m.watchers)   // a copy started mid-fight that takes this state: whether it may referee from it
-            if (w.lateCopy && !w.gone)
-                w.stateTrusted = t.trusted;
         t.bytes = std::move(agreed->bytes);   // one copy of the state is all the server keeps from here on
         t.frame = t.asked;
         t.total = agreed->total;
@@ -1731,6 +1727,8 @@ namespace wotm_net
                 send(s->peer, proto::kControl, proto::encode(p), true);
                 s->stateSent = static_cast<uint32_t>(end);
                 s->hasState = t.complete && s->stateSent == t.total;
+                if (s->hasState)   // the state it loads, and only that one, says whether a copy started mid-fight may referee
+                    s->stateTrusted = t.trusted;
             }
             left = left || !s->hasState;
         }

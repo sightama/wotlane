@@ -11388,8 +11388,18 @@ namespace
         CHECK(waitForDiag(dir / "diag", "event=drop_in_state ").find("alike=1/1") != std::string::npos);
         CHECK(waitForDiag(dir / "diag", "event=sim_untrusted").find("event=sim_untrusted") != std::string::npos);
         CHECK(readDiagDir(dir / "diag").find("event=sim_referee") == std::string::npos);
+        // a later state both send alike (for Cy) is not the one the copy loaded: it still only reports
+        bia->client.setAway(false);
+        CHECK(waitFor([&] { return !ana->client.away(bia->client.localPlayer()); }));
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(readDiagDir(dir / "diag").find("alike=2/2") != std::string::npos);
+        const uint32_t at = copy->frame;
+        CHECK(waitFor([&] { return copy->frame > at + 4 * WorldMember::kHashEvery; }, 10000));
+        CHECK(readDiagDir(dir / "diag").find("event=sim_referee") == std::string::npos);
         CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
-        CHECK(!ana->failed && !bia->failed && !copy->failed);
+        CHECK(!ana->failed && !bia->failed && !copy->failed && !cy->failed);
     }
 
     // a copy started mid-fight referees only once its matching hashes are close to the room's newest agreed frame (kCopyCaughtUpFrames):
