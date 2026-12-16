@@ -458,7 +458,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   the page loads `big/wotm.js` instead of `wotm.js`. Both builds share one simulation id. With `?thin=1` the page plays the world as a
   thin player. The copy sends a signature of its loaded level with each frame, and a thin client whose level differs draws nothing.
   `node tools/browser_mp_test/bigmap_thin_page.mjs --mods <folder> [--browser firefox]` checks it end to end. Design and measurements:
-  `docs/investigacoes/2026-12-16/supermap-thin-client/README.md`.
+  `docs/investigacoes/2026-12-16/supermap-thin-client/README.md`. `node tools/browser_mp_test/bigmap_world.mjs --mods <folder>` runs a
+  whole big-map world: a native and two browser 128 MB thin players, a 64 MB page refused and then let in once the world moves off the
+  big map. It prints each client's seat rate and wire bandwidth and the copy's CPU.
 - **Idle.** A member or watcher whose name did nothing for `--world-idle` minutes (default 30; 0: never) is taken out with
   `IDLE WRLD <minutes>`, and its page goes back to the choice saying why. Doing something is real input in a fight (a button, a stick
   out of its rest, the mouse; the neutral pad an idle tab sends is not), `CHAT`, `VOTE` or `MONSTER`; a name's first join starts its

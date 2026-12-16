@@ -2171,6 +2171,8 @@ namespace wotm_net
                                       std::none_of(seated.begin(), seated.end(), [&](int m) {
                                           return wotm::worldstages::playsBigMaps(conns_[static_cast<size_t>(m)]->ramMb);
                                       });
+            if (bigLeftAlone && now < l.worldEndsAt)
+                log("lobby %s: no fighter left can play the big map on stage %s: the world rotates now", l.code.c_str(), l.stage.c_str());
             if (now >= l.worldEndsAt || bigLeftAlone)
                 rotateWorld(static_cast<int>(li));
             else if (voteOpen(l) && now - l.worldLastLine >= std::chrono::seconds(1))

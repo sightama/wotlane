@@ -96,3 +96,60 @@ give it up on big-map loads.
 - `tools/levelpatch_proof.sh` against the base build (f8b25a57's native, 64 MB): stock 8, 2 and 16-monster fights identical, the
   patch applied at 2 and 16 monsters, the 64 MB synctest on the patched stage clean, and the world fight (Chromium, Firefox, a
   native member, the server's copy) 15 of 15 with the patch and without.
+
+## A whole big-map world, locally (2026-12-16, with #512's shadow packet guard)
+
+`node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--c1 chrome]` runs, on this Mac:
+- the server on cities 1 and 4 with `--bigmap-stages 1`, bots, the server clock and the thin stream;
+- its copy, the 128 MB native build (`runtime/build_server`), with the patch;
+- N1, a native 128 MB thin player (hidden, muted);
+- C1 (Chromium or Chrome) and F1 (Firefox), headless and muted thin pages of the `--big` site;
+- S1, a page of the same site without its 128 MB build.
+
+The patch under test is the full Maua patch (upstream's `mods/MauaClaude`, local only) put on CENTRAL with `"bigMap": true`. For scale,
+the same run used BigProof, a light CENTRAL patch. Eight seats each time (the players and bots). The Mac was an M1 Max with a load
+average of 17 to 18 from other jobs.
+
+Every run passed the same steps:
+- N1, C1 and F1 are let in;
+- C1 and F1 load `big/wotm.js`;
+- every thin player's level is the copy's;
+- S1 is refused with the big-map reason;
+- once N1, C1 and F1 leave, the world moves off the big map to stage 4, and S1, joining again, gets a fight there.
+
+| Run | Seat fps (median, min) | Wire per thin client (median, max) | Copy CPU per fight frame | Copy (ps) | Stream per frame |
+|---|---|---|---|---|---|
+| Maua, C1 Chromium | N1 30 (30); F1 29.9 (29.6); C1 none (taken out) | N1 4.7 (5.8); F1 6.4 (8.8) Mbit/s | 30.5 ms (29.5 to 35.7) at 30/s | 92% (max 101%) | 320 KB (largest 407) |
+| Maua, C1 Chrome | N1 29.3 (14.5); C1 28.5 (14.8); F1 28.9 (12.6) | N1 5.5 (7.4); C1 6.7 (6.9); F1 7.0 (7.4) Mbit/s | 38.5 ms (38 to 42.6), the copy at 19 to 29/s | 99% (max 121%) | 392 KB (largest 481) |
+| BigProof, C1 Chrome | 30 (28.8 to 29) for all three | N1 6.0 (9.9); C1 6.7 (10.0); F1 6.9 (10.1) Mbit/s | 18.0 ms (16.2 to 19.9) at 30/s | 53% (max 81%) | 147 KB (largest 423) |
+
+What it shows:
+- **The copy is the bottleneck.** On the full Maua patch it needs about one core: 30 to 43 ms of process CPU per 33 ms fight frame.
+  In the second run it fell to 19 and 20 frames a second, so the whole world slowed (the thin players' seat minimum fell to 12 to
+  15). BigProof costs it 18 ms. The Mac was loaded by other jobs, so these numbers are high, but the copy has no room left on Maua.
+- **Wire per thin client is 5 to 7 Mbit/s median, peaks near 10, on either patch.** The copy's stream is 2 to 2.7 times larger on Maua
+  before encoding, but the wire barely changes. Server egress grows by that much per thin client.
+- **A slow drawing device is taken out.** Playwright's Chromium draws with SwiftShader. On Maua it fell 7.9 s behind and the server
+  took it out ("your device or connection could not keep up"). The installed Chrome on its GPU and Firefox held about 29 to 30 fps.
+- **Admission and rotation work as designed.** The 64 MB page sees "The world is on a big map that this game can't load yet". With no
+  128 MB fighter left, the world moves to stage 4 and lets it in.
+
+## What blocks a prod trial
+
+1. **#512** (the shadow packet guard) must be merged: without it a one-player fight on the full Maua patch freezes at fight frame ~211 (shadow packets run over `MemoryStack::global`).
+2. **A 128 MB copy on the copy VM.** `tools/build_runtime_linux.sh` configures no `WOTM_GUEST_RAM_MB`, so the Linux build is 64 MB,
+   which cannot arm the gate. It needs a 128 MB Linux build (as `tools/setup_server_build.sh` does on the Mac), and the server needs
+   `--bigmap-stages`. #524 adds it (`build_runtime_linux.sh --ram 128`, `runtime/build_linux128`, the server running it with
+   `--sim-env LINUX_COPY_BUILD=build_linux128`). Under Rosetta on this Mac its copy took 29.5 ms per frame on Maua with 2 monsters and
+   108 ms with 8, against 5.0 and 18.3 ms for the Mac build. That is emulation, so it says nothing about the VM.
+3. **The copy's CPU on the VM.** Measure a Maua world's copy on the copy VM before a trial. Here it took about one M1 Max core with
+   8 seats and slowed the world under load. If the VM's core is slower, the trial needs fewer seats, a lighter patch, or a faster VM.
+4. **Which way pages join.** These runs joined with `?thin=1`. The page's default is a stream-first member, which switches to running
+   the full game once it catches up. On Maua that runs the whole patched fight on the device: in #512's lockstep check, headless
+   Chromium drew it at 4.4 fps while its game kept 32. Decide whether a big-map world keeps browsers thin, and make the page do so without the parameter.
+5. **Slow devices and phones.** A device that cannot draw Maua at the fight's pace is taken out. No phone was measured.
+6. **Deploy items** (`docs/passos/WEB.md`, "The public site"):
+   - a `--big` dist with `big/`;
+   - the coord `check_dist_wasm.sh` checking `big/wotm.wasm` (the deploy owner has this);
+   - the stage's mod deployed to the server and the pages. The Maua patch is upstream's mod, not in this repo, and is packaged here as
+     a CENTRAL big map only for the test.
