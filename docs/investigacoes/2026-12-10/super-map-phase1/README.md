@@ -114,3 +114,16 @@ InitialMemCardScreen, DisplayLoadBackground, ps2_main, _start), which stay. No g
   12.77 ms a frame, branch / base, exclusive), the gate-on RAM check clean, net tests 18,244 checks.
 - **Stage metadata.** A stage's level patch (`"bigMap"`, `"view"`, `wotm::levelpatch::infoFor`) arms the gate and sets the view at
   the match setup; `WOTM_BIGMAP` and its two variables stay for test runs.
+
+## Open (from the review of #481)
+
+- **A level patch writes the tables the game reads.** With the gate on, `applyFor` (`wotm_levelpatch.inc`) cut the retail
+  `PathNet::fodder` and `::ped` and filled the retail `texInfo` for props, which the game no longer reads. It now takes
+  `bigmap::patchTargets(g_wotmBigMap)` (test `bigmap_a_level_patch_writes_the_tables_the_game_reads`). The patch library still
+  budgets 1024 Interactives; the big arena's PR (#489) raises that to 2048 with the gate.
+- **Drawing on a gate-on stage with more than 1000 textures.** Not the simulation, the native drawing:
+  - `wotm_native.hpp` `modTexture`'s prop texture reads `addr::texInfo` (the retail table) instead of `Ram::texInfo`;
+  - `modTexture`, the object texture lookup and the resident-texture scan stop at texId 1000 (`texId >= 1000`), and
+    `wotm_vu1check.inc` scans ids below 1000.
+  Each needs `Ram::texInfo` and `bigmap::texIdCount(inUse)`; the copy only draws for thin streams, so these show only on a big map
+  with more than 1000 texIds or with props.

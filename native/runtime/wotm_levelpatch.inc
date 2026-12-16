@@ -185,8 +185,9 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
     lp::Options opt;
     opt.shallow = g_shallow;
     opt.pedReport = g_verbose >= 2;
-    opt.nets.fodder = wotm::sym::x_7PathNet_fodder;
-    opt.nets.ped = wotm::sym::x_7PathNet_ped;
+    const wotm::bigmap::PatchTargets tables = wotm::bigmap::patchTargets(g_wotmBigMap);   // the moved ones with the gate on
+    opt.nets.fodder = tables.fodderNet;
+    opt.nets.ped = tables.pedNet;
     const std::filesystem::path modDir = host.parent_path().parent_path();
     opt.props.stage = stage;
     if (const std::string al = wotm::mods::Registry::get().aliasOf("LVL/" + stage + ".NGP"); al.size() > 8 && al.rfind("LVL/", 0) == 0)
@@ -210,7 +211,7 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
             std::memcpy(&sz, rdram + ((wotm::sym::texAllBins + 8 * b + 4) & wotm::guestmem::kRamMask), 4);
             opt.props.bins[b] = {cnt, sz};
         }
-        opt.props.texInfoAddr = wotm::sym::texInfo;
+        opt.props.texInfoAddr = tables.texInfo;
     }
     const lp::Result r = lp::apply(rdram, v, opt);
     if (!r.loaded)

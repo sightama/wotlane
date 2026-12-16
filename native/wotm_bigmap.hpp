@@ -133,6 +133,17 @@ inline void turnOff(uint8_t *ram)
     guestmem::put<uint32_t>(ram, kBase, 0u);
 }
 
+// Where a level patch (wotm_levelpatch.inc applyFor, at the stage's dbInitDb, after the gate latched) cuts the traffic and
+// pedestrian nets and fills texInfo for its props: the tables the game reads, the moved ones while the gate is on
+struct PatchTargets
+{
+    uint32_t fodderNet, pedNet, texInfo;
+};
+inline PatchTargets patchTargets(bool on)
+{
+    return on ? PatchTargets{kFodderNet, kPedNet, kTexInfo} : PatchTargets{kStockFodderNet, kStockPedNet, kStockTexInfo};
+}
+
 // The RAM the moved tables take while the gate is on (the marker page through the last table), for the rollback snapshot and the
 // state a joiner gets (wotm_rollback.inc upperRamRanges). False with the gate off: nothing there is in use.
 inline bool rollbackRange(bool on, uint32_t &lo, uint32_t &hi)

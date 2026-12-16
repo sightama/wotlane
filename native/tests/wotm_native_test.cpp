@@ -13280,6 +13280,23 @@ TEST(bigmap_rollback_range_holds_every_moved_table_and_the_marker_only_while_on)
     CHECK(hi <= bf::kExtraWindowLo && bf::kSpillLimit <= lo);   // under the past-16 window, above every spilled file
 }
 
+TEST(bigmap_a_level_patch_writes_the_tables_the_game_reads)
+{
+    // the level patch cuts the traffic and pedestrian nets and fills texInfo for its props: with the gate on, the game reads the
+    // moved ones, so those are what the patch must write; with it off, the retail ones
+    const bm::PatchTargets off = bm::patchTargets(false), on = bm::patchTargets(true);
+    CHECK(off.fodderNet == wotm::sym::x_7PathNet_fodder && off.pedNet == wotm::sym::x_7PathNet_ped && off.texInfo == wotm::sym::texInfo);
+    CHECK(on.fodderNet == bm::kFodderNet && on.pedNet == bm::kPedNet && on.texInfo == bm::kTexInfo);
+    // each target is the moved form of the retail table it stands for
+    auto movedOf = [](uint32_t stock) {
+        for (const bm::Table &t : bm::kTables)
+            if (t.stock == stock)
+                return t.moved;
+        return 0u;
+    };
+    CHECK(on.fodderNet == movedOf(off.fodderNet) && on.pedNet == movedOf(off.pedNet) && on.texInfo == movedOf(off.texInfo));
+}
+
 TEST(bigmap_turn_on_moves_the_tables_and_turn_off_brings_them_back)
 {
     std::vector<uint8_t> ram(0x8000000u, 0);
