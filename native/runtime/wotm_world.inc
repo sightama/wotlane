@@ -87,6 +87,7 @@ namespace wotm_world
     constexpr float kParkXZ = 50000.f, kParkY = -50000.f;
     bool g_parkFight = false;               // WOTM_NETPARK=1 (install)
     uint8_t g_parked[kParkSeats] = {};      // 1 while the seat is parked
+    uint32_t g_parkSaid[kParkSeats] = {};   // the log only: the last transition logged per seat (frame << 1 | parked, plus 1)
     uint32_t seatMonster(uint8_t *rdram, int seat) { return FAST_READ32(wotm_multi::kMonsters + 4u * static_cast<uint32_t>(seat)) & 0x1FFFFFFFu; }
     bool parkedMonster(uint8_t *rdram, uint32_t m)
     {
@@ -261,9 +262,14 @@ namespace wotm_world
             }
             *ctx = saved;
             g_parked[s] = want ? 1u : 0u;
-            if (!wotm_rollback::resimulating())
+            // said once per seat, frame and way, in a redo too: a member with rollback runs a takeover first on the predicted input (the bot
+            // mark again) and parks or unparks only when the redo runs the input that came; a prediction never changes the mark on its own
+            if (const uint32_t said = wotm_sync::g_index << 1 | (want ? 1u : 0u); g_parkSaid[s] != said + 1u)
+            {
+                g_parkSaid[s] = said + 1u;
                 std::fprintf(stderr, "[world] seat %d %s from frame %u (special weapon %u%s)\n", s + 1, want ? "parked" : "unparked (a player takes it)",
                              wotm_sync::g_index, static_cast<unsigned>(FAST_READ8(m + wotm_multi::kMonSpecial)), released);
+            }
         }
     }
 
@@ -271,6 +277,7 @@ namespace wotm_world
     void reset(uint8_t *rdram, int slots, bool monstersLive = false)
     {
         std::fill(std::begin(g_parked), std::end(g_parked), uint8_t{0});   // the next frame parks the free seats again
+        std::fill(std::begin(g_parkSaid), std::end(g_parkSaid), 0u);
         readTestEnv();
         if (monstersLive)
             for (int s = 0; s < kSlots; ++s)

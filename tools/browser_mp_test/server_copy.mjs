@@ -575,9 +575,14 @@ try {
       const seat = /J1 takes seat (\d+) over/.exec(text)?.[1];
       const unparked = new RegExp(`\\[world\\] seat ${seat} unparked \\(a player takes it\\) from frame \\d+ \\(special weapon [1-9]`);
       check('nobody\'s join restarted the fight', !/restarting the fight/.test(text));
+      // each game unparks the seat when it runs the takeover frame (a member with rollback in its redo), a little after the server seats it
+      let logs = memberLogs;
+      for (const until = Date.now() + 20000; Date.now() < until && !(seat && logs.every((l) => unparked.test(l)) && unparked.test(copyLog()));) {
+        await sleep(1000);
+        logs = await Promise.all(players.map((p) => p.gameLog()));
+      }
       check('the joiner\'s seat unparked on every member\'s game and the copy, with its special weapon',
-        !!seat && memberLogs.every((l) => unparked.test(l)) && unparked.test(copyLog()),
-        unparked.exec(memberLogs[0])?.[0] ?? `seat ${seat}: no unpark line`);
+        !!seat && logs.every((l) => unparked.test(l)) && unparked.test(copyLog()), unparked.exec(logs[0])?.[0] ?? `seat ${seat}: no unpark line`);
     }
     players.push(joiner);
   }
