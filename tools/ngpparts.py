@@ -128,3 +128,40 @@ def build_rtx(dst_rtx, src_rtx, cbps):
         struct.pack_into("<I", pk, 0, 0 if i == len(pk_list) - 1 else (len(pk) >> 4) * 4)
         out += pk
     return bytes(out), remap
+
+
+def iso_source(iso_path, work):
+    """A source(rel) that copies a file out of the ISO into `work` (once) and returns its path; None when it is not there."""
+    from iso9660 import Iso
+
+    def source(rel):
+        out = os.path.join(work, *rel.split("/"))
+        if not os.path.exists(out):
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            iso = Iso(iso_path)
+            try:
+                iso.extract(rel, out)
+            except (KeyError, OSError, ValueError):
+                return None
+            finally:
+                iso.close()
+        return out
+    return source
+
+
+def source_from_args(argv, work):
+    """(source(rel), None) for a tool's --disc <dir> (an extracted disc) or --iso <path> (default: the ISO sh tools/setup_runtime.sh
+    recorded in runtime/.wotm_iso), extracting into `work`; (None, why) when there is neither."""
+    def arg(k):
+        return argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else None
+    if arg("--disc"):
+        disc = arg("--disc")
+        return (lambda rel: os.path.join(disc, *rel.split("/"))), None
+    iso = arg("--iso")
+    recorded = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runtime", ".wotm_iso")
+    if not iso and os.path.exists(recorded):
+        with open(recorded) as f:
+            iso = f.read().strip()
+    if not iso or not os.path.exists(iso):
+        return None, "no ISO (pass --iso <path> or --disc <dir>; sh tools/setup_runtime.sh records yours)"
+    return iso_source(iso, work), None

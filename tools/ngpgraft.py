@@ -260,46 +260,21 @@ def graft(files, special, source, log=print):
     return True
 
 
-def iso_source(iso_path, work):
-    """A source(rel) that copies a file out of the ISO into `work` (once) and returns its path; None when it is not there."""
-    from iso9660 import Iso
-    iso = Iso(iso_path)
-
-    def source(rel):
-        out = os.path.join(work, *rel.split("/"))
-        if not os.path.exists(out):
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            try:
-                iso.extract(rel, out)
-            except (KeyError, OSError, ValueError):
-                return None
-        return out
-    return source
-
-
 def main(argv):
     if len(argv) < 2 or argv[0].startswith("-"):
         print(__doc__)
         return 1
-    arg = lambda k: argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else None
-    try:
-        if arg("--disc"):
-            disc = arg("--disc")
-            return 0 if graft(argv[0], argv[1], lambda rel: os.path.join(disc, *rel.split("/"))) is not None else 1
-        iso = arg("--iso")
-        recorded = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runtime", ".wotm_iso")
-        if not iso and os.path.exists(recorded):
-            with open(recorded) as f:
-                iso = f.read().strip()
-        if not iso or not os.path.exists(iso):
-            print("ngpgraft: no ISO (pass --iso <path> or --disc <dir>; sh tools/setup_runtime.sh records yours)", file=sys.stderr)
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="ngpgraft_") as work:
+        source, why = ngpparts.source_from_args(argv, work)
+        if not source:
+            print("ngpgraft:", why, file=sys.stderr)
             return 1
-        import tempfile
-        with tempfile.TemporaryDirectory(prefix="ngpgraft_") as work:
-            graft(argv[0], argv[1], iso_source(iso, work))
-    except GraftError as e:
-        print("ngpgraft:", e, file=sys.stderr)
-        return 1
+        try:
+            graft(argv[0], argv[1], source)
+        except GraftError as e:
+            print("ngpgraft:", e, file=sys.stderr)
+            return 1
     return 0
 
 
