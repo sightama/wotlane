@@ -153,3 +153,68 @@ What it shows:
    - the coord `check_dist_wasm.sh` checking `big/wotm.wasm` (the deploy owner has this);
    - the stage's mod deployed to the server and the pages. The Maua patch is upstream's mod, not in this repo, and is packaged here as
      a CENTRAL big map only for the test.
+
+## The copy's CPU on the prod machine type (2026-12-16)
+
+`build_linux128` (with #512's guard) ran headless on one temporary c4d-standard-2 in the prod project and zone, deleted right after:
+AMD EPYC 9B45, 2 vCPUs. The fight was the full Maua patch with every seat under the AI, at 30 Hz, for 150 s.
+
+| Monsters | Process CPU per fight frame | One core at 30 Hz | Unpaced |
+|---|---|---|---|
+| 8 | 17.8 to 21.4 ms (about 18.7) | 56% | 53 frames/s |
+| 16 (4 players, 12 AIs) | 25.5 to 29.3 ms (about 27) | 81% | 37.8 frames/s |
+
+The Mac's `build_server` measures the same (20.7 and 27.0 ms); the Rosetta container's 108 ms was emulation. One c4d-standard-2 hosts
+one big-map world's copy: 8 seats with room, 16 seats tight. A world's copy also records the thin stream and referees, on top of
+this. Two big-map worlds on one VM would need a vCPU each, and its two vCPUs are SMT siblings.
+
+## The prod trial: runbook
+
+Not run yet. It waits until #507's release is live and clean.
+
+Prerequisites:
+- merged: #512 (the shadow packet guard), #517 (the big-map rotation log line), #524 (the 128 MB Linux build), and wotlane-coord #34
+  (the big/ stale-wasm guard) and #35 (the switches below);
+- the trial city's mod in this repo's `mods/`: a stock city whose `levels/<CITY>.json` says `"bigMap": true`, deployed to the copy and
+  the pages alike (the mods digest must match). Which patch is a decision: the full Maua patch is upstream's mod, not in this repo;
+- one commit C of this repo with all of that, the commit every build below comes from.
+
+Steps (coord commands, from a wotlane-coord checkout; the site VM is `wotlane-small`, the copy VM `wotlane-server`):
+1. Build from C: `sh tools/build_web.sh --big`, `sh tools/build_runtime_linux.sh --ram 128`.
+   `runtime/build_linux128/ps2xRuntime/wotm.buildid` must equal the dist's `version.json` "sim".
+2. The copy VM: `WOTLANE_COPY_RAM=128 WOTLANE_SIM=<checkout of C> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh
+   scripts/deploy_copy_vm.sh C`. It ends with "the copy host runs on wotlane-server with the 128 MB game".
+3. The pages: `WOTLANE_VM=wotlane-small sh scripts/deploy_web.sh <dist>`. `check_dist_wasm.sh` checks `big/wotm.wasm` against
+   `version.json`, `big/wotm.wasm.br` is made, and the world's pin moves to the dist's sim.
+4. The world: `WOTLANE_VM=wotlane-small WOTLANE_BIGMAP_STAGES=<the city's stock number> sh scripts/deploy_server.sh C`. The world line it
+   prints carries `--bigmap-stages <n>`.
+5. Optional, for the CPU check: `WOTLANE_VM=wotlane-server sh scripts/install_vm_health.sh` (vm health samples on the copy VM too).
+
+Checks, while the world is on the big-map city:
+- **A 64 MB client is refused.** `python tools/net_lobby.py --server 35.185.58.174:7777 --code WRLD --name S1 --monster 4 --build <sim>`
+  (no `--ram`) exits with the big-map reason. A page of a phone (or a computer reporting under 4 GB) shows "The world is on a big map
+  that this game can't load yet".
+- **A 128 MB page plays it.**
+  - A desktop browser on `https://playwotm.com/?world=1&thin=1` logs `[web] big-map stage: the 128 MB build (big/)` and `[bigmap] on`.
+  - Its `[thin] frame N: 300 frames drawn in ... (X a second), Y kbit/s on the wire` lines give the seat rate (25 or more) and that
+    client's downstream.
+  - The same page without `?thin=1` joins stream-first and then runs the full fight on the device; that is the case to decide.
+- **The copy's CPU.** On the copy VM, the copy's log in `/var/log/wotlane-copy/sim` has `[headless] fight frame N: ... ms of process
+  CPU per frame` every 600 frames. A frame budget is 33.3 ms at 30 Hz: about 19 ms with 8 seats and 27 ms with 16 are the offline
+  figures above. `journalctl -u wotlane-vm-health` gives load and steal every 5 minutes.
+- **Egress per thin player.**
+  - The site VM sends the streams.
+  - Read the transmit bytes of its interface in `/proc/net/dev` on `wotlane-small` twice, 60 s apart, with a known number of thin
+    clients on the big map.
+  - Divide by the clients and the time, and compare with the pages' own kbit/s (5 to 7 Mbit/s median and peaks near 10 in the local
+    runs).
+- **The move off the big map.** When the last 128 MB fighter leaves, the server logs `no fighter left can play the big map on stage
+  <n>: the world rotates now`, and the world moves to the next city (journalctl -u wotlane-server on `wotlane-small`).
+
+Rollback to today's 64 MB world, in this order:
+1. `WOTLANE_VM=wotlane-small WOTLANE_BIGMAP_STAGES=off sh scripts/deploy_server.sh <the commit live before the trial>`. This takes
+   `--bigmap-stages` off the world line, so no city is a big map.
+2. `WOTLANE_SIM=<checkout> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh scripts/deploy_copy_vm.sh <commit>`, with
+   WOTLANE_COPY_RAM unset (64). This brings back the 64 MB copy.
+3. The pages may stay. With no big-map city they never load `big/`. To return to the previous dist, deploy it with `deploy_web.sh`, as
+   any web rollback.
