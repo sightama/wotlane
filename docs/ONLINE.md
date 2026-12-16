@@ -641,7 +641,12 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
 - **Checks:** `wotm_net_test servers_copy` (the server with a stand-in copy, or a script in the game's place: its environment and
   files, the only donor, the referee settling two members, the copy alone out, the score per holder, the configuration check, the
   spectate delay, a copy that falls behind, exits or never comes, the end with its fight) and `wotm_net_test child_process`. End to end:
-  `sh tools/copy_selftest.sh` (native) and `node tools/browser_mp_test/server_copy.mjs` (browsers and a native member).
+  `sh tools/copy_selftest.sh` (native) and `node tools/browser_mp_test/server_copy.mjs` (browsers and a native member). On a live
+  site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full` (headless, muted
+  pages against the site's server and copy: a stream-first join, a slow member demoted and promoted back, a desync repaired, a second
+  one taken out, a bots-off join restarting the fight, a fifth joiner refused; `--defaults` uses the site's switches, `--vm` reads
+  the server's own logs back). Its `--url` defaults to the live site, whose public world it then plays in; against any other server,
+  `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
 
 ### The copy on another machine
 

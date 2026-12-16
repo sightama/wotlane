@@ -1,0 +1,52 @@
+// ABOUTME: Tests for lib/stream_live.mjs: where stream_live.mjs may send its lobby-only joiners, a page log that outlives reloads,
+// ABOUTME: and whether the server's logs were read at all. Run: node --test tools/browser_mp_test/test/
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { lobbyRefusal, PageLog, serverLogsRead } from '../lib/stream_live.mjs';
+
+test('seats-full on the live site may use net_lobby.py\'s default lobby', () => {
+  assert.equal(lobbyRefusal({ scenario: 'seats-full', url: 'https://playwotm.com/' }), '');
+});
+
+test('seats-full against a server of its own needs --lobby', () => {
+  assert.match(lobbyRefusal({ scenario: 'seats-full', url: 'http://127.0.0.1:8080/?server=ws://127.0.0.1:7780', serverLog: 'server.log' }),
+    /--lobby/);
+  assert.match(lobbyRefusal({ scenario: 'seats-full', url: 'https://staging.example/' }), /--lobby/);
+  assert.equal(lobbyRefusal({ scenario: 'seats-full', url: 'http://127.0.0.1:8080/', serverLog: 'server.log', lobby: '127.0.0.1:17777' }), '');
+});
+
+test('the other scenarios send no lobby-only joiners and need no --lobby', () => {
+  assert.equal(lobbyRefusal({ scenario: 'join', url: 'http://127.0.0.1:8080/', serverLog: 'server.log' }), '');
+});
+
+test('a page log keeps what a reload wiped and counts the reloads', () => {
+  const log = new PageLog();
+  log.update('1.0s [net] start: player 1 of 8\n9.0s [net] stopped: taken out');
+  log.loaded();   // the page went back to the choice and rejoined: wotmLog starts over
+  log.update('0.5s [net] start: player 1 of 8');
+  assert.match(log.text(), /\[net\] stopped: taken out/);
+  assert.match(log.text(), /0\.5s \[net\] start/);
+  assert.equal(log.reloads, 1);
+});
+
+test('a page log read that failed keeps the last text instead of an empty one', () => {
+  const log = new PageLog();
+  log.update('1.0s [net] stopped: taken out');
+  log.update(null);   // page.evaluate threw
+  assert.match(log.text(), /\[net\] stopped/);
+});
+
+test('the first load is not a reload', () => {
+  const log = new PageLog();
+  log.loaded();
+  log.update('1.0s boot');
+  assert.equal(log.reloads, 0);
+  assert.equal(log.text(), '1.0s boot');
+});
+
+test('the server\'s logs were read only when a line names the run', () => {
+  assert.equal(serverLogsRead('[server] lobby WRLD: M1-ab12 joined (monster 3)', 'ab12'), true);
+  assert.equal(serverLogsRead('', 'ab12'), false);
+  assert.equal(serverLogsRead("(the server's logs could not be read: Command failed: gcloud)", 'ab12'), false);
+  assert.equal(serverLogsRead('[server] lobby WRLD: M1-cd34 joined', 'ab12'), false);
+});
