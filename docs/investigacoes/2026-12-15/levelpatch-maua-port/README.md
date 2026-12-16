@@ -55,3 +55,29 @@ disc assets and OpenStreetMap data). Its patch is `levels/MAUAC.json` on base CE
 arena raised in a scratch run, the whole patch takes 8,229,248 arena bytes, places 576 props (568 of them destructible, one
 Interactives slot each) and uses 926 of the 1024 Interactives with the props (348 before the patch, 358 after the objects: 324
 deletes and 113 copies). Upstream's arena is 8 MB.
+
+In the game (native and browser, the same patch): 113 copies, 324 deletes, `clear` (228), 19 pedestrian groups and 5 props (TERRENO,
+CHAO, ESTACAO, TREM, MCDON) apply; 21 prop models are skipped with `the 4 MB arena is full`; Interactives 358 of 1024; 0 car links
+cut. The arena is the limit that binds first: under the super map's 2048 Interactives the full patch (926) fits, its 7.85 MB of
+arena does not.
+
+Native, the game headless and muted with the AI on every seat (`tools/headless_cost.sh`, 60 s, `WOTM_MODS` pointing at the scratch
+folder; the machine was shared with other jobs, so take differences under about 1 ms as noise):
+
+| Fight | Median CPU per frame | Unpaced | Peak memory |
+|---|---|---|---|
+| MAUAC, 2 monsters, 60 Hz | 2.05 ms | 491 frames/s | 154 MB |
+| CENTRAL, 2 monsters, 60 Hz | 2.21 ms | 468 frames/s | 147 MB |
+| MAUAC, 8 monsters, 30 Hz | 9.21 ms | 114 frames/s | 155 MB |
+| CENTRAL, 8 monsters, 30 Hz | 7.42 ms | 130 frames/s | 148 MB |
+
+Browsers, headless and muted (`tools/browser_mp_test/drawbench.mjs`, 2 monsters, 2 rounds of 20 s after 20 s of warm-up), the page's
+main-thread work per frame:
+
+| Browser | MAUAC | CENTRAL |
+|---|---|---|
+| Chrome (ANGLE Metal, M1 Max) | 2.71 ms, 60 fps | 1.58 ms, 60 fps |
+| Firefox (Playwright) | 3.15 ms, 120 fps | 2.61 ms, 120 fps |
+
+Both load the stage (`rtx=MAUAC` in the page's log; the pedestrians draw as pedestrians, not streaks). With the arena limit the
+stage is mostly empty ground: the ~460 OSM buildings and 90 trees are the skipped props.
