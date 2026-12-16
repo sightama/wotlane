@@ -58,6 +58,29 @@ class MatchChunksTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             wmc.table([fight(1, [1, 3], ['LVL/CENTRAL.NGP'])], [], FILES)
 
+    def test_music_is_the_stage_chunks_only_big_streams_cover(self):
+        big = 3 * MIB   # a stage's music: a VAG/*.VPK stream of 2 MB or more, read after the stage is on screen
+        files = [(0, MIB + 4096, 'LVL/CENTRAL.NGP'), (SECTORS_PER_MIB + 2, big, 'VAG/GEN1AMB.VPK'),
+                 (SECTORS_PER_MIB * 4 + 2, MIB, 'VAG/VOICE.VPK'), (SECTORS_PER_MIB * 6, MIB, 'SND/GENAM_LS.BNK')]
+        # chunk 1 also holds the end of CENTRAL.NGP (the load reads it), 2 and 3 are the music alone, 4 holds its end and a small stream
+        self.assertEqual(wmc.music_chunks([0, 1, 2, 3, 4, 6], files), [2, 3])
+
+    def test_the_table_lists_each_stage_music_apart(self):
+        files = FILES[:-1] + [(FILES[-1][0], 3 * MIB, 'VAG/GEN1AMB.VPK')]
+        monkey = fight(1, [1, 1], ['LVL/CENTRAL.NGP', 'MON/MONKEY0.NGP', 'RST/MONKEY.CHR', 'SND/APE_LS.BNK', 'VAG/GEN1AMB.VPK'])
+        lizard = fight(1, [3, 3], ['LVL/CENTRAL.NGP', 'MON/LIZARD0.NGP', 'RST/LIZARD.CHR', 'SND/LIZRD_LS.BNK', 'VAG/GEN1AMB.VPK'])
+        t = wmc.table([monkey, lizard], [monkey], files)
+        music = CHUNK['VAG/GEN1AMB.VPK']
+        self.assertEqual(t['music'], {'1': [music, music + 1, music + 2]})
+        self.assertEqual(t['stages']['1'], [CHUNK['LVL/CENTRAL.NGP'], music, music + 1, music + 2])   # the stage keeps its music too
+
+    def test_the_table_lists_the_low_resolution_banks_of_fights_of_three_and_more(self):
+        files = FILES + [(31 * SECTORS_PER_MIB - 1, 8192, 'SND/MANTS_LS.BNK'), (40 * SECTORS_PER_MIB, 4096, 'SND/APE_S.BNK')]
+        monkey = fight(1, [1, 1], ['LVL/CENTRAL.NGP', 'MON/MONKEY0.NGP', 'RST/MONKEY.CHR'])
+        t = wmc.table([monkey], [monkey], files)
+        # every SND/*_LS.BNK, read or not (MANTS_LS crosses into chunk 31); an _S bank is the 2-fighter one
+        self.assertEqual(t['many'], [CHUNK['SND/GENAM_LS.BNK'], CHUNK['SND/APE_LS.BNK'], CHUNK['SND/LIZRD_LS.BNK'], 30, 31])
+
     def test_a_file_across_a_chunk_edge_takes_both_chunks(self):
         self.assertEqual(wmc.chunks_of(['A'], [(SECTORS_PER_MIB - 1, 4096, 'A')]), [0, 1])
 

@@ -5,6 +5,7 @@
 function wholeGameChunks(table, boot) {
   const iso = new Set(boot?.['game.iso'] ?? []);
   for (const list of Object.values(table?.stages ?? {})) list.forEach((c) => iso.add(c));
+  for (const c of table?.many ?? []) iso.add(c);   // the sound banks of fights of 3 fighters or more
   for (const m of Object.values(table?.monsters ?? {})) {
     m.all.forEach((c) => iso.add(c));
     m.costumes.forEach((list) => list.forEach((c) => iso.add(c)));

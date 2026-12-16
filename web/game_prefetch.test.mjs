@@ -17,6 +17,10 @@ test('the whole game is every stage, every monster with all its costumes and the
   assert.deepEqual(wholeGameChunks({}, {}), { 'game.iso': [], 'SCUS_971.97': [] });
 });
 
+test('the whole game also has the sound banks of fights of 3 fighters or more', () => {
+  assert.deepEqual(wholeGameChunks({ ...TABLE, many: [5, 12] }, BOOT)['game.iso'], [0, 5, 10, 11, 12, 20, 21, 22, 23, 30, 31]);
+});
+
 // A fake disc cache and clock: `prefetch` stores each chunk it is asked for (unless `failing`: true, or a test of the chunk number)
 // and checks `stop()` before each one,
 // as disc_cache.js prefetch does with its runs; `during(file, chunk)` runs before a chunk is fetched (a test makes the game read there)

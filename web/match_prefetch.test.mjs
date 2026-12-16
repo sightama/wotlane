@@ -132,3 +132,43 @@ test('a choice whose table could not be read is asked again', async () => {
   await timers.shift()();
   assert.deepEqual(calls, [[10, 11]]);
 });
+
+const MUSIC_TABLE = { stages: { 1: [10, 11, 50, 51] }, music: { 1: [50, 51] }, monsters: { 1: { all: [20], costumes: [[21]] } } };
+
+test('a match without its music leaves out the stage chunks only music covers', () => {
+  const members = [{ monster: 1, skin: '' }];
+  assert.deepEqual(matchChunkList(MUSIC_TABLE, '1', members), [10, 11, 20, 21, 50, 51]);
+  assert.deepEqual(matchChunkList(MUSIC_TABLE, '1', members, { music: false }), [10, 11, 20, 21]);
+  assert.deepEqual(matchChunkList(TABLE, '1', members, { music: false }), [10, 11, 20, 21]);   // a table without music lists
+});
+
+test('the game\'s boot asking for the lobby\'s match without music stops the fetch that had it', async () => {
+  const calls = [], timers = [];
+  const warmer = createMatchWarmer({
+    table: async () => MUSIC_TABLE,
+    prefetch: (chunks, opts) => { calls.push({ chunks, opts }); return new Promise(() => {}); },
+    setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimer: (id) => { if (id) timers[id - 1].fn = null; },
+  });
+  const fire = async () => { for (const t of timers) { const fn = t.fn; t.fn = null; fn?.(); } await new Promise((r) => setImmediate(r)); };
+  const members = [{ monster: 1, skin: '' }];
+  warmer.want('1', members);   // the lobby waits: music included
+  await fire();
+  assert.deepEqual(calls[0].chunks, [10, 11, 20, 21, 50, 51]);
+  warmer.want('1', members, 0, { music: false });   // the game boots: its load first, the music once the stage is on screen
+  assert.equal(calls[0].opts.stop(), true);
+  await fire();
+  assert.deepEqual(calls[1].chunks, [10, 11, 20, 21]);
+});
+
+test('a fight of 3 fighters or more also needs the low resolution sound banks, which 2 fighters never load', () => {
+  const table = { ...TABLE, many: [5, 6] };
+  const two = [{ monster: 1, skin: '' }, { monster: 1, skin: '' }];
+  assert.deepEqual(matchChunkList(table, '4', two), [12, 13, 20, 21, 22]);
+  assert.deepEqual(matchChunkList(table, '4', [...two, { monster: 13, skin: '' }]), [5, 6, 12, 13, 20, 21, 22, 30, 32]);   // (Goliath gets his costume 1)
+});
+
+test('a match asked without the low resolution banks leaves them out even with 3 fighters', () => {
+  const three = [{ monster: 1, skin: '' }, { monster: 1, skin: '' }, { monster: 13, skin: '' }];
+  assert.deepEqual(matchChunkList({ ...TABLE, many: [5, 6] }, '4', three, { many: false }), [12, 13, 20, 21, 22, 30, 32]);
+});
