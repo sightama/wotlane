@@ -123,7 +123,7 @@ SIMULATION = (
     'native/runtime/wotm_sync.inc', 'native/runtime/wotm_thin.inc', 'native/runtime/wotm_training.inc', 'native/runtime/wotm_trainview.inc',
     'native/runtime/wotm_trigcheck.inc', 'native/runtime/wotm_vu0_native.cpp', 'native/runtime/wotm_vu0_native.h',
     'native/runtime/wotm_vu1check.inc', 'native/runtime/wotm_world.inc', 'native/wotm_arcade.h', 'native/wotm_cheats.h', 'native/wotm_creator.hpp',
-    'native/wotm_bigfight.hpp', 'native/wotm_bigmap.hpp', 'native/wotm_custommoves.hpp', 'native/wotm_firecolor.hpp', 'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
+    'native/wotm_bigfight.hpp', 'native/wotm_bigmap.hpp', 'native/wotm_custommoves.hpp', 'native/wotm_firecolor.hpp', 'native/wotm_mecha.hpp', 'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
     'native/wotm_fightbook.hpp', 'native/wotm_fmv.hpp', 'native/wotm_freecam.h', 'native/wotm_guestmem.hpp', 'native/wotm_hudedge.hpp',
     'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_levelpatch.cpp', 'native/wotm_levelpatch.hpp', 'native/wotm_levelreload.hpp', 'native/wotm_levelsig.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
     'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp', 'native/wotm_orbitturn.hpp',

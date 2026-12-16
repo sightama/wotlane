@@ -17,6 +17,7 @@
 #include "wotm_mods.hpp"
 #include "wotm_custommoves.hpp"
 #include "wotm_firecolor.hpp"
+#include "wotm_mecha.hpp"
 #include "wotm_detmath.hpp"
 #include "wotm_freecam.h"
 #include "wotm_glsl.hpp"
@@ -5544,6 +5545,115 @@ TEST(mods_custom_uses_own_files)
     CHECK(with([](Custom &c) { c.bank = "A_S.BNK"; }));
     CHECK(with([](Custom &c) { c.ambientBank = "GENAMB_S.BNK"; }));
     CHECK(with([](Custom &c) { c.specialBank = "ROBOT_S.BNK"; }));
+    CHECK(with([](Custom &c) { c.kind = "mecha"; }));
+}
+
+// monster.json's "kind": "mecha" (the shield and laser, wotm_custom.inc) needs Jelly's base and its own files (MECHA.NGP from
+// tools/mechamon.py has the shield and laser instances); any other kind, or a mecha without them, is refused with a line
+TEST(mods_custom_kind_mecha)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_customkind";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "M" / "monsters" / "mecha" / "monster.json", R"({"id": "mecha", "base": "jelly", "files": true, "kind": "Mecha"})");
+    put(root / "M" / "monsters" / "mecha" / "files" / "MECHA.NGP", "");
+    put(root / "M" / "monsters" / "tmech" / "monster.json", R"({"id": "tmech", "base": "togera", "files": true, "kind": "mecha"})");
+    put(root / "M" / "monsters" / "tmech" / "files" / "LIZARD0.NGP", "");
+    put(root / "M" / "monsters" / "nof" / "monster.json", R"({"id": "nof", "base": "jelly", "kind": "mecha"})");
+    put(root / "M" / "monsters" / "robo" / "monster.json", R"({"id": "robo", "base": "jelly", "files": true, "kind": "robot"})");
+    put(root / "M" / "monsters" / "robo" / "files" / "ROBO.NGP", "");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    const std::string log = err.take();
+    const wotm::mods::Custom *mecha = reg.custom("mecha"), *tmech = reg.custom("tmech"), *nof = reg.custom("nof"), *robo = reg.custom("robo");
+    CHECK(mecha && mecha->kind == "mecha" && wotm::mods::usesOwnFiles(*mecha));
+    CHECK(tmech && tmech->kind.empty() && log.find("[mods] monster M/monsters/tmech: \"kind\" mecha needs \"base\": \"jelly\" and its own files") != std::string::npos);
+    CHECK(nof && nof->kind.empty() && log.find("[mods] monster M/monsters/nof: \"kind\" mecha needs") != std::string::npos);
+    CHECK(robo && robo->kind.empty() && log.find("[mods] monster M/monsters/robo: \"kind\" robot is not a kind (only \"mecha\")") != std::string::npos);
+    fs::remove_all(root);
+}
+
+// The Mecha's guest block: between split4's ViewDefs and modes4's font text in the top-of-RAM page, above the stage map reserve (the
+// static_asserts in wotm_mecha.hpp hold the same), one stride per Mecha and the scratch after them
+TEST(mecha_guest_block)
+{
+    namespace mc = wotm::mecha;
+    namespace gm = wotm::guestmem;
+    CHECK(mc::kBlock == gm::kLayoutTop - 0xD00 && mc::kBlockEnd == gm::kLayoutTop - 0x900);
+    CHECK(mc::kBlock >= gm::kQuadViewDefsEnd && mc::kBlockEnd <= gm::kFontText);
+    CHECK(mc::kBlock >= wotm::stagemap::kReserve + wotm::stagemap::kReserveSize);
+    CHECK(mc::handle(0, 0) == mc::kBlock && mc::handle(1, 5) == mc::kBlock + mc::kStride + 0x50);
+    CHECK(mc::blend(0, 1) == mc::kBlock + 0x60 + 0x68 && mc::hurt(1) == mc::kBlock + mc::kStride + 0x130);
+    CHECK(mc::sound(0) + 0xC == mc::kBlock + mc::kStride && mc::kScratch == mc::kBlock + 2 * mc::kStride);
+    CHECK(mc::kScratch + mc::kScratchSize == mc::kBlockEnd);
+}
+
+// One Mecha's shield through a shot: it starts raising (the glow loop 30 frames later); a shot drops it for 240 frames (full damage,
+// no laser), then it raises again; the laser's sounds start and stop with the special's state
+TEST(mecha_shield_cycle)
+{
+    namespace mc = wotm::mecha;
+    mc::Mecha s{};
+    mc::start(s, 0x1000, 0x2000);
+    CHECK(s.m == 0x1000 && s.ep == 0x2000 && !s.down && mc::damageScale(s) == 0.25f && mc::canFire(s));
+    mc::Step st{};
+    for (int i = 0; i < 29; ++i)
+    {
+        st = mc::step(s, false);
+        CHECK(!st.glow);
+    }
+    st = mc::step(s, false);
+    CHECK(st.glow && !st.ready);
+    st = mc::step(s, true);
+    CHECK(st.ready && !st.stopLaser);
+    s.fired = true;
+    st = mc::step(s, true);
+    CHECK(!st.ready && !st.shieldDown);
+    st = mc::step(s, false);
+    CHECK(st.stopLaser && st.shieldDown && s.down && !s.fired && mc::damageScale(s) == 1.f && !mc::canFire(s));
+    int up = -1, glow = -1;
+    for (int i = 1; i <= 300 && glow < 0; ++i)
+    {
+        st = mc::step(s, false);
+        if (st.shieldUp) up = i;
+        if (st.glow) glow = i;
+    }
+    CHECK(up == int(mc::kShieldDownFrames) && glow == up + int(mc::kShieldRaiseFrames) && !s.down && mc::canFire(s));
+    mc::step(s, true);   // a burst cut short (no frame fired) stops the sound but keeps the shield up
+    st = mc::step(s, false);
+    CHECK(st.stopLaser && !st.shieldDown && !s.down);
+}
+
+// The turret: straight ahead is 0.5/0.5; a quarter turn to the right of the body 0.75 in yaw; 45 degrees down 0.75 in pitch; each frame
+// goes 60% of the way; outside the laser it returns to the front by 15% a frame and snaps there when close
+TEST(mecha_turret)
+{
+    namespace mc = wotm::mecha;
+    float yaw = 0.f, pitch = 0.f;
+    const float ahead[3] = {0.f, 1.f, 0.f}, right[3] = {1.f, 0.f, 0.f};
+    const float s2 = std::sqrt(0.5f), down[3] = {0.f, s2, -s2};
+    mc::turretTarget(ahead, 0.f, yaw, pitch);
+    CHECK(std::fabs(yaw - 0.5f) < 1e-6f && std::fabs(pitch - 0.5f) < 1e-6f);
+    mc::turretTarget(right, 0.f, yaw, pitch);
+    CHECK(std::fabs(yaw - 0.75f) < 1e-6f);
+    mc::turretTarget(right, 1.5707964f, yaw, pitch);   // the body already faces +x
+    CHECK(std::fabs(yaw - 0.5f) < 1e-6f);
+    mc::turretTarget(down, 0.f, yaw, pitch);
+    CHECK(std::fabs(pitch - 0.75f) < 1e-5f);
+    mc::Mecha s{};
+    s.yaw = s.pitch = 0.5f;
+    mc::turretToward(s, 1.f, 0.f);
+    CHECK(std::fabs(s.yaw - 0.8f) < 1e-6f && std::fabs(s.pitch - 0.2f) < 1e-6f);
+    CHECK(mc::turretRelax(s) && std::fabs(s.yaw - (0.8f - 0.3f * 0.15f)) < 1e-6f);
+    int n = 0;
+    while (mc::turretRelax(s) && n < 1000)
+        ++n;
+    CHECK(n < 1000 && s.yaw == 0.5f && s.pitch == 0.5f && !mc::turretRelax(s));
 }
 
 TEST(mods_custom_move_rules)

@@ -485,6 +485,12 @@ Compares, per object and in numbers, what the VU1 microcode would send to the GS
   than the largest file, FINAL0.NGP at 2.54 MB) loads at 0x4000000 instead, and every later file of any kind after it
   (`wotm::bigfight::FileTable::loadAddr`); the rollback snapshot keeps that area too. A fight whose files fit under the tables runs the
   same in both builds. A disc read that would run past the end of RAM stops the game, as one onto the tables does.
+- **The top-of-RAM slots** (`kLayoutTop - 0x1000` up to `kLayoutTop`, one 4 KB page, the same address in every build and inside the
+  rollback snapshot): split4's 4 quadrant `ViewDef`s (`-0x1000..-0xD00`, `wotm::guestmem::kQuadViewDefs`), the Mecha's block
+  (`-0xD00..-0x900`, `wotm::mecha::kBlock`: the game structures of up to 2 Mechas and their scratch), modes4's font text (`-0x800..-0x400`,
+  `kFontText`, 8 x 0x80), the `_fvector`s of split4 (`-0x400`), modes4 (`-0x3E0`) and co-op (`-0x3C0`), the pause menu's texts
+  (`-0x3A0`, `-0x380`, `-0x360`) and the level select's `LevelList` (`-0x300`, up to 24 stages). `wotm_mecha.hpp` asserts its block
+  clears the `ViewDef`s, the font text and the map reserve.
 - 32 MB snapshots still open: the replay accepts RAM smaller than the build's and zeroes the rest.
 
 ## Save in JSON (`wotm_save.inc`, `wotm_json.hpp`)
@@ -834,6 +840,8 @@ The table is checked against the code by `python tools/wotm_env.py` (lists what 
 | `WOTM_MONITOR=<n>` | the window and fullscreen go to raylib monitor `n` (0 = the primary; the log lists the monitors, one `[native] monitor` line each). Without it, the monitor the window opened on. The test scripts (`tools/live_check.ps1`, `tools/net_check.ps1`) use 1 when it is not set, so they do not cover the primary monitor |
 | `WOTM_DISC=<folder>`, `WOTM_ISO=<file>` | force the source of the disc files (`.RTX`, `.PSS`) instead of `PS2X_CD_IMAGE`/the ELF's folder |
 | `WOTM_MODS=<folder>` (`0` turns it off) | folder of mods that override disc files (default: `mods/` next to the ELF, else the repo's; in the browser `mods/` in `/save`, the private file system that survives reloads; `wotm::mods::defaultDir`, `MODS.md`) |
+| `WOTM_MECHATEST=1` | a test with no controller (`wotm_custom.inc`): a player's Mecha (`"kind": "mecha"`, `MODS.md`, "Mecha") fires its laser whenever its shield allows, with no buttons and no enemy in reach |
+| `WOTM_ANIMLOG=1` | custom monsters' jump rules (`wotm_custom.inc`, `"fallBlend"` and `"landOnTouch"`): one `[custom]` line when a jump's fall starts (the rise layer's weight and how many frames it fades over) and one per landing on touch |
 | `WOTM_CREATOR=<monster>:<costume>:<id>[:<hue>[:<sat>[:<bright>]]]` | at boot, saves a recolor skin of that costume to `mods/Creator/skins/<id>/` (every texture shifted by the same values) and registers it, then boots normally ("Runtime: character creator" section) |
 | `WOTM_REPO=<folder>` | repo root (`run_live.bat` and the launcher pass it): with no `mods/` next to the ELF, the mods come from `<folder>/mods` (`wotm_mods.inc`) |
 | `WOTM_FMV_MUTE=1` | movies without audio |

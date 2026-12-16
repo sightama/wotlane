@@ -233,6 +233,9 @@ struct Custom {
     bool ai = false;            // a CPU can use it (CPU slot on the select screen)
     std::filesystem::path portrait;   // HUD portrait PNG (empty = the one from the .RTX)
     int portraitTex = -1;       // portrait texId in <PREFIX><costume>.RTX
+    // "kind": the port's own rules for the monster; "mecha" = the final boss's robot (shield and laser, wotm_custom.inc and
+    // wotm_mecha.hpp), on Jelly's base with tools/mechamon.py's files; empty = the type's
+    std::string kind;
     std::string mod;
     std::filesystem::path dir;
 };
@@ -240,7 +243,7 @@ struct Custom {
 // The custom has something of its own the fight hooks act on (wotm_custom.inc, wotm_snd.inc): without any, they skip it
 inline bool usesOwnFiles(const Custom &c) {
     return c.ownChr || c.ownAic || !c.bank.empty() || !c.ambientBank.empty() || c.specialRoar || c.special || !c.rootTurn.empty() ||
-           c.fallBlend >= 0 || c.landOnTouch || !c.specialBank.empty();
+           c.fallBlend >= 0 || c.landOnTouch || !c.specialBank.empty() || !c.kind.empty();
 }
 
 // A custom's own bank (Registry::ownBanks)
@@ -1091,6 +1094,15 @@ private:
                 if (const json::Value *fb = v.get("fallBlend"); fb && fb->type == json::Value::Int && fb->i >= 0 && fb->i <= 120)
                     c.fallBlend = int(fb->i);
                 if (const json::Value *lt = v.get("landOnTouch")) c.landOnTouch = lt->asBool(false);
+                if (const json::Value *ki = v.get("kind"); ki && ki->type == json::Value::Str && !ki->s.empty()) {
+                    if (lower(ki->s) != "mecha")
+                        std::fprintf(stderr, "[mods] monster %s: \"kind\" %s is not a kind (only \"mecha\")\n", where.c_str(), ki->s.c_str());
+                    else if (c.type != 14 || c.files.empty())
+                        std::fprintf(stderr, "[mods] monster %s: \"kind\" mecha needs \"base\": \"jelly\" and its own files (tools/mechamon.py)\n",
+                                     where.c_str());
+                    else
+                        c.kind = "mecha";
+                }
                 if (const json::Value *rt = v.get("rootTurn"); rt && rt->type == json::Value::Obj)
                     for (const auto &[k, curve] : rt->obj) {
                         const int id = std::atoi(k.c_str());

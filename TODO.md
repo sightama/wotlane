@@ -22,8 +22,8 @@ How it works today: `docs/passos/MODS.md` ("Skins", "Custom monsters").
 
 
 ### 10. Playable bosses
-- Where they stand: `MODS.md`, "Custom monsters" (Goliath, Jelly and Cerebulon; mod `mods/Cerebulon/`). The Plantboss is not viable.
-- **Mecha** (Cerebulon's first phase): it is a piece of the final stage (`FinalBoss::updateMecha`, hier 0x27A6..0x27A9), not a `Monster`, like the Plantboss. Playable only as a new monster assembled from the pieces (`tools/monglb.py --boss mecha` already puts them together for the viewer). The owner's decision.
+- Where they stand: `MODS.md`, "Custom monsters" (Goliath, Jelly, Cerebulon and the Mecha; mod `mods/Cerebulon/`, `tools/mechamon.py`). The Plantboss is not viable.
+- **Mecha, turret camera and aim (slice 5b):** a player's Mecha aims at the nearest enemy today (`MODS.md`, "Mecha"). Port upstream's turret camera (during the laser the view sits above the cannon's tip looking at the aim, the beam goes to the screen's center), aim with both analog sticks and a reticle without split screen; mouse aim after that. Upstream: `laserCam` and `mechaAim` in `wotm_custom.inc`, `g_wotmMechaReticle` in `wotm_live.inc`, the stick handling in `wotm_overrides.cpp` (`kInterpretInputs`). Its aim state goes in the `custom: mechas` rollback piece.
 - Native selection: check the framing of the Jelly and the Cerebulon in the CUSTOM slot (`wotm_savepics.hpp`, `kFraming`).
 
 ### 13. Campaign with up to 4 players
@@ -45,6 +45,7 @@ How it works today: `docs/passos/MODS.md` ("Skins", "Custom monsters").
 - **Off the critical path:** an oracle for functions with calls; coverage with gameplay to feed back into `boot_coverage_asm.csv` (`57d4afd:docs/investigacoes/2026-10-19/pendencias_oracle_cobertura.md`, sections 2 and 3).
 
 ## Out of order (until the owner chooses)
+- **Custom monsters in the world (Lane decides):** the world server takes only stock monsters (`Server::monsterFits`, `native/net/wotm_net_server.cpp`) and a lobby pick is a number or `<monster>:<skin id>`. A custom needs a pick with its id, the mods handed out to every member and the server's copy, and a check that all of them hold the same files (mods digest). Then `tools/copy_selftest.sh` can take a custom (a member's monster and a mods folder).
 - **120 Hz interpolation in Chrome:** on an M1 Max at load ~20, Chrome cannot redraw the scene on every 120 Hz frame: frames stall 100 to 300 ms although a redraw is 1.1 ms of GPU time, 3 ms of main-thread work and 380 draws, and it stalls the same without blending (`WOTM_INTERP=redraw`) and at 448 lines. `interp::PaceGuard` falls back to one redraw per game frame. Find what the browser waits on (a Chrome trace of the GPU process) and measure on a quiet machine (`node tools/web_fps.mjs`); Firefox holds ~100 fps with fewer late frames than before.
 - **Display rate read once:** the page measures it at load; a covered window (Chrome gives it 30) or one moved to another screen keeps that rate until the next Play. Re-measure on `visibilitychange` or from the presents themselves.
 - **Firefox online on two computers:** on one Mac Firefox x Firefox and Firefox x Chrome stay in sync but run at 50 to 56 fps against 59.7 for Chrome x Chrome (machine load and a covered window confound it; issue #91); check pace with each browser on its own computer (`docs/passos/WEB.md`).

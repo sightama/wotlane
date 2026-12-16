@@ -25,6 +25,10 @@ inline constexpr uint32_t kRamMask = 0x3FFFFFFu;
 // so a build with 128 MB keeps every address of a 64 MB one (a pointer to a slot is the same in both games' RAM) and only adds room
 // above it
 inline constexpr uint32_t kLayoutTop = 0x4000000u;
+// Slots in the top-of-RAM page (kLayoutTop - 0x1000 up to kLayoutTop) that other headers check against: split4's 4 quadrant ViewDefs
+// (0xC0 each), the Mecha's block (wotm_mecha.hpp) and modes4's font text (8 x 0x80); the small ones above sit next to their users
+inline constexpr uint32_t kQuadViewDefs = kLayoutTop - 0x1000u, kQuadViewDefsEnd = kQuadViewDefs + 4u * 0xC0u;
+inline constexpr uint32_t kFontText = kLayoutTop - 0x800u, kFontTextEnd = kFontText + 8u * 0x80u;
 
 inline void markWritten(uint32_t addr, size_t bytes)
 {
