@@ -298,6 +298,48 @@ class LobbyTest(unittest.TestCase):
             self.assertEqual(len(code), 4)
 
 
+class BigMapRamTest(unittest.TestCase):
+    """--ram: the HELLO says the game's RAM (ram=<MB>); a world on a big-map city (wotm_server --bigmap-stages) takes a 128 MB game and
+    refuses a 64 MB one (docs/investigacoes/2026-12-16/supermap-thin-client)."""
+    port = 7991
+
+    @classmethod
+    def setUpClass(cls):
+        if not SERVER.exists():
+            raise unittest.SkipTest(f'{SERVER} does not exist: run tools\\build_net.bat')
+
+    def setUp(self):
+        BigMapRamTest.port += 1
+        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-bots', '--world-wait', '60',
+                                        '--world-stages', '9,4', '--bigmap-stages', '9'], stdout=subprocess.DEVNULL)
+        self.addCleanup(lambda: (self.server.kill(), self.server.wait()))
+        time.sleep(0.3)
+
+    def test_ram_reaches_the_hello(self):
+        with net_lobby.Lobby('127.0.0.1', self.port, 'b1', ram=128) as big:
+            big.join('WRLD', 'Ana', 3)   # admitted: the world stays on the big map while Ana is in it
+            with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as small:
+                with self.assertRaises(net_lobby.LobbyError) as e:
+                    small.join('WRLD', 'Bia', 4)
+                self.assertIn('bigmap-ram', str(e.exception))
+
+    def test_cli_ram_flag(self):
+        tool = [sys.executable, str(REPO / 'tools' / 'net_lobby.py'), '--server', f'127.0.0.1:{self.port}', '--build', 'b1']
+        ana = subprocess.Popen(tool + ['--code', 'WRLD', '--name', 'Ana', '--monster', '3', '--ram', '128', '--stay'],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (ana.kill(), ana.wait()))
+        deadline = time.time() + 20   # until Ana is in the world (an empty world would move off the big map for Bia)
+        while time.time() < deadline:
+            with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as probe:
+                if any(l['code'] == 'WRLD' and l['count'] >= 1 for l in probe.list()):
+                    break
+            time.sleep(0.2)
+        bia = subprocess.run(tool + ['--code', 'WRLD', '--name', 'Bia', '--monster', '4'], capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(bia.returncode, 0)
+        self.assertIn('big map', bia.stderr)
+        self.assertIsNone(ana.poll())   # Ana, 128 MB, is in the world and waits for its fight
+
+
 class BrowseTest(unittest.TestCase):
     """The public list: a master (wotm_server --master) and servers started with --announce."""
     port = 7961
