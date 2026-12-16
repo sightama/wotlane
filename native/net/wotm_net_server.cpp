@@ -297,7 +297,10 @@ namespace wotm_net
             sockets.push_back(p->link->handle());
         for (const ClosingWs &c : wsClosing_)
             sockets.push_back(c.link->handle());
+        for (const ClosingTcp &c : tcpClosing_)
+            sockets.push_back(c.link->handle());
         waitAnyReadable(sockets, ms);
+        drainClosingTcp();
         acceptAndReadLobby();
         serviceWebSockets();
         serviceEnet(0);
@@ -388,7 +391,7 @@ namespace wotm_net
                 connectionsFrom(address) >= static_cast<size_t>(cfg_.maxConnectionsPerAddress))
             {
                 s.sendLine(kServerBusy);
-                s.close();
+                retireTcp(std::move(s), Clock::now());   // not a hard close: the client may have sent its HELLO already
                 continue;
             }
             addConn(std::make_unique<LineSocket>(std::move(s)), false, address);
@@ -398,7 +401,7 @@ namespace wotm_net
             if (std::count_if(conns_.begin(), conns_.end(), [](const auto &c) { return c && c->onCopyPort; }) >= cfg_.copyMaxConnections)
             {
                 s.sendLine("ERROR copy-host-busy");
-                s.close();
+                retireTcp(std::move(s), Clock::now());
                 continue;
             }
             Conn &c = addConn(std::make_unique<LineSocket>(std::move(s)), false, proto::clientAddress(peerIp, ""));
@@ -1564,6 +1567,16 @@ namespace wotm_net
             {
                 refuse(m.slots[i].peer, why);
                 dropSlot(m, static_cast<int>(i));
+            }
+        // a demoted member's fresh-state request (onPromote, Promote{kNoFrame}) goes with the transfer: the seat keeps the state of its own
+        // it had before it asked, so the next transfer, for someone else, is not sent to it too. Its game stops waiting on its own
+        // (StateWaitWatch) and may ask again after the cooldown
+        for (Slot &s : m.slots)
+            if (s.thin && s.promote && s.demotedAt != Clock::time_point{} && !s.hasState && !s.gone)
+            {
+                s.hasState = true;
+                s.stateSent = 0;
+                log("lobby %s: %s's request for a fresh state is dropped: %s", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), why.c_str());
             }
         for (size_t wi = 0; wi < m.watchers.size(); ++wi)
             if (m.watchers[wi].joiner && m.watchers[wi].peer && !m.watchers[wi].gone && !m.watchers[wi].hasState)
@@ -3414,7 +3427,7 @@ namespace wotm_net
         if (w[0] == "COPYHOST" && c.copyNonce.empty() && copyProofFails_.size() >= static_cast<size_t>(cfg_.copyProofFailures))
         {
             c.link->sendLine("ERROR copy-host-busy");   // too many wrong proofs lately: nobody gets a challenge for a while
-            tcp->close();
+            retireTcp(std::move(*tcp), now);   // its COPYPROOF may be on its way: drained, not reset
             return;
         }
         if (w[0] == "COPYHOST" && c.copyNonce.empty() && w.size() >= 3 && w[1] == std::to_string(copyhost::kVersion) && w[2].size() >= 16u &&
@@ -3432,7 +3445,7 @@ namespace wotm_net
             {
                 Conn &old = *conns_[static_cast<size_t>(copyHost_)];
                 old.link->sendLine("ERROR copy-host-replaced");
-                static_cast<LineSocket &>(*old.link).close();
+                retireTcp(std::move(static_cast<LineSocket &>(*old.link)), Clock::now());
                 copyHostGone();
             }
             c.copyHost = true;
@@ -3460,7 +3473,7 @@ namespace wotm_net
             copyProofFails_.push_back(now);
         log("a copy host was refused (%s)", w[0].c_str());
         c.link->sendLine("ERROR copy-host-refused");
-        tcp->close();
+        retireTcp(std::move(*tcp), Clock::now());
     }
 
     bool Server::sendToCopyHost(const std::string &line)
@@ -3484,7 +3497,7 @@ namespace wotm_net
                 now - cp->acceptedAt > std::chrono::milliseconds(cfg_.copyProofTimeoutMs))
             {
                 cp->link->sendLine("ERROR copy-host-refused");
-                static_cast<LineSocket &>(*cp->link).close();
+                retireTcp(std::move(static_cast<LineSocket &>(*cp->link)), Clock::now());
             }
         if (copyHost_ < 0)
             return;
@@ -3514,7 +3527,7 @@ namespace wotm_net
         {
             log("a line on the copy host's connection has no valid MAC: it is closed");
             c.link->sendLine("ERROR copy-host-refused");
-            static_cast<LineSocket &>(*c.link).close();
+            retireTcp(std::move(static_cast<LineSocket &>(*c.link)), Clock::now());
             return;
         }
         c.copyHeard = Clock::now();
@@ -4686,6 +4699,38 @@ namespace wotm_net
             wsClosing_.erase(wsClosing_.begin());
         }
         wsClosing_.push_back({std::move(link), now + std::chrono::milliseconds(cfg_.wsCloseGraceMs)});
+    }
+
+    void Server::retireTcp(LineSocket &&s, Clock::time_point now)
+    {
+        if (!s.open())
+            return;
+        auto link = std::make_unique<LineSocket>(std::move(s));   // `s` is left closed: a Conn that held it goes away as a closed one
+        link->shutdownWrite();   // what waits (the refusal) goes first, then FIN; closing with bytes unread would send a reset instead
+        while (tcpClosing_.size() >= kMaxClosingWs)
+        {
+            tcpClosing_.front().link->close();
+            tcpClosing_.erase(tcpClosing_.begin());
+        }
+        tcpClosing_.push_back({std::move(link), now + std::chrono::milliseconds(cfg_.wsCloseGraceMs)});
+    }
+
+    void Server::drainClosingTcp()
+    {
+        const Clock::time_point now = Clock::now();
+        for (size_t i = 0; i < tcpClosing_.size();)
+        {
+            LineSocket &s = *tcpClosing_[i].link;
+            const bool alive = s.pump();   // (which first sends what of the refusal still waits)
+            s.takeReceived();   // what the client sends meanwhile is read and thrown away
+            if (!alive || !s.open() || now >= tcpClosing_[i].deadline)
+            {
+                s.close();
+                tcpClosing_.erase(tcpClosing_.begin() + static_cast<long>(i));
+                continue;
+            }
+            ++i;
+        }
     }
 
     void Server::serviceWebSockets()
