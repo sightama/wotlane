@@ -7,7 +7,7 @@ import { parseHold } from './hold_note.js';
 
 export const PROTOCOL = 5;   // native/net/wotm_net_proto.hpp kProtocol (5: map ids as the stage, <monster>:<skin> members)
 // the additive wire level this page knows (kWire, docs/ONLINE.md "Wire versions"): the server sends it nothing newer
-export const WIRE = 12;
+export const WIRE = 13;
 export const WIRE_WATCH = 5;   // the level that added watching (WATCH; kWireWatch): a server below it has no Watch button
 export const WORLD_CODE = 'WRLD';   // kWorldCode in wotm_net_proto.hpp
 
@@ -55,6 +55,8 @@ export function matchEnv(match, matchUrl, { demote = false, repair = false } = {
     // a world fight: the seats the AI holds from the start, and a join of the fight in progress (docs/ONLINE.md "The global world")
     ...(match.bots !== undefined ? { WOTM_NETBOTS: match.bots } : {}),   // empty in a fight of 8 humans: drop-in all the same
     ...(match.join === '1' ? { WOTM_NETJOIN: '1' } : {}),
+    // a bots-off world fight that parks its free seats until a player takes one (docs/ONLINE.md "The global world")
+    ...(match.park === '1' ? { WOTM_NETPARK: '1' } : {}),
     // a spectator (docs/ONLINE.md "Watching a fight"): no seat, every input the room's; `you` is the seat it follows first
     ...(match.watch === '1' ? { WOTM_NETWATCH: '1' } : {}),
     // a fight on the server clock (docs/ONLINE.md "The server clock"): the game proposes its inputs and takes its own seat's from the server

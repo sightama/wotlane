@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 PROTOCOL = 5   # native/net/wotm_net_proto.hpp kProtocol
-WIRE = 12   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7, packed at 8, following a seat at 9), thin players (10), seats past 8 (11), stream-first joins (12)
+WIRE = 13   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7, packed at 8, following a seat at 9), thin players (10), seats past 8 (11), stream-first joins (12), parked seats (13)
 MASTER_PORT = 7778   # wotm_server --master (proto::kDefaultMasterPort)
 DEFAULT_SERVER = '35.185.58.174:7777'   # the always-on game server everyone shares (tools/launcher LobbyClient.DefaultServer)
 REPO = Path(__file__).resolve().parent.parent
@@ -175,6 +175,8 @@ def match_env(match, host, demote=False, repair=False):
         env['WOTM_NETBOTS'] = match['bots']
     if match.get('join') == '1':
         env['WOTM_NETJOIN'] = '1'
+    if match.get('park') == '1':   # a bots-off world fight that parks its free seats (docs/ONLINE.md "The global world")
+        env['WOTM_NETPARK'] = '1'
     if match.get('watch') == '1':   # a spectator (docs/ONLINE.md "Watching a fight"): no seat, every input the room's
         env['WOTM_NETWATCH'] = '1'
     if match.get('clock') == '1':   # a fight on the server clock (docs/ONLINE.md "The server clock")

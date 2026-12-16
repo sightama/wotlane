@@ -93,12 +93,71 @@ namespace wotm_sync
         return g_net && g_netClock && g_levelLoaded && g_net->firstMissing() + window > index + 1u;
     }
 
+    // WOTM_SEATPLAN=<seat>:<from>-<to>,... (offline only, tools/synctest.sh): a world fight's seats joining and leaving with no server.
+    // A seat named in the plan is a player inside its windows (a pad that walks, turns and punches, a function of the frame alone) and
+    // carries the bot mark outside them, as the server's bot inputs do; seats left out keep their own inputs. Seats count from 1, frames
+    // are input indices; a seat may be named more than once
+    struct SeatWindow
+    {
+        int controller;
+        uint32_t from, to;
+    };
+    const std::vector<SeatWindow> &seatPlan()
+    {
+        static const std::vector<SeatWindow> plan = [] {
+            std::vector<SeatWindow> v;
+            const char *e = std::getenv("WOTM_SEATPLAN");
+            for (const char *p = e; p && *p;)
+            {
+                int seat = 0;
+                unsigned from = 0, to = 0;
+                if (std::sscanf(p, "%d:%u-%u", &seat, &from, &to) == 3 && seat >= 1 && seat <= kControllers && from <= to)
+                    v.push_back({seat - 1, from, to});
+                const char *comma = std::strchr(p, ',');
+                p = comma ? comma + 1 : nullptr;
+            }
+            if (!v.empty())
+                std::fprintf(stderr, "[sync] WOTM_SEATPLAN: %zu window(s) of seats joining and leaving (offline test)\n", v.size());
+            return v;
+        }();
+        return plan;
+    }
+    bool plannedInput(int controller, uint32_t frame, wotm_net::PadState &out)
+    {
+        // a WOTM_NETBOTS seat with no window of its own is the AI's (bot mark) for the whole fight, as on the server
+        static const std::vector<bool> bots = [] {
+            const char *e = std::getenv("WOTM_NETBOTS");
+            return e ? wotm_net::proto::seatList(e, kControllers) : std::vector<bool>(kControllers, false);
+        }();
+        bool named = controller >= 0 && controller < kControllers && bots[static_cast<size_t>(controller)];
+        for (const SeatWindow &w : seatPlan())
+        {
+            if (w.controller != controller)
+                continue;
+            named = true;
+            if (frame >= w.from && frame <= w.to)
+            {
+                out = {};
+                out.ly = 0x00u;                                             // forward
+                out.lx = static_cast<uint8_t>(0x80u + ((frame / 90u) % 3u) * 0x30u - 0x30u);   // turning left, straight, right
+                if (frame % 40u < 4u)
+                    out.buttons = static_cast<uint16_t>(0xFFFFu & ~0x0040u);   // a punch
+                return true;
+            }
+        }
+        if (named)
+            out = wotm_net::PadState::botInput();
+        return named;
+    }
+
     wotm_net::PadState inputFor(int controller, uint32_t frame)
     {
         if (g_net && (!g_levelLoaded || controller >= g_net->players()))
             return {};
         if (g_net)   // a rollback (WOTM_ROLLBACK) runs ahead of the inputs that arrived, on predictions
             return wotm_rollback::on() ? wotm_rollback::input(controller, frame) : g_net->input(controller, frame);
+        if (wotm_net::PadState planned; !seatPlan().empty() && plannedInput(controller, frame, planned))
+            return planned;
         return g_inputs.get(controller, frame);
     }
 

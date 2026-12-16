@@ -57,7 +57,7 @@ namespace
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>] [--world-monsters <8-16>]\n"
-                    "                    [--world-idle <minutes>] [--world-bots]]\n"
+                    "                    [--world-idle <minutes>] [--world-bots] [--world-park-seats]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
                     "                    [--server-clock [--rollback-defer <1-3>]] [--thin-stream] [--test-drop-promote]]\n"
@@ -97,6 +97,8 @@ namespace
                     "                   change) before it is taken out, never during a running fight (default 30; 0: never)\n"
                     "  --world-bots     a countdown starts with bots on (the empty seats are bots unless its starter turns them off); by\n"
                     "                   default it starts with bots off and only the humans fight unless the starter turns bots on\n"
+                    "  --world-park-seats  a bots-off fight seats every place and parks the free ones (hidden, out of the fight) until a\n"
+                    "                   player takes one: a joiner drops in with no restart (needs every member at wire 13)\n"
                     "  --spectators     watchers a lobby takes at most (WATCH; default 8, at most 223); 0 refuses every watcher\n"
                     "  --spectate-delay seconds the watchers see the fight late (default 0, at most 7), against stream sniping\n"
                     "  --sim-exe   the server's own copy of every world fight: this game executable, started headless per fight as a\n"
@@ -207,6 +209,8 @@ int main(int argc, char **argv)
             cfg.worldIdleMs = std::max(0, std::atoi(argv[++i])) * 60000;
         else if (a == "--world-bots")
             cfg.worldBots = true;
+        else if (a == "--world-park-seats")
+            cfg.worldParkSeats = true;
         else if (a == "--world-monsters" && hasValue)
             cfg.worldMonsters = wotm_net::Server::worldMonstersFor(std::atoi(argv[++i]));
         else if (a == "--spectators" && hasValue)
