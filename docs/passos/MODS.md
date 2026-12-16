@@ -217,7 +217,15 @@ that type's model and files, or its own (`files`, below). The first one is Golia
   - `.AIC` files (the AI's numbers): one whose name ends in `0`, `1` or `2` is that difficulty's, one without a digit serves the
     others; a difficulty with neither takes another's. Served as `RST/C_<ID><difficulty>.AIC`, also in the adventure (the custom has
     no per-stage `.AIC`).
-  Logs: `[mods] monster <id>: .CHR <file>, .AIC 0 <file>, ... (RST/C_<ID>)` at boot, then in the fight
+  - a `.BNK`: its own sound bank, with the sound numbers of its type's bank (`LIZARD_S.BNK` for a Togera base). Everything that
+    monster plays from its type's bank (moves, cries, footsteps, its projectiles and Preytor's bugs) comes from it, while a game monster
+    of the same type in the same fight keeps the game's; the narrator's MONSTER CRY plays its cry from it too. A `.BNK` whose name starts
+    with `GENAM` (`GENAMB_S.BNK`) is its own common bank instead: the sounds it plays from the shared bank (sprint, ram, drag). The
+    banks are loaded once at boot and kept; with the pause panel's and the narrator's there is room for 6 (a bank that finds no room
+    is logged and the game's is used). Their sounds are game state (rollback, online), so every player needs the same mod, which the
+    mods digest already requires. A thin spectator does not hear them.
+  Logs: `[mods] monster <id>: .CHR <file>, .AIC 0 <file>, ... , sound bank <file>, common bank <file> (RST/C_<ID>)` and
+  `[snd] <id>: own sound bank <file> as handle 0x4000000N` at boot, then in the fight
   `[custom] <id>: own .CHR (C_<ID> instead of <type>)` and `[custom] <id>: own .AIC (rst/C_<ID>1.aic instead of rst/<type>1.aic)`.
   The costume is read from the name of the model file the monster loaded, so it works with any number of monsters (in a fight of more
   than 8, from `wotm_bigfight.hpp`'s 32-file table). A missing folder is logged and the disc costume is used.
@@ -227,6 +235,8 @@ that type's model and files, or its own (`files`, below). The first one is Golia
   monster's. The one from `FINAL.CHR` already works. The port reads the camera from the `from` monster's `.CHR` (from `mods/` or from the disc) and puts it on the monster on every
   POV change (log `[custom] jelly: camera from RST/LIZARD.CHR, distances x3.00 (POV 0: ...)`).
 - `narrator`: `narrator/<name>.mp3`, spoken on confirmation (empty = the type's).
+- `specialRoar`: `true` makes its special start with its cry (`MonsterSound::playSignatureSound`, the entry cinema's sound; from its own
+  bank when it has one). Log: `[custom] <id>: cry on the special`.
 - `ai`: whether a CPU can use it (default no); without it the select screen shows "PLAYERS ONLY" in the CPU's frame. With `"ai": true` the CPU can
   pick it in the select screen's CUSTOM slot; the launcher only offers customs to the player. A custom with a playable base fights as a CPU
   (`WOTM_MATCH=1,moddedtogera,1`, with `"base": "togera"`: it walks, attacks, breathes fire and loses the round like a Togera), and so do Jelly and
