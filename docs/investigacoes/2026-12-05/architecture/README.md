@@ -1,5 +1,8 @@
 # Architecture report: the game's real limits, where the port came from, and the road to 10-30 players in one game (2026-12-05)
 
+*Dated research record, kept as written on 2026-12-05; the code has moved on since (the server's copy, the server clock, thin
+clients, past-16 fights). The current behavior is in `docs/ONLINE.md` and `docs/passos/NATIVO.md`.*
+
 Research only: no code changed, nothing built or run. Base: `origin/wip/browser` at `c40c7cc8`. Every claim names a file, a doc or a
 commit; "unknown" means no doc or code I read gives the number.
 
