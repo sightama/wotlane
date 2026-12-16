@@ -98,3 +98,50 @@ test('sinceReload: the page log after its last reload, or all of it before one',
   const twice = `1s [net] start: player 1 of 2, delay 2 frames\n${RELOADED}\nx\n${RELOADED}\n2s [net] start: player 2 of 2, delay 3 frames\n`;
   assert.deepEqual(netStart(sinceReload(twice)), { player: 2, of: 2, delay: 3 });
 });
+
+test('dropInSeat reads a joiner taking its seat over, the classic way or after the stream (stream-first)', async () => {
+  const { dropInSeat } = await import('../lib/logs.mjs');
+  const restored = '12.30s [dropin] restored the state of frame 812: 4512000 bytes, waited 2100 ms, decode 30.1 ms, restore 4.2 ms\n';
+  // a classic joiner: restored, caught up hidden, then the server seats it
+  const classic = `${restored}20.10s [dropin] seat 5 is this player's from frame 1203 (7.8 s after the restore)\n`;
+  assert.deepEqual(dropInSeat(classic), {
+    restored: '[dropin] restored the state of frame 812: 4512000 bytes, waited 2100 ms, decode 30.1 ms, restore 4.2 ms',
+    seat: "[dropin] seat 5 is this player's from frame 1203 (7.8 s after the restore)", how: 'classic',
+  });
+  // a stream-first joiner (the page's default): it draws the copy's stream, restores and catches up hidden, then promotes to its own game
+  const stream = `5.00s [thin] stream-first: first frame 640 drawn (120 ms after first fight frame, seat 5)\n${restored}` +
+    '25.40s [dropin] stream-first: promoted at frame 1450 (20400 ms after first frame, 13100 ms after restore, 600 stream frame(s) drawn)\n';
+  const s = dropInSeat(stream);
+  assert.equal(s.how, 'stream-first');
+  assert.match(s.seat, /^\[dropin\] stream-first: promoted at frame 1450 /);
+  assert.ok(s.restored);
+  // a demoted member promoted back says the same words later: only a joiner that restored a donor's state counts
+  assert.deepEqual(dropInSeat('30.00s [dropin] demotion: promoted back at frame 2000 (900 ms after demotion, 20 stream frame(s) drawn)\n'),
+    { restored: null, seat: null, how: null });
+  // restored but not seated yet
+  assert.deepEqual(dropInSeat(restored), { restored: restored.slice(7, -1), seat: null, how: null });
+  assert.deepEqual(dropInSeat(''), { restored: null, seat: null, how: null });
+});
+
+test('dropInLost names what took a seated joiner out of its seat afterwards, or null while it plays on', async () => {
+  const { dropInLost } = await import('../lib/logs.mjs');
+  const seated = "20.10s [dropin] seat 5 is this player's from frame 1203 (7.8 s after the restore)\n";
+  assert.equal(dropInLost(`${seated}40.00s [net] pace: frame 1800, delay 2, ping 30 ms\n`), null);
+  assert.equal(dropInLost(`${seated}50.00s [net] stopped: you were taken out of the match: your device could not keep up\n`),
+    '[net] stopped: you were taken out of the match: your device could not keep up');
+  assert.equal(dropInLost('30.00s [dropin] stream-first: the server kept this seat on the stream after promote retries; staying on the stream\n'),
+    '[dropin] stream-first: the server kept this seat on the stream after promote retries; staying on the stream');
+  assert.equal(dropInLost('45.00s [dropin] demotion: server demoted seat at frame 2100 (local frame 2080, 20 behind); drawing stream while catching up hidden\n'),
+    '[dropin] demotion: server demoted seat at frame 2100 (local frame 2080, 20 behind); drawing stream while catching up hidden');
+  assert.equal(dropInLost(''), null);
+});
+
+test('joinerChecked finds the server confirming a joiner\'s state after its takeover, for that name only', async () => {
+  const { joinerChecked } = await import('../lib/logs.mjs');
+  const server = '[server] lobby WRLD: J4198 takes seat 5 over from frame 249 (3314 ms after joining)\n' +
+    "[server] lobby WRLD: J9249's state matches the fight's: a member like the others\n";
+  assert.equal(joinerChecked(server, 'J9249'), true);
+  assert.equal(joinerChecked(server, 'J4198'), false);
+  assert.equal(joinerChecked(server, 'J92'), false);   // a name is matched whole
+  assert.equal(joinerChecked('', 'J9249'), false);
+});

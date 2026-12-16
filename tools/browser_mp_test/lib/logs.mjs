@@ -62,6 +62,31 @@ export function lastWaits(log) {
   return { frame: NUMBER(m[1]), waits: NUMBER(m[2]), ms: NUMBER(m[3]) };
 }
 
+// A drop-in joiner's page log: `restored` is the "[dropin] restored the state of frame N" line (it loaded a donor's state), `seat` the
+// line that says it plays its seat with its own game, and `how` which way it got there: 'classic' (caught up hidden, then the server
+// seated it: "[dropin] seat N is this player's from frame F") or 'stream-first' (drew the copy's stream first, then promoted:
+// "[dropin] stream-first: promoted at frame F"). Lines without their "<seconds>s " prefix; null where the log has none
+export function dropInSeat(log) {
+  const line = (re) => re.exec(log)?.[0] ?? null;
+  const restored = line(/\[dropin\] restored the state of frame \d+[^\n]*/);
+  const classic = line(/\[dropin\] seat \d+ is this player's from frame \d+[^\n]*/);
+  const stream = line(/\[dropin\] stream-first: promoted at frame \d+[^\n]*/);
+  const seat = restored && (classic ?? stream);
+  return { restored, seat: seat || null, how: seat ? (classic ? 'classic' : 'stream-first') : null };
+}
+
+// What took a seated drop-in joiner out of its seat afterwards, as its page log says: the match stopped for it ("[net] stopped: ..."),
+// it stayed on (or went back to) the copy's stream ("staying on the stream", "server demoted seat"); null while none of that happened
+export function dropInLost(log) {
+  return /\[net\] stopped:[^\n]*|\[dropin\][^\n]*staying on the stream[^\n]*|\[dropin\] demotion: server demoted seat[^\n]*/.exec(log)?.[0] ?? null;
+}
+
+// whether wotm_server's log says it checked `name`'s state after its takeover ("<name>'s state matches the fight's"): the proof a
+// joiner plays its seat with the room's state, which only the server can give
+export function joinerChecked(serverLog, name) {
+  return serverLog.includes(` ${name}'s state matches the fight's`);
+}
+
 // every "[match] round N ended" line counts one round
 export function roundsEnded(log) {
   return [...log.matchAll(/\[match\] round \d+ ended/g)].length;
