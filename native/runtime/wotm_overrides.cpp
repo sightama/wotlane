@@ -19,6 +19,7 @@
 #ifndef WOTM_GUESTMEM_MARKS
 #error "wotm_guestmem.hpp doesn't see the runtime's ps2_memory.h: host writes into guest RAM would not be marked"
 #endif
+#include "../wotm_shadowpkt.hpp"   // room in the retail shadow packets (psObjectCull guard)
 
 #include <algorithm>
 #include <atomic>
@@ -1927,6 +1928,38 @@ namespace
         }
         g_origMathfRand(rdram, ctx, runtime);
     }
+
+    // Shadow packets that run past their 16 KB (found on the full Maua patch with one player). psObjectCull appends each object that
+    // receives a blocker's shadow to that blocker's packet in psObjDma, with no check of its room (wotm_shadowpkt.hpp). Where a blocker
+    // sees thousands of strips (Maua's CHAO), its packet runs on over the data behind psObjDma, MemoryStack::global among it: the AI's
+    // path search then takes its nodes from address 0 and loops forever, or the drawing reads garbage pointers. Fix: on entry, the
+    // active blockers whose packet cannot take this object are masked out of the scratchpad's active set for this call (the object
+    // is left out of their shadow) and put back after it. The port draws shadows itself (wotm_native.hpp, the blockers), so only the
+    // retail packet loses the object. Where every packet has room nothing changes. One [wotm] line per fix (up to 8).
+    constexpr uint32_t kObjectCull = wotm::fn::psObjectCull, kActiveBlockers = 0x70000208u, kObjStrips = 0x5Au;
+    PS2Runtime::RecompiledFunction g_origObjectCull = nullptr;
+    int g_shadowPktFixes = 0;
+
+    void objectCullGuarded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        namespace sp = wotm::shadowpkt;
+        const uint32_t obj = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+        uint8_t *const pad = ps2GetScratchpadHostPtr();
+        if (ctx->pc != kObjectCull || !pad || obj < 0x1000u || obj + kObjStrips + 2u > PS2_RAM_SIZE)
+            return g_origObjectCull(rdram, ctx, runtime);
+        uint8_t *const maskAt = pad + ps2ScratchpadOffset(kActiveBlockers);
+        uint32_t mask, idx[sp::kBlockers];
+        std::memcpy(&mask, maskAt, 4);
+        std::memcpy(idx, rdram + wotm::sym::psObjIdx, sizeof idx);
+        const uint32_t strips = FAST_READ16(obj + kObjStrips), room = sp::roomMask(mask, idx, strips);
+        if (room == mask)
+            return g_origObjectCull(rdram, ctx, runtime);
+        std::memcpy(maskAt, &room, 4);
+        g_origObjectCull(rdram, ctx, runtime);
+        std::memcpy(maskAt, &mask, 4);
+        if (g_shadowPktFixes < 8 && ++g_shadowPktFixes)
+            std::fprintf(stderr, "[wotm] shadow packet full: object %06x (%u strips) left out of blockers 0x%03x\n", obj, strips, mask & ~room);
+    }
 }
 #include "wotm_orbit.inc"   // modern (orbit) camera: hooks called by the free camera and lock-on ones, below
 namespace
@@ -3177,6 +3210,10 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         runtime.registerFunction(kEmitMatrices, &emitMatricesGuarded);
     if ((g_origParticleEmit = runtime.lookupFunction(kParticleEmit)))
         runtime.registerFunction(kParticleEmit, &particleEmitGuarded);
+    if (const char *g = std::getenv("WOTM_SHADOWGUARD"); g && g[0] == '0')   // shadow packets past their 16 KB (dense stages)
+        std::fprintf(stderr, "[wotm] shadow packet guard off (WOTM_SHADOWGUARD=0): psObjectCull runs as on the PS2\n");
+    else if ((g_origObjectCull = runtime.lookupFunction(kObjectCull)))
+        runtime.registerFunction(kObjectCull, &objectCullGuarded);
     if ((g_origLosCs = runtime.lookupFunction(kLosCs)) && (g_origMathfRand = runtime.lookupFunction(kMathfRand)))   // chain lightning with 8
     {
         runtime.registerFunction(kLosCs, &losCsTapped);

@@ -13,7 +13,7 @@ namespace wotm_net::confighash
     inline constexpr const char *kVars[] = {"WOTM_MATCH",    "WOTM_PLAYERS", "WOTM_AIVSAI",    "WOTM_RATEMIN", "WOTM_FIXEDSTEP",
                                             "WOTM_SEED",     "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                             "WOTM_SAVEJSON", "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                            "WOTM_NETBOTS", "PS2X_NOOP"};
+                                            "WOTM_NETBOTS", "PS2X_NOOP", "WOTM_SHADOWGUARD"};
 
     // "NAME=value;" for every variable in kVars, in order (unset = empty); `get` looks a variable up (std::getenv in the game). Then
     // whether WOTM_LOCALPLAYER names a seat (1 or more, as wotm_multi::perPlayerViews reads it): that gives a 2-player fight one view

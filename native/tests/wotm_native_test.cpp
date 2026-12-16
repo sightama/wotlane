@@ -69,6 +69,7 @@
 #include "wotm_shadowkey.hpp"
 #include "wotm_flare_gpu.hpp"
 #include "wotm_part_gpu.hpp"
+#include "wotm_shadowpkt.hpp"
 
 #include <algorithm>
 #include <array>
@@ -954,7 +955,7 @@ namespace
         const std::vector<std::string> want = {"WOTM_MATCH",     "WOTM_PLAYERS", "WOTM_AIVSAI", "WOTM_RATEMIN",    "WOTM_FIXEDSTEP",
                                                "WOTM_SEED",      "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                                "WOTM_SAVEJSON",  "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                               "WOTM_NETBOTS",   "PS2X_NOOP"};
+                                               "WOTM_NETBOTS",   "PS2X_NOOP",    "WOTM_SHADOWGUARD"};
         const std::vector<std::string> got(std::begin(wotm_net::confighash::kVars), std::end(wotm_net::confighash::kVars));
         CHECK(got == want);
     }
@@ -15032,4 +15033,33 @@ int main()
     }
     std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
+}
+
+TEST(shadowpkt_object_cost_and_room_per_blocker)
+{
+    namespace sp = wotm::shadowpkt;
+    // psObjectCull appends 10 qwords for an object with no strips at +0x5A, and 11 + 3 per strip otherwise; it writes one qword past them
+    CHECK(sp::objectQwords(0) == 10u);
+    CHECK(sp::objectQwords(1) == 14u);
+    CHECK(sp::objectQwords(100) == 311u);
+    uint32_t idx[sp::kBlockers] = {};
+    // empty packets: every active blocker keeps its bit, inactive ones stay clear
+    CHECK(sp::roomMask(0x3u, idx, 0) == 0x3u);
+    CHECK(sp::roomMask(0x0u, idx, 5) == 0x0u);
+    // the last qword written (idx + cost) must be inside the blocker's 1024: 1013 + 10 = 1023 fits, 1014 + 10 does not
+    idx[0] = 1013;
+    idx[1] = 1014;
+    CHECK(sp::roomMask(0x3u, idx, 0) == 0x1u);
+    // one strip costs 14: 1009 + 14 = 1023 fits, 1010 + 14 does not
+    idx[0] = 1009;
+    idx[1] = 1010;
+    CHECK(sp::roomMask(0x3u, idx, 1) == 0x1u);
+    // an index already past the packet (a packet some other writer overran) never gets more
+    idx[2] = 0xFFFFFFF0u;
+    CHECK(sp::roomMask(0x4u, idx, 0) == 0x0u);
+    // an object too big for any packet (65535 strips) is drawn into no shadow
+    idx[0] = 0;
+    CHECK(sp::roomMask(0x1u, idx, 65535) == 0x0u);
+    // bits past the 10 blockers the game has are left as they are (psObjectCull never reads them)
+    CHECK(sp::roomMask(0x400u, idx, 0) == 0x400u);
 }
