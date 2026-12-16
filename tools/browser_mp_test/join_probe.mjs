@@ -1,0 +1,188 @@
+#!/usr/bin/env node
+// ABOUTME: Times a first visitor's join of the global world, from opening the site to the first frame of the copy's stream and to the
+// ABOUTME: promotion to its own game, with what came over a throttled line by then (page, wasm, disc chunks, stream), per step.
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir, loadavg } from 'node:os';
+import { join, resolve } from 'node:path';
+import { chromiumOptions, firefoxOptions, freePort, loadPlaywright, REPO } from './lib/infra.mjs';
+import { startThrottleProxy } from './lib/throttle_proxy.mjs';
+import { startProdSite, ensureChunks, ensureBrotli } from './lib/prod_site.mjs';
+import { joinMarks, chunkKind } from './lib/joinmarks.mjs';
+
+const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
+  --dist <dir>      the web dist (default <repo>/runtime/web_dist); the server and its copy must be of the same build
+  --data <dir>      a folder with game.iso and SCUS_971.97 (links will do) for the chunk files (default <repo>/runtime/prod_site/data)
+  --runtime <dir>   the runtime whose native game is the server's copy (default <repo>/runtime)
+  --server <path>   the wotm_server to run (default <repo>/native/net/build/wotm_server)
+  --browser chromium|firefox   the visitor's browser (default chromium, Playwright's bundled one); the member that keeps the fight
+                    going is always a bundled Chromium thin player, on its own unthrottled path
+  --mbps N          the visitor's line: download rate shared by everything it fetches, WebSockets included (default 20; 0 = no cap)
+  --delay MS        one-way delay on that line (default 15: a 30 ms round trip)
+  --runs N          visitors, one after the other, each in a fresh profile (default 1)
+  --fight S         seconds of fight before the first visitor comes (default 20)
+  --stay S          seconds a visitor stays after its promotion, or after its first stream frame when it is not promoted (default 5)
+  --env K=V         another WOTM_* switch on the visitor's address (repeatable; web/pageenv.js decides which reach the game)
+  --page-arg K=V    another page address parameter (repeatable; e.g. WOTM_STREAMFIRST=0)
+  --timeout S       give up on a visitor after S seconds (default 180)
+  --out <dir>       logs, the visitors' page logs and results.json (default a temporary folder)
+  --json            print results.json's content instead of the table
+A visitor opens the site's entry page in a fresh profile, presses Join global world as soon as it shows (its name typed at once), and
+is timed from the navigation: page usable, wasm downloaded, MATCH, runtime start, the game's "[boot] ready", the first
+stream frame and the promotion. The bytes over its line by each mark come from the throttling proxy (site and WebSockets apart).
+Local only: Caddy with the deploy owner's Caddyfile over HTTPS (HTTP/2; /lobby and /match go to the server, as on the site), a wotm_server --world --world-bots --server-clock --thin-stream with its copy.
+Headless and muted; the copy runs hidden and silent.`;
+
+const args = process.argv.slice(2);
+if (args.includes('-h') || args.includes('--help')) { console.log(HELP); process.exit(0); }
+const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
+const many = (name) => args.flatMap((a, i) => (args[i - 1] === `--${name}` ? [a] : []));
+const dist = resolve(opt('dist', join(REPO, 'runtime/web_dist')));
+const data = resolve(opt('data', join(REPO, 'runtime/prod_site/data')));
+const runtime = resolve(opt('runtime', join(REPO, 'runtime')));
+const serverExe = resolve(opt('server', join(REPO, 'native/net/build/wotm_server')));
+const browserName = opt('browser', 'chromium');
+if (!['chromium', 'firefox'].includes(browserName)) { console.error(HELP); process.exit(2); }
+const mbps = Number(opt('mbps', '20')), delayMs = Number(opt('delay', '15'));
+const runs = Number(opt('runs', '1')), fightSecs = Number(opt('fight', '20')), staySecs = Number(opt('stay', '5'));
+const timeoutSecs = Number(opt('timeout', '180'));
+const query = ['world=1', ...many('page-arg'), ...many('env')].join('&');
+const out = resolve(opt('out', mkdtempSync(join(tmpdir(), 'join-probe-'))));
+mkdirSync(join(out, 'diag'), { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MiB = (n) => (n / (1 << 20)).toFixed(1);
+
+const boot = JSON.parse(readFileSync(join(dist, 'boot_chunks.json'), 'utf8'));
+const match = JSON.parse(readFileSync(join(dist, 'match_chunks.json'), 'utf8'));
+ensureChunks(data);
+const index = JSON.parse(readFileSync(join(data, 'index.json'), 'utf8'));
+{
+  const iso = new Set(boot['game.iso']);
+  for (const list of Object.values(match.stages)) list.forEach((n) => iso.add(n));
+  for (const m of Object.values(match.monsters)) { m.all.forEach((n) => iso.add(n)); m.costumes.flat().forEach((n) => iso.add(n)); }
+  await ensureBrotli(data, { 'game.iso': [...iso], 'SCUS_971.97': boot['SCUS_971.97'] });
+}
+
+const children = [];
+const stopAll = () => { for (const c of children) if (c.exitCode === null) c.kill(); };
+process.on('exit', stopAll);
+const [tcp, ws] = [await freePort(), await freePort()];
+// HTTPS (HTTP/2, as the edge serves the site) with /lobby and /match going to the server, as on the site
+const site = await startProdSite({ dists: [dist], data, outDir: join(out, 'site'), tls: true, sockets: ws });
+const exe = join(runtime, 'build_dev/ps2xRuntime/wotm');
+const serverLog = openSync(join(out, 'server.log'), 'w');
+children.push(spawn(serverExe, ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-bots',
+  '--world-wait', '5', '--server-clock', '--thin-stream', '--diag-dir', join(out, 'diag'), '--sim-exe', exe,
+  '--sim-elf', join(runtime, 'discroot/SCUS_971.97'), '--sim-iso', readFileSync(join(runtime, '.wotm_iso'), 'utf8').trim(), '--sim-log', out],
+{ stdio: ['ignore', serverLog, serverLog] }));
+children.push(spawn('caffeinate', ['-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' }));   // no display wake (hands off)
+const proxy = await startThrottleProxy({ target: { host: '127.0.0.1', port: site.port }, mbps, delayMs });
+
+const pw = await loadPlaywright();
+// Caddy's own certificate: Chromium trusts its key (an ignored certificate error would turn the HTTP cache off), Firefox ignores the error
+const chromium = () => { const o = chromiumOptions({}); return { ...o, args: [...o.args, `--ignore-certificate-errors-spki-list=${site.spki}`] }; };
+const insecureOk = browserName === 'firefox' ? { ignoreHTTPSErrors: true } : {};
+const host = await pw.chromium.launch(chromium());
+const log = (page) => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '');
+const rows = [];
+const lines = [`visitor ${browserName}, line ${mbps ? mbps + ' Mbit/s' : 'no cap'}, ${delayMs * 2} ms round trip; load ${loadavg().map((x) => x.toFixed(1)).join(' ')}`];
+
+async function joinWorld(page, name, monster) {
+  await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
+  await page.fill('#name', name);
+  await page.selectOption('#monster', monster);
+  await page.click('#joinWorld');
+}
+
+// the visitor: a fresh profile over the throttled line, timed from its navigation
+async function visit(n) {
+  const profile = mkdtempSync(join(tmpdir(), 'join-probe-profile-'));
+  const engine = browserName === 'firefox' ? pw.firefox : pw.chromium;
+  const context = await engine.launchPersistentContext(profile, { ...(browserName === 'firefox' ? firefoxOptions({}) : chromium()),
+    viewport: { width: 960, height: 600 }, ...insecureOk });
+  await context.addInitScript(() => {
+    performance.setResourceTimingBufferSize?.(20000);
+    window.__disc = { game: 0, background: 0 };   // the page's disc channel: bytes the game waited for, and the prefetches'
+    new BroadcastChannel('wotlane-disc').onmessage = (e) => {
+      if (typeof e.data === 'number') window.__disc.game += e.data;
+      else if (typeof e.data?.prefetch === 'number') window.__disc.background += e.data.prefetch;
+    };
+  });
+  const page = context.pages()[0] ?? await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const before = proxy.stats().bytesDown;
+  const bytesNow = () => proxy.stats().bytesDown - before;
+  const seen = [];   // [probe ms since navigation, log line] as each line first shows
+  const samples = [];   // [probe ms since navigation, bytes over the line]
+  const at = {};   // probe-side marks: ms since navigation and the bytes by then
+  const mark = (k, t) => { if (at[k] === undefined) at[k] = { t, bytes: bytesNow() }; };
+  const t0 = Date.now();
+  const nav = page.goto(`https://localhost:${proxy.port}/?${query}`, { timeout: timeoutSecs * 1000 });
+  let clicked = false, count = 0, endAt = Infinity;
+  while (Date.now() - t0 < timeoutSecs * 1000 && Date.now() < endAt) {
+    const s = await page.evaluate(() => {
+      const b = document.getElementById('joinWorld');
+      return { lines: window.wotmLog || [], front: !!document.getElementById('monster')?.options.length,
+        button: !!b && !b.hidden && b.offsetParent !== null, started: !!window.Module };
+    }).catch(() => null);
+    const t = Date.now() - t0;
+    samples.push([t, bytesNow()]);
+    if (s) {
+      for (; count < s.lines.length; ++count) seen.push([t, s.lines[count]]);
+      if (s.front) mark('front', t);
+      if (s.started) mark('match', t);
+      if (s.button && !clicked) { clicked = true; mark('button', t); joinWorld(page, `V${n}`, '1').then(() => mark('click', Date.now() - t0), (e) => errors.push(e.message)); }
+      const text = s.lines.join('\n');
+      if (/\[thin\] stream-first: first frame/.test(text)) mark('firstFrame', t);
+      if (/\[dropin\] stream-first: promoted/.test(text)) mark('promoted', t);
+      if (at.promoted && endAt === Infinity) endAt = Date.now() + staySecs * 1000;
+    }
+    await sleep(100);
+  }
+  await nav.catch(() => {});
+  const perf = await page.evaluate(() => ({
+    nav: performance.getEntriesByType('navigation').map((e) => ({ responseEnd: e.responseEnd, domContentLoaded: e.domContentLoadedEventEnd, load: e.loadEventEnd }))[0],
+    resources: performance.getEntriesByType('resource').map((e) => ({ name: e.name, start: e.startTime, end: e.responseEnd, size: e.encodedBodySize, transfer: e.transferSize })),
+    disc: window.__disc,
+  })).catch(() => null);
+  writeFileSync(join(out, `visitor${n}.log`), seen.map(([t, l]) => `${(t / 1000).toFixed(2).padStart(7)} ${l}`).join('\n') + '\n');
+  await context.close();
+  rmSync(profile, { recursive: true, force: true });
+  const marks = joinMarks({ seen, samples, at, perf, kind: (url) => chunkKind(url, { boot, match, index }) });
+  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), errors, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
+}
+
+try {
+  const member = await (await host.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  await member.goto(`https://localhost:${site.port}/?world=1&thin=1`, { timeout: 120000 });
+  await joinWorld(member, 'Keeper', '3');
+  const until = Date.now() + 180000;
+  while (Date.now() < until && !/\[thin\] (stream-first: first frame|frame \d+)|\[net\] start/.test(await log(member))) await sleep(1000);
+  if (Date.now() >= until) throw new Error('the member that keeps the fight going never saw it start');
+  await sleep(fightSecs * 1000);
+  for (let n = 1; n <= runs; ++n) await visit(n);
+} catch (e) {
+  lines.push(`error: ${e.stack || e.message}`);
+  process.exitCode = 1;
+} finally {
+  await host.close().catch(() => {});
+  await proxy.stop();
+  await site.stop();
+  stopAll();
+}
+writeFileSync(join(out, 'results.json'), JSON.stringify({ mbps, delayMs, browser: browserName, rows }, null, 2) + '\n');
+if (args.includes('--json')) console.log(JSON.stringify(rows, null, 2));
+else {
+  const f = (m) => (m ? `${(m.t / 1000).toFixed(1).padStart(5)} s ${MiB(m.bytes).padStart(5)} MiB` : "      n/a");
+  lines.push('mark (s since navigation, MiB over the line by then: site and WebSockets)');
+  for (const r of rows) {
+    lines.push(`visitor ${r.n}:`);
+    for (const k of ['html', 'front', 'button', 'click', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted'])
+      lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
+    lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
+    lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
+  }
+  lines.push(`logs: ${out}`);
+  console.log(lines.join('\n'));
+}

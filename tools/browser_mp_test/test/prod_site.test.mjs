@@ -20,6 +20,15 @@ test('the local Caddyfile keeps the deploy owner rules for builds and chunks', {
   assert.doesNotMatch(text, /\nwww\./);
 });
 
+test('with tls the local site is HTTPS on localhost (HTTP/2, as the edge serves it) and sends /lobby and /match to the given server', { skip: !haveCoord }, () => {
+  const text = localCaddyfile(18081, { tls: true, sockets: 17790 });
+  assert.match(text, /\nhttps:\/\/localhost:18081 \{\n\ttls internal\n/);
+  assert.doesNotMatch(text, /\n:18081 \{/);
+  assert.match(text, /reverse_proxy 127\.0\.0\.1:17790 \{/);
+  assert.doesNotMatch(text, /127\.0\.0\.1:7780/);
+  assert.match(text, /skip_install_trust/);
+});
+
 test('a later deploy keeps the wasm and has another page id the entry page opens', () => {
   const dir = mkdtempSync(join(tmpdir(), 'prod_site_test-'));
   try {
