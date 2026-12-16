@@ -904,3 +904,20 @@ test('a refused SET voice= answers the SET, not the voice errors', async () => {
   ws.reply('ERROR voice is off in this lobby');
   assert.deepEqual(voiceErrors, ['voice is off in this lobby']);
 });
+
+test('a page with the 128 MB build says ram=128 in its HELLO, and a MATCH on a big map (bigmap=1) asks the game for it (WOTM_BIGMAP)', async () => {
+  const { helloRam } = await import('./lobby.js');
+  assert.equal(helloRam({ wasm: 'aa', big: { wasm: 'bb', ram: 128 } }), 128);
+  assert.equal(helloRam({ wasm: 'aa' }), 0);   // only the 64 MB build: unsaid, which the server takes as 64
+  assert.equal(helloRam(undefined), 0);
+  const ws = new FakeSocket();
+  new LobbyClient(ws, 'wl-1', { thin: true, ram: 128 });
+  ws.open();
+  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} thin=1 ram=128`);
+  const plain = new FakeSocket();
+  new LobbyClient(plain, 'wl-1', { ram: 0 });
+  plain.open();
+  assert.equal(plain.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE}`);
+  assert.equal(matchEnv(parseLine(MATCH_LINE + ' bigmap=1').fields, 'wss://example.org/match').WOTM_BIGMAP, '1');
+  assert.equal('WOTM_BIGMAP' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
+});

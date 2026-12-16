@@ -23,6 +23,7 @@
 // WOTM_LEVELPATCH_SHALLOW=1: shallow copies (diagnostic). WOTM_LEVELPATCH_DUMP=<path>: after a patch, the image to <path> and the
 // arena to <path>.arena.
 #include "wotm_levelpatch.hpp"
+#include "wotm_levelsig.hpp"
 #include <atomic>
 #include <fstream>
 #include <mutex>
@@ -74,6 +75,10 @@ void readEnv()
 
 uint32_t arenaTop() { return g_arenaTop; }
 uint32_t arenaBase() { return g_arena; }
+// the last stage load's signature (wotm_levelsig.hpp), taken right after its level patch (or where it would go): the server's copy sends
+// it with each streamed frame and a thin client compares it with its own (wotm_thin.inc). 0 before the first stage load
+std::atomic<uint64_t> g_levelSig{0};
+uint64_t levelSignature() { return g_levelSig.load(); }
 
 // The child of `dir` named `name` without regard to case, a folder or a regular file as `folder` says (empty when there is none).
 // Two that differ only in case (a case-sensitive file system: Linux, the browser's) give the greatest name, so every PC picks the same
@@ -142,7 +147,15 @@ void dump(const uint8_t *rdram, uint32_t imageSize)
 
 // The stage's dbInitDb: applies LEVELS/<stage>.JSON when a mod has it. `loadEnd` is where the stage's files end (0: unknown);
 // `imageSize` the inflated image's size (for the dump). True when a patch was applied (the map creator then stays out).
+bool applyPatch(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32_t imageSize);
+// The stage's dbInitDb: applyPatch, then the load's signature (every load, with a patch or without)
 bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32_t imageSize)
+{
+    const bool applied = applyPatch(rdram, stage, loadEnd, imageSize);
+    g_levelSig.store(wotm::levelsig::of(rdram, PS2_RAM_SIZE, g_arena, g_arenaTop));
+    return applied;
+}
+bool applyPatch(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32_t imageSize)
 {
     g_loads.fetch_add(1);
     g_wotmLevelReloadKey.store(false);

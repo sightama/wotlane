@@ -46,6 +46,7 @@
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
 #include "wotm_levelpatch.hpp"
+#include "wotm_levelsig.hpp"
 #include "wotm_levelreload.hpp"
 #include "runtime/wotm_stages.h"
 #include "wotm_zip.hpp"
@@ -13528,6 +13529,35 @@ TEST(bigfight_the_drawing_reads_the_retail_files_and_a_big_fights_32_file_table)
         CHECK(fv.nameChar(19, 0) == 'z');
         CHECK(fv.max(1, 0) == 0x1234);
     }
+}
+
+// The level a thin client draws against must be the copy's (docs/investigacoes/2026-12-16/supermap-thin-client): a signature of the
+// loaded file table and the level patch's arena right after the patch, the same for the same load and different when a file's place,
+// the arena's range or one of its bytes differs
+TEST(levelsig_tells_a_different_load_or_arena_apart)
+{
+    auto ram = bigfightRam();
+    wr32v(ram, bf::kRetailFiles + 0x3C, 0xA00000);   // ngpAddr[0], ngpAddr[1]
+    wr32v(ram, bf::kRetailFiles + 0x40, 0x1000080);
+    ram[bf::kRetailFiles + 0x74] = 1;                // ngpLoaded
+    const uint32_t arena = wotm::levelpatch::kArena;
+    ram[arena] = 7, ram[arena + 100] = 9;
+    const uint32_t size = uint32_t(ram.size());
+    const uint64_t base = wotm::levelsig::of(ram.data(), size, arena, arena + 0x1000);
+    CHECK(base != 0 && base == wotm::levelsig::of(ram.data(), size, arena, arena + 0x1000));
+    CHECK(base != wotm::levelsig::of(ram.data(), size, arena, arena + 0x2000));             // a longer arena
+    CHECK(base != wotm::levelsig::of(ram.data(), size, wotm::levelpatch::kBigArena & (size - 1), (wotm::levelpatch::kBigArena & (size - 1)) + 0x1000));
+    auto other = ram;
+    other[arena + 100] = 8;                                                                  // one byte of the arena
+    CHECK(base != wotm::levelsig::of(other.data(), size, arena, arena + 0x1000));
+    other = ram;
+    wr32v(other, bf::kRetailFiles + 0x40, 0x1000100);                                       // a file's end
+    CHECK(base != wotm::levelsig::of(other.data(), size, arena, arena + 0x1000));
+    other = ram;
+    other[arena + 0x1000] = 5;                                                               // past the arena's top: not the level's
+    CHECK(base == wotm::levelsig::of(other.data(), size, arena, arena + 0x1000));
+    // an arena that does not fit the RAM given is cut at its end, never read past it
+    CHECK(wotm::levelsig::of(ram.data(), size, size - 16, size + 0x1000) == wotm::levelsig::of(ram.data(), size, size - 16, size));
 }
 
 TEST(bigfight_limits)

@@ -20,6 +20,10 @@ void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t
 uint32_t wotmNetSceneSeats();            // the copy: the seats thin spectators follow (bit n: seat n), as the server says
 void wotmThinFinish();                   // below: the recording thread sends what it holds and ends
 bool wotmThinSample();                   // wotm_overrides.cpp: a thin player's pad sample for the next sealed frame, when due
+namespace wotm_levelpatch   // wotm_levelpatch.inc (wotm_overrides.cpp): the last stage load's signature (wotm_levelsig.hpp)
+{
+uint64_t levelSignature();
+}
 // the copy: camera `view`'s orbit this frame and the player it follows (wotm_orbit.inc report); false when the orbit is off
 bool wotmOrbitReport(int view, int &slot, wotm::orbitturn::Report &r);
 // a thin player: the turn of its samples the copy had not run, and the frame of the last one (false: no seat of its own, or not `seat`)
@@ -285,6 +289,7 @@ static uint64_t layout(bool bones)
 {
     auto of = [](bool bones) {
         wotm::scenestream::Shape sh;
+        sh(uint64_t{});   // the level's signature, after the layout (record)
         const wotm::Snapshot s{};
         const wotm::M4 m{};
         wotm::DrawItem d;
@@ -345,7 +350,8 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
         items += v->size();
     const bool bones = bonePalettes();
-    o(kMagic), o(layout(bones));
+    // the level this drawing is against (its files and level patch arena): a client whose own differs draws nothing of it
+    o(kMagic), o(layout(bones)), o(wotm_levelpatch::levelSignature());
     o(static_cast<uint32_t>(pals.list.size()));
     for (const Palette *p : pals.list)
     {
@@ -466,16 +472,23 @@ constexpr size_t kMaxRanges = 15 + 8 * wotm::fxaddr::count;
 // back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
 // false for another build's layout (`otherLayout` then true): its records are not this build's to read
 // `nullFx`: set when the frame carried particles but Particles::shadowRam had no free pool slot
-static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSound &more, bool *otherLayout = nullptr, bool *nullFx = nullptr)
+// `level`: the signature of the level the frame was drawn against (wotm_levelsig.hpp)
+static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSound &more, bool *otherLayout = nullptr, bool *nullFx = nullptr,
+                 uint64_t *level = nullptr)
 {
     In in(bytes);
     uint32_t magic = 0, n = 0;
-    uint64_t shape = 0;
+    uint64_t shape = 0, sig = 0;
     in(magic), in(shape);
     const bool bones = shape == layout(true);
     if (otherLayout)
         *otherLayout = in.ok() && magic == kMagic && shape != layout(false) && !bones;
-    if (magic != kMagic || (shape != layout(false) && !bones) || !count(in, n) || n > kMaxPalettes)
+    if (magic != kMagic || (shape != layout(false) && !bones))
+        return false;
+    in(sig);
+    if (level)
+        *level = sig;
+    if (!count(in, n) || n > kMaxPalettes)
         return false;
     std::vector<std::shared_ptr<Palette>> pals;
     for (uint32_t i = 0; i < n && in.ok(); ++i)
@@ -1182,6 +1195,7 @@ struct Watcher
     double aheadMax = 0, offSum = 0, offMax = 0, mathAzMax = 0, mathElevMax = 0;
     size_t sounds = 0;
     bool saidLayout = false;
+    bool saidLevel = false;
     uint64_t wireAt = 0, unopenedAt = 0, recvAt = 0;
     double bytes = 0, playMs = 0;
     std::chrono::steady_clock::time_point startedAt{}, since{}, soundAt{};
@@ -1234,12 +1248,23 @@ struct Watcher
         wotm::Snapshot s;
         TextAndSound more;
         bool otherLayout = false, fxMissing = false;
-        if (!play(b, s, more, &otherLayout, &fxMissing))
+        uint64_t level = 0;
+        if (!play(b, s, more, &otherLayout, &fxMissing, &level))
         {
             ++bad;
             if (otherLayout && !saidLayout)
                 std::fprintf(stderr, "[thin] the server's frames are in another build's layout: nothing to draw (reload the page)\n");
             saidLayout = saidLayout || otherLayout;
+            return true;
+        }
+        // drawn against another level (other files, another level patch or arena): its nodes are not this client's to draw
+        if (const uint64_t own = wotm_levelpatch::levelSignature(); level && own && level != own)
+        {
+            ++bad;
+            if (!saidLevel)
+                std::fprintf(stderr, "[thin] the server's level differs from this one's (signature %016llx, this one %016llx: its files or "
+                             "level patch): nothing to draw\n", (unsigned long long)level, (unsigned long long)own);
+            saidLevel = true;
             return true;
         }
         if (fxMissing)
