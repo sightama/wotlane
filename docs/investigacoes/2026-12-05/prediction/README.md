@@ -1,5 +1,9 @@
 # Client-side prediction for a server-authoritative wotlane (2026-12-05)
 
+*Dated research record, kept as written on 2026-12-05. The design that followed is the server clock
+(`docs/investigacoes/2026-12-06/server-clock/README.md`) and tier 1 rollback (`docs/investigacoes/2026-12-07/tier1-rollback/README.md`);
+the current behavior is in `docs/ONLINE.md`.*
+
 Lane decided the server runs the game (D4 and D5 in the architecture report, PR #302,
 `docs/investigacoes/2026-12-05/architecture/README.md` on `sightama/architecture-report`) and that a player's own presses must feel
 instant, as in modern shooters: the device predicts, the server corrects. This report asks which kinds of prediction the recompiled PS2
