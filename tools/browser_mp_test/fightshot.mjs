@@ -5,7 +5,8 @@ import { writeFileSync } from 'node:fs';
 import { chromiumOptions, loadPlaywright, muted } from './lib/infra.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/fightshot.mjs <chromium|chrome|firefox|brave> <page url> <png> [secs] [--log <file>]
-  page url  a served page (python3 tools/serve_web.py --site <dist> --data <disc folder>), e.g. http://localhost:8080/
+  page url  a served page (python3 tools/serve_web.py --site <dist> --data <disc folder>), e.g. http://localhost:8080/; a WOTM_MATCH, WOTM_AIVSAI or PS2X_STATS
+            in it stays (default 3,1,1, 1 and 1: Togera against Congar, AI against AI)
   png       where the screenshot goes
   secs      how long the fight runs before the screenshot (default 15)
   --log     writes the page's whole log there
@@ -20,7 +21,7 @@ const [which, url, png, secs = '15'] = args;
 if (!['chromium', 'chrome', 'firefox', 'brave'].includes(which) || !url || !png || !(Number(secs) >= 0)) { console.error(USAGE); process.exit(2); }
 
 const fight = new URL(url);
-for (const [k, v] of [['WOTM_MATCH', '3,1,1'], ['WOTM_AIVSAI', '1'], ['PS2X_STATS', '1']]) fight.searchParams.set(k, v);
+for (const [k, v] of [['WOTM_MATCH', '3,1,1'], ['WOTM_AIVSAI', '1'], ['PS2X_STATS', '1']]) if (!fight.searchParams.has(k)) fight.searchParams.set(k, v);
 
 const pw = await loadPlaywright();
 const browser = which === 'firefox' ? await pw.firefox.launch(muted('firefox', { headless: true }))
