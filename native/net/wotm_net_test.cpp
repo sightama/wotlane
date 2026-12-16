@@ -6855,6 +6855,101 @@ namespace
         return "";
     }
 
+
+    // ---- big-map stages and the RAM of each client's game (docs/investigacoes/2026-12-16/supermap-phase2-arena): only a 128 MB game
+    // loads a stage whose level patch asks for the big map; a 64 MB one (every player's today) is refused it
+
+    TEST(bigmap_stage_list_and_a_hellos_ram)
+    {
+        namespace ws = wotm::worldstages;
+        std::vector<std::string> big;
+        CHECK(ws::parseBigMapList("", big) && big.empty());            // none: the default
+        CHECK(ws::parseBigMapList("9", big) && big == std::vector<std::string>{"9"});   // one is enough here
+        CHECK(ws::parseBigMapList("4,1", big) && big.size() == 2);
+        CHECK(!ws::parseBigMapList("4,4", big) && !ws::parseBigMapList("x", big) && !ws::parseBigMapList("4,,1", big));
+        CHECK(ws::isBigMap(big, "4") && !ws::isBigMap(big, "9"));
+        CHECK(ws::ramOf("") == 64 && ws::ramOf("64") == 64 && ws::ramOf("128") == 128);
+        CHECK(ws::ramOf("12x") == 64 && ws::ramOf("99999") == 64 && ws::ramOf("0") == 64);   // not a size: the 64 MB every build had
+        CHECK(!ws::playsBigMaps(64) && ws::playsBigMaps(128) && ws::playsBigMaps(256));
+    }
+
+    TEST(bigmap_world_city_skips_a_big_map_nobody_can_play)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"9", "4", "1"}, big = {"4"};
+        CHECK(ws::playable(list, big, "9", false) == "9");   // no big map: as it is
+        CHECK(ws::playable(list, big, "4", false) == "1");   // the next in the rotation that is none
+        CHECK(ws::playable(list, big, "4", true) == "4");    // someone can play it
+        CHECK(ws::playable(list, {"9", "4", "1"}, "4", false) == "4");   // every city a big map: nothing better to pick
+        CHECK(ws::bigMapRefusal("4", true).rfind("bigmap-ram ", 0) == 0);
+        CHECK(ws::bigMapRefusal("4", false).find("stage 4") != std::string::npos);
+    }
+
+    // a world that starts on a big-map city, and a 64 MB player (no ram= in its HELLO) joins: nobody there can play it, so the world
+    // moves to the next city that is none before its fight starts
+    TEST(bigmap_world_moves_off_a_big_map_city_for_a_64_mb_player)
+    {
+        ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: starts on 9
+        cfg.bigMapStages = "9";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+        CHECK(worldMatch(a).at("stage") == "4");
+    }
+
+    // a 128 MB game plays the big-map city; a 64 MB one that comes while it is there is refused, with the reason
+    TEST(bigmap_world_refuses_a_64_mb_player_while_a_128_mb_one_plays_a_big_map)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        LineSocket b;
+        const std::string refused = joinWorld(b, cfg.port, "Bia", 4);
+        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("128 MB") != std::string::npos);
+    }
+
+    // the rotation and the vote never land on a big-map city when nobody in the world can play it
+    TEST(bigmap_world_rotation_skips_a_big_map_city_nobody_can_play)
+    {
+        ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: 9 is followed by 4
+        cfg.bigMapStages = "4";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "9");
+        const std::string ended = linesUntil(a, "LEFT WRLD");
+        CHECK(ended.find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
+    }
+
+    // a lobby: its owner can't pick a big-map stage while a member's game is 64 MB, and a 64 MB player can't join a lobby on one
+    TEST(bigmap_lobby_refuses_a_big_map_stage_to_64_mb_members)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.bigMapStages = "4";
+        RunningServer rs(cfg);
+        LineSocket host;
+        hello(host, cfg.port);
+        const std::string code = createLobby(host, "Lob", "Ana", 3);
+        CHECK(!code.empty());
+        host.sendLine("SET stage=4");
+        const std::string set = readUntil(host, "ERROR");
+        CHECK(set.rfind("ERROR bigmap-ram ", 0) == 0 && set.find("stage 4") != std::string::npos);
+        LineSocket big;
+        hello(big, cfg.port, "b1", "ram=128");
+        const std::string code2 = createLobby(big, "Big", "Bia", 4);
+        big.sendLine("SET stage=4");
+        CHECK(!linesUntil(big, "SETTINGS " + code2 + " stage=4").empty());   // a 128 MB owner may
+        LineSocket small;
+        hello(small, cfg.port);
+        small.sendLine("JOIN " + code2 + " Cai 5");
+        CHECK(readUntil(small, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+
     TEST(world_rotates_to_the_next_city_and_sends_everyone_back_to_wait)
     {
         ServerConfig cfg = rotatingWorldConfig();

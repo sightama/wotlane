@@ -48,6 +48,18 @@ test('"lobby is in a match; change monster" and "wait for it to end" are told ap
   assert.match(friendlyError('lobby is in a match; wait for it to end'), /Wait for it to end/);
 });
 
+test('a big-map stage this game can\'t load reads as a plain sentence, in the world and in a lobby', () => {
+  // native/net/wotm_world_stages.hpp bigMapRefusal
+  const world = 'bigmap-ram this world\'s city, stage 9, is a big map, which only a game with 128 MB of RAM can load (this one has 64); ' +
+    'the world moves to another city when nobody can play it: try again later';
+  const lobby = 'bigmap-ram stage 4 is a big map, which only a game with 128 MB of RAM can load (this one has 64); pick another stage';
+  assert.match(friendlyError(world), /big map/i);
+  assert.match(friendlyError(world), /try again/i);
+  assert.match(friendlyError(lobby), /big map/i);
+  assert.match(friendlyError(lobby), /another stage/i);
+  assert.doesNotMatch(friendlyError(lobby), /bigmap-ram/);
+});
+
 test('the global world\'s refusals read as plain sentences', () => {
   assert.match(friendlyError('world-full all 8 places in the world are taken'), /world is full/i);
   assert.match(friendlyError('world-busy a fight is on (3/8); joining mid-fight is not possible yet'), /fight is on/i);

@@ -198,6 +198,11 @@ namespace wotm_net
                 cfg_.announceEveryMs / 1000);
             announcer_ = std::thread([this] { announceLoop(); });
         }
+        if (!wotm::worldstages::parseBigMapList(cfg_.bigMapStages, bigMapList_))
+        {
+            err = "--bigmap-stages \"" + cfg_.bigMapStages + "\": stock stage numbers, none twice, like 4,9";
+            return false;
+        }
         if (cfg_.world)
         {
             if (!wotm::worldstages::parseList(cfg_.worldStages, worldList_))
@@ -560,6 +565,7 @@ namespace wotm_net
             c.promote = proto::keyValues(w)["promote"] == "1";               // [promote=1]: runs the game, may join a fight on the stream
             c.demote = proto::keyValues(w)["demote"] == "1";                 // [demote=1]: behind the clock, it switches to the stream
             c.repair = proto::keyValues(w)["repair"] == "1";                 // [repair=1]: its game can load the copy's state mid-fight
+            c.ramMb = wotm::worldstages::ramOf(proto::keyValues(w)["ram"]);   // [ram=<MB>]: its game's RAM (big-map stages need 128)
             // [country=<XX>] [path=direct|proxied|fallback]: a page on the direct hostname has no Cloudflare header, so it says its own country
             // (Cloudflare's cdn-cgi/trace) and which path it took; the header wins over the claim
             if (c.country.empty())
@@ -832,6 +838,8 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR name already taken in the lobby"));
         if (!l.watch)
             return void(c.link->sendLine("ERROR watch-off the lobby's owner turned watching off"));
+        if (bigMapRefused(c, l.stage))   // a watcher loads the stage too
+            return void(c.link->sendLine("ERROR " + wotm::worldstages::bigMapRefusal(l.stage, l.world, c.ramMb)));
         // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4) can send; a thin
         // spectator needs none
         const bool midFight = l.match && l.match->started;
@@ -1783,10 +1791,39 @@ namespace wotm_net
         return {};
     }
 
+    bool Server::bigMapRefused(const Conn &c, const std::string &stage) const
+    {
+        return wotm::worldstages::isBigMap(bigMapList_, stage) && !wotm::worldstages::playsBigMaps(c.ramMb);
+    }
+
+    bool Server::anyPlaysBigMaps(const Lobby &l) const
+    {
+        return std::any_of(l.members.begin(), l.members.end(),
+                           [&](int m) { return wotm::worldstages::playsBigMaps(conns_[static_cast<size_t>(m)]->ramMb); });
+    }
+
+    std::string Server::worldStageFor(const Lobby &l, const std::string &stage) const
+    {
+        return wotm::worldstages::playable(worldList_, bigMapList_, stage, anyPlaysBigMaps(l));
+    }
+
     std::string Server::admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats)
     {
         if (const std::string banned = banError(l, c, name); !banned.empty())
             return banned;
+        // a world waiting on a big-map city that nobody there can play moves off it for a client that can't either, before its fight
+        if (l.world && !l.match && bigMapRefused(c, l.stage) && !anyPlaysBigMaps(l))
+        {
+            const std::string to = worldStageFor(l, l.stage);
+            if (to != l.stage)
+            {
+                log("lobby %s: stage %s is a big map nobody here can play; the world moves to stage %s", l.code.c_str(), l.stage.c_str(), to.c_str());
+                l.stage = to;
+                sendSettings(static_cast<int>(&l - lobbies_.data()));
+            }
+        }
+        if (bigMapRefused(c, l.stage))
+            return "ERROR " + wotm::worldstages::bigMapRefusal(l.stage, l.world, c.ramMb);
         if (l.world)
         {
             // the codes after ERROR are what the page tells apart: a full world and a fight that takes no one in yet
@@ -2048,7 +2085,7 @@ namespace wotm_net
                 {
                     wotm::worldstages::Vote votes = l.worldVote;
                     votes.retain([&](int ci) { return std::find(l.members.begin(), l.members.end(), ci) != l.members.end(); });
-                    l.stage = votes.winner(worldList_, l.stage);
+                    l.stage = worldStageFor(l, votes.winner(worldList_, l.stage));
                     l.worldEndsAt = {};
                     l.worldVote.clear();
                 }
@@ -2195,7 +2232,7 @@ namespace wotm_net
         Lobby &l = lobbies_[static_cast<size_t>(li)];
         wotm::worldstages::Vote votes = l.worldVote;
         votes.retain([&](int ci) { return std::find(l.members.begin(), l.members.end(), ci) != l.members.end(); });
-        const std::string next = votes.winner(worldList_, l.stage);
+        const std::string next = worldStageFor(l, votes.winner(worldList_, l.stage));
         const std::string line = "WORLD " + l.code + " rotating stage=" + l.stage + " next=" + next;
         for (int m : l.members)
             if (conns_[static_cast<size_t>(m)]->wire >= 2)
@@ -2391,6 +2428,11 @@ namespace wotm_net
         if (auto it = kv.find("stage"); it != kv.end() && !proto::validStage(it->second))
             return void(c.link->sendLine("ERROR bad stage \"" + it->second + "\" (a stage number, or a saved map's id: a letter, then a-z, 0-9 "
                                          "and _, up to 16)"));
+        if (auto it = kv.find("stage"); it != kv.end())
+            for (int m : l.members)   // every member must load it: a big map only on 128 MB games
+                if (bigMapRefused(*conns_[static_cast<size_t>(m)], it->second))
+                    return void(c.link->sendLine("ERROR " + wotm::worldstages::bigMapRefusal(it->second, false,
+                                                                                             conns_[static_cast<size_t>(m)]->ramMb)));
         if (kv.count("mods"))
             l.mods = wotm::modifiers::format(mods);
         if (auto it = kv.find("stage"); it != kv.end())

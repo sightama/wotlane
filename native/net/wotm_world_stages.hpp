@@ -12,8 +12,8 @@ namespace wotm::worldstages
 // the stock city stages (Midtown Park, Gamblers Gulch, Metro City, Baytown, Tsunopolis, Capitol), in rotation order
 inline constexpr const char *kDefaultCities = "1,2,4,7,9,11";
 
-// "1,4,9": at least two stock stage numbers, none twice (a saved map's files are not on every PC, so no map ids); false leaves `out` alone
-inline bool parseList(const std::string &text, std::vector<std::string> &out)
+// "1,4,9": at least `least` stock stage numbers, none twice (a saved map's files are not on every PC, so no map ids); false leaves `out` alone
+inline bool parseStages(const std::string &text, size_t least, std::vector<std::string> &out)
 {
     std::vector<std::string> list;
     size_t at = 0;
@@ -30,11 +30,13 @@ inline bool parseList(const std::string &text, std::vector<std::string> &out)
         list.push_back(item);
         at = end + 1;
     }
-    if (list.size() < 2)
+    if (list.size() < least)
         return false;
     out = std::move(list);
     return true;
 }
+// the world's rotation: at least two cities (one is no rotation)
+inline bool parseList(const std::string &text, std::vector<std::string> &out) { return parseStages(text, 2, out); }
 
 inline int indexOf(const std::vector<std::string> &list, const std::string &stage)
 {
@@ -111,4 +113,51 @@ public:
 private:
     std::vector<std::pair<int, std::string>> votes_;
 };
+
+// ---- big-map stages (docs/investigacoes/2026-12-16/supermap-phase2-arena): a stage whose level patch asks for the big map loads only in
+// a game with 128 MB of RAM (the server's copy; no player's game has it yet). The server is told which stages these are
+// (--bigmap-stages, tools/bigmap_stages.py reads them from a mods folder) and each client's RAM (HELLO ram=<MB>)
+inline constexpr int kDefaultRamMb = 64, kBigMapRamMb = 128;
+
+// "4,9": stock stage numbers, none twice; "" (none) is fine. False leaves `out` alone
+inline bool parseBigMapList(const std::string &text, std::vector<std::string> &out)
+{
+    if (text.empty())
+        return out.clear(), true;
+    return parseStages(text, 1, out);
+}
+
+inline bool isBigMap(const std::vector<std::string> &big, const std::string &stage) { return indexOf(big, stage) >= 0; }
+
+// a HELLO's ram=<MB>, the guest RAM of the client's game; anything else (none: every build before it) is the 64 MB they all had
+inline int ramOf(const std::string &v)
+{
+    if (v.empty() || v.size() > 4 || !std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        return kDefaultRamMb;
+    const int mb = std::stoi(v);
+    return mb >= 16 && mb <= 4096 ? mb : kDefaultRamMb;
+}
+inline bool playsBigMaps(int ramMb) { return ramMb >= kBigMapRamMb; }
+
+// The city a world plays instead of `stage`: `stage` when it is no big map or someone there can play one (`bigOk`), else the first after it
+// in the rotation that is no big map (`stage` itself when every city is one)
+inline std::string playable(const std::vector<std::string> &list, const std::vector<std::string> &big, const std::string &stage, bool bigOk)
+{
+    if (bigOk || !isBigMap(big, stage))
+        return stage;
+    std::string s = stage;
+    for (size_t step = 0; step < list.size(); ++step)
+        if (!isBigMap(big, s = nextInRotation(list, s)))
+            return s;
+    return stage;
+}
+
+// The refusal a game with `ramMb` gets for a big-map stage, after "ERROR " (the page tells "bigmap-ram" apart): in the world, or a lobby
+inline std::string bigMapRefusal(const std::string &stage, bool world, int ramMb = kDefaultRamMb)
+{
+    return "bigmap-ram " + std::string(world ? "this world's city, stage " + stage + ", is" : "stage " + stage + " is") +
+           " a big map, which only a game with " + std::to_string(kBigMapRamMb) + " MB of RAM can load (this one has " +
+           std::to_string(ramMb) + "); " + (world ? "the world moves to another city when nobody can play it: try again later"
+                                                           : "pick another stage");
+}
 }
