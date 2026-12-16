@@ -3188,7 +3188,7 @@ namespace wotm_net
         Slot s;
         s.watcher = true;
         s.referee = !midFight;
-        s.lateCopy = s.joiner = midFight;
+        s.lateCopy = s.joiner = s.memberState = midFight;
         s.token = newToken();
         s.name = "(server)";   // no player can take it: names are letters, digits, _ and - (proto::cleanName)
         s.reservedAt = Clock::now();
@@ -4218,7 +4218,7 @@ namespace wotm_net
                 if (proto::decode(data, part))
                     onSnapshotPart(*m, kRefereeDonor, part);
             }
-            else if (t == proto::Type::Score && r->referee)   // the only kills and deaths the server hears
+            else if (t == proto::Type::Score && r->referee && !r->memberState)   // the only kills and deaths the server hears
             {
                 proto::Score s;
                 if (proto::decode(data, s))

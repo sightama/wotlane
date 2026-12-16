@@ -293,6 +293,9 @@ namespace wotm_net
             // watcher joining mid-fight does, and becomes the referee (`referee`, Match::referee) once kJoinerChecks of its hashes
             // close to the room's newest held the room's (Server::checkWatcher)
             bool lateCopy = false;
+            // the copy's state came from a member (lateCopy, kept once it referees): its Score is never heard, since its kills and
+            // deaths grew from what a lone member could have made up
+            bool memberState = false;
             // a thin spectator (ServerConfig::thinStream): it gets the copy's drawing of the seat it follows (sceneSeat; seat 0's until
             // the copy draws that one), never inputs (its `need` stays kNoFrame, so it holds no input back and is never behind), and no
             // state. sceneOut: the frame of drawing going to it, packed against the one it got before of the same seat (scenePack, of

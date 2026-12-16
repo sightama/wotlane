@@ -10090,6 +10090,10 @@ namespace
         CHECK(readDiagDir(dir / "diag").find("donors=(server)") != std::string::npos);
         const uint32_t f = std::min(ana->frame.load(), copy->frame.load()) - 10u;
         CHECK(copy->inputsOf(f) == ana->inputsOf(f));
+        // its kills and deaths are never heard: they grew from a member's state, which a lone member could have made up
+        copy->client.sendScore(f, {5, 0, 0, 0, 0, 0, 0, 0}, {0, 5, 0, 0, 0, 0, 0, 0});
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(readDiagDir(dir / "diag").find("event=score") == std::string::npos);
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
