@@ -3210,7 +3210,9 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         runtime.registerFunction(kEmitMatrices, &emitMatricesGuarded);
     if ((g_origParticleEmit = runtime.lookupFunction(kParticleEmit)))
         runtime.registerFunction(kParticleEmit, &particleEmitGuarded);
-    if ((g_origObjectCull = runtime.lookupFunction(kObjectCull)))   // shadow packets past their 16 KB (dense stages)
+    if (const char *g = std::getenv("WOTM_SHADOWGUARD"); g && g[0] == '0')   // shadow packets past their 16 KB (dense stages)
+        std::fprintf(stderr, "[wotm] shadow packet guard off (WOTM_SHADOWGUARD=0): psObjectCull runs as on the PS2\n");
+    else if ((g_origObjectCull = runtime.lookupFunction(kObjectCull)))
         runtime.registerFunction(kObjectCull, &objectCullGuarded);
     if ((g_origLosCs = runtime.lookupFunction(kLosCs)) && (g_origMathfRand = runtime.lookupFunction(kMathfRand)))   // chain lightning with 8
     {

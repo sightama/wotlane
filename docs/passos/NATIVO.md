@@ -771,6 +771,7 @@ The table is checked against the code by `python tools/wotm_env.py` (lists what 
 | `WOTM_FXLIVE=1` | particles read from live RAM at presentation time (without the snapshot's shadow copy, `Particles::shadowRam`): to compare the quad at the origin of Magmo's impact |
 | `WOTM_VU1CHECK_FXSHADOW=1` | in the replay (`tools\vu1cmp.ps1`), the native particles come from the shadow copy (`Particles::shadowRam`), as in the live window, and not from the whole RAM: reproduces, without playing, what disappears on pause |
 | `WOTM_SHADOWANYCS=1` | projected shadow onto objects of any `_cs` (without the `psObjectCull` rule) |
+| `WOTM_SHADOWGUARD=0` | turns off the guard on `psObjectCull` ("Shadow packets", above): the retail shadow packets may run past their 16 KB again, as on the PS2; in the config hash. `sh tools/shadowpkt_synctest.sh --mods <folder>` runs the synctest on a dense fight with it off and on |
 | `WOTM_SHADOWLOG=1` | per shadow blocker: objects that cast (node, bits, LOD, position) and that receive, and the silhouette in `shadow_<n>.png` in the current directory |
 | `WOTM_SHADOWPULL=<f>` | fraction of the distance to the eye by which the shadow vertex is pulled so it does not fight with the receiver (default 0.002, cap 1000 × f = 2) |
 | `WOTM_FXLIST=1`, `WOTM_FXDUMP=<prefixo>` | lists particle systems / writes their textures (`tools/fx.py` gives names) |
