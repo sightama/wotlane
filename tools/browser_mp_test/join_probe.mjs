@@ -22,6 +22,11 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --runs N          visitors, one after the other, each in a fresh profile (default 1)
   --fight S         seconds of fight before the first visitor comes (default 20)
   --stay S          seconds a visitor stays after its promotion, or after its first stream frame when it is not promoted (default 5)
+  --dwell S         seconds a visitor stays on the front panel before it presses Join (default 0: at once), as a player who reads it
+  --no-keeper       no member keeps a fight going: the visitor joins an empty world, whose fight starts with it after --world-wait
+  --world-wait S    the world's countdown before a fight (default 5)
+  --until runtime   end a visit at the runtime's start (the page's downloads and the wasm), not at its promotion
+  --server-arg A    one more wotm_server argument (repeatable: --server-arg --bigmap-stages --server-arg 9)
   --env K=V         another WOTM_* switch on the visitor's address (repeatable; web/pageenv.js decides which reach the game)
   --page-arg K=V    another page address parameter (repeatable; e.g. WOTM_STREAMFIRST=0)
   --timeout S       give up on a visitor after S seconds (default 180)
@@ -46,6 +51,8 @@ if (!['chromium', 'firefox'].includes(browserName)) { console.error(HELP); proce
 const mbps = Number(opt('mbps', '20')), delayMs = Number(opt('delay', '15'));
 const runs = Number(opt('runs', '1')), fightSecs = Number(opt('fight', '20')), staySecs = Number(opt('stay', '5'));
 const timeoutSecs = Number(opt('timeout', '180'));
+const dwellSecs = Number(opt('dwell', '0')), worldWait = opt('world-wait', '5'), keeper = !args.includes('--no-keeper');
+const untilRuntime = opt('until', '') === 'runtime';
 const query = ['world=1', ...many('page-arg'), ...many('env')].join('&');
 const out = resolve(opt('out', mkdtempSync(join(tmpdir(), 'join-probe-'))));
 mkdirSync(join(out, 'diag'), { recursive: true });
@@ -72,8 +79,9 @@ const site = await startProdSite({ dists: [dist], data, outDir: join(out, 'site'
 const exe = join(runtime, 'build_dev/ps2xRuntime/wotm');
 const serverLog = openSync(join(out, 'server.log'), 'w');
 children.push(spawn(serverExe, ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-bots',
-  '--world-wait', '5', '--server-clock', '--thin-stream', '--diag-dir', join(out, 'diag'), '--sim-exe', exe,
-  '--sim-elf', join(runtime, 'discroot/SCUS_971.97'), '--sim-iso', readFileSync(join(runtime, '.wotm_iso'), 'utf8').trim(), '--sim-log', out],
+  '--world-wait', worldWait, '--server-clock', '--thin-stream', '--diag-dir', join(out, 'diag'), '--sim-exe', exe,
+  '--sim-elf', join(runtime, 'discroot/SCUS_971.97'), '--sim-iso', readFileSync(join(runtime, '.wotm_iso'), 'utf8').trim(), '--sim-log', out,
+  ...many('server-arg')],
 { stdio: ['ignore', serverLog, serverLog] }));
 children.push(spawn('caffeinate', ['-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' }));   // no display wake (hands off)
 const proxy = await startThrottleProxy({ target: { host: '127.0.0.1', port: site.port }, mbps, delayMs });
@@ -132,11 +140,13 @@ async function visit(n) {
       for (; count < s.lines.length; ++count) seen.push([t, s.lines[count]]);
       if (s.front) mark('front', t);
       if (s.started) mark('match', t);
-      if (s.button && !clicked) { clicked = true; mark('button', t); joinWorld(page, `V${n}`, '1').then(() => mark('click', Date.now() - t0), (e) => errors.push(e.message)); }
+      if (s.button) mark('button', t);
+      if (s.button && !clicked && t >= dwellSecs * 1000) { clicked = true; joinWorld(page, `V${n}`, '1').then(() => mark('click', Date.now() - t0), (e) => errors.push(e.message)); }
       const text = s.lines.join('\n');
       if (/\[thin\] stream-first: first frame/.test(text)) mark('firstFrame', t);
       if (/\[dropin\] stream-first: promoted/.test(text)) mark('promoted', t);
       if (at.promoted && endAt === Infinity) endAt = Date.now() + staySecs * 1000;
+      if (untilRuntime && /starting the runtime/.test(text) && endAt === Infinity) endAt = Date.now() + 500;
     }
     await sleep(100);
   }
@@ -154,13 +164,15 @@ async function visit(n) {
 }
 
 try {
-  const member = await (await host.newContext({ viewport: { width: 390, height: 844 } })).newPage();
-  await member.goto(`https://localhost:${site.port}/?world=1&thin=1`, { timeout: 120000 });
-  await joinWorld(member, 'Keeper', '3');
-  const until = Date.now() + 180000;
-  while (Date.now() < until && !/\[thin\] (stream-first: first frame|frame \d+)|\[net\] start/.test(await log(member))) await sleep(1000);
-  if (Date.now() >= until) throw new Error('the member that keeps the fight going never saw it start');
-  await sleep(fightSecs * 1000);
+  if (keeper) {
+    const member = await (await host.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+    await member.goto(`https://localhost:${site.port}/?world=1&thin=1`, { timeout: 120000 });
+    await joinWorld(member, 'Keeper', '3');
+    const until = Date.now() + 180000;
+    while (Date.now() < until && !/\[thin\] (stream-first: first frame|frame \d+)|\[net\] start/.test(await log(member))) await sleep(1000);
+    if (Date.now() >= until) throw new Error('the member that keeps the fight going never saw it start');
+    await sleep(fightSecs * 1000);
+  }
   for (let n = 1; n <= runs; ++n) await visit(n);
 } catch (e) {
   lines.push(`error: ${e.stack || e.message}`);

@@ -4,7 +4,7 @@ import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam } from './lobby.js';
 import { ServerPath, openLobby, openMatchSocket } from './server_path.js';
-import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { bindWorldBots, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -572,6 +572,7 @@ function showWorldButton(lobbies) {
 function showLobbyList(lobbies) {
   $('lobbyList').inert = false;
   showWorldButton(lobbies);
+  if (worldOnBigMap(lobbies)) window.wotmWarmBigMap?.();   // the world plays a big map this page can: its 128 MB wasm comes down now (boot.js)
   const rows = withoutWorld(lobbies).map((l) => {
     const { text, joinable } = lobbyRow(l);
     const li = document.createElement('li');

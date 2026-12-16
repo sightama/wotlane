@@ -82,12 +82,13 @@ export function lobbySocketUrl(location, path) {
 }
 
 // LOBBY <code> <waiting|playing> <n>/<max> <open|locked> <lobby> <owner> <names,... or -> [bots=0] [watching=<n>] (the watchers, wire level 5)
+// [bigmap=1] (the world on a big-map city, to a page that said ram=128)
 export function parseLobby(parsed) {
   const [code, state, fill, lock, name, host, names = '-'] = parsed.words;
   const [count, max] = fill.split('/').map(Number);
   return { code, playing: state === 'playing', count, max, locked: lock === 'locked', name, host: host === '-' ? '' : host,
     names: names === '-' ? [] : names.split(','), watching: parsed.fields.watching === undefined ? null : Number(parsed.fields.watching),
-    ...(parsed.fields.bots === '0' ? { botsOff: true } : {}) };
+    ...(parsed.fields.bots === '0' ? { botsOff: true } : {}), ...(parsed.fields.bigmap === '1' ? { bigMap: true } : {}) };
 }
 
 // one line of the open-lobby list: what to show, and whether Join can work (this page can't send a password)

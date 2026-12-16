@@ -18,7 +18,9 @@ FFmpeg), builds `wotm` and assembles `<runtime>/web_dist`:
   and the page id (`page`, `tools/page_id.sh`: a hash of both ids and every file of the dist, the build's folder on the site)
 - with `--big`: `big/wotm.js` and `big/wotm.wasm`, the game with 128 MB of guest RAM (`<runtime>/build_web128`, the same size and
   simulation id), and `"big": {"wasm": <its SHA-256>, "ram": 128}` in `version.json`. The page loads it only for a big-map stage
-  (`docs/ONLINE.md`, "Big maps")
+  (`docs/ONLINE.md`, "Big maps"). Its wasm is warmed once: for a big-map match (the 64 MB prefetch stops), or, once the 64 MB
+  prefetch has settled, as soon as the front panel's list says the world plays a big-map city (`LOBBY ... bigmap=1`, `boot.js`
+  `wotmWarmBigMap`), so a player who reads the panel first joins with it in the cache
   (`tools/build_id.py`, the same ids as `build_dev` for the same sources);
 - `mods/`: the repo's enabled mods and `mods/manifest.json` (file list and hash), from `tools/web_mods.py`;
 - `entry.html`: the site's entry page (below).

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, canToggleWorldBots, bindWorldBots, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind } from './world.js';
+import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -318,4 +318,12 @@ test('a fight that took this member out for falling behind rejoins it once a min
   assert.equal(fellBehind(storage, server, 62000).rejoin, true);   // a minute later it may try again
   assert.equal(fellBehind(storage, 'rejected by the server: world-rotating next=4 the world moves to the next city', 200000), null);
   assert.equal(fellBehind(undefined, server, 1000).rejoin, true);   // no storage: it still rejoins (the cap is per tab)
+});
+
+test('the listed world is on a big map only when its LOBBY row says so (the server tells 128 MB pages alone)', () => {
+  const row = (line) => [parseLobby(parseLine(line))];
+  assert.equal(worldOnBigMap(row('LOBBY WRLD playing 1/8 open World - Ana watching=0 bigmap=1')), true);
+  assert.equal(worldOnBigMap(row('LOBBY WRLD playing 1/8 open World - Ana watching=0')), false);
+  assert.equal(worldOnBigMap(row('LOBBY ABCD waiting 1/8 open Fun Bo Bo bigmap=1')), false);   // only the world's row counts
+  assert.equal(worldOnBigMap([]), false);
 });
