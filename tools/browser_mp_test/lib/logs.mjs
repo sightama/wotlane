@@ -62,6 +62,19 @@ export function lastWaits(log) {
   return { frame: NUMBER(m[1]), waits: NUMBER(m[2]), ms: NUMBER(m[3]) };
 }
 
+// A drop-in joiner's page log: `restored` is the "[dropin] restored the state of frame N" line (it loaded a donor's state), `seat` the
+// line that says it plays its seat with its own game, and `how` which way it got there: 'classic' (caught up hidden, then the server
+// seated it: "[dropin] seat N is this player's from frame F") or 'stream-first' (drew the copy's stream first, then promoted:
+// "[dropin] stream-first: promoted at frame F"). Lines without their "<seconds>s " prefix; null where the log has none
+export function dropInSeat(log) {
+  const line = (re) => re.exec(log)?.[0] ?? null;
+  const restored = line(/\[dropin\] restored the state of frame \d+[^\n]*/);
+  const classic = line(/\[dropin\] seat \d+ is this player's from frame \d+[^\n]*/);
+  const stream = line(/\[dropin\] stream-first: promoted at frame \d+[^\n]*/);
+  const seat = restored && (classic ?? stream);
+  return { restored, seat: seat || null, how: seat ? (classic ? 'classic' : 'stream-first') : null };
+}
+
 // every "[match] round N ended" line counts one round
 export function roundsEnded(log) {
   return [...log.matchAll(/\[match\] round \d+ ended/g)].length;
