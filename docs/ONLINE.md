@@ -444,7 +444,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   says its game's RAM in its HELLO (`ram=<MB>`; none means 64). A 64 MB client is refused a big-map stage with `ERROR bigmap-ram ...`,
   which the page shows as a sentence (`web/messages.js`): it can't join or watch a world or lobby on one, and a lobby owner can't pick one
   while a member's game has 64 MB. The world moves off a big-map city nobody in it can play: when such a client joins the waiting world,
-  and when the rotation or the vote would land on one (the next city of the list that is no big map instead). Design:
+  when the rotation or the vote would land on one (the next city of the list that is no big map and not the one being left instead; the
+  vote's tally announces that city as `next`), and at once when a fight on one has no fighter whose game can play it left (a watcher's
+  does not keep it). Design:
   `docs/investigacoes/2026-12-16/supermap-phase2-arena/README.md`.
 - **Idle.** A member or watcher whose name did nothing for `--world-idle` minutes (default 30; 0: never) is taken out with
   `IDLE WRLD <minutes>`, and its page goes back to the choice saying why. Doing something is real input in a fight (a button, a stick

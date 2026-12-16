@@ -6881,6 +6881,8 @@ namespace
         CHECK(ws::playable(list, big, "4", false) == "1");   // the next in the rotation that is none
         CHECK(ws::playable(list, big, "4", true) == "4");    // someone can play it
         CHECK(ws::playable(list, {"9", "4", "1"}, "4", false) == "4");   // every city a big map: nothing better to pick
+        CHECK(ws::playable(list, {"1"}, "1", false, "9") == "4");   // after 1 comes 9, the city being left: the one after
+        CHECK(ws::playable({"9", "1"}, {"1"}, "1", false, "9") == "1");   // nothing else to move to: the winner stays
         CHECK(ws::bigMapRefusal("4", true).rfind("bigmap-ram ", 0) == 0);
         CHECK(ws::bigMapRefusal("4", false).find("stage 4") != std::string::npos);
     }
@@ -6927,6 +6929,68 @@ namespace
     }
 
     // a lobby: its owner can't pick a big-map stage while a member's game is 64 MB, and a 64 MB player can't join a lobby on one
+    // a watcher loads the stage too: a 64 MB game can't watch the world on a big-map city
+    TEST(bigmap_world_refuses_a_64_mb_watcher_on_a_big_map)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        w.sendLine("WATCH WRLD Wes");
+        const std::string refused = readUntil(w, "");
+        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("stage 9") != std::string::npos);
+    }
+
+    // the last 128 MB fighter leaves a fight on a big-map city: the world rotates at once (not at the fight's end, a long wait for the
+    // 64 MB players it refuses), and the next city it announces is the one it plays
+    TEST(bigmap_world_rotates_early_when_no_128_mb_fighter_remains)
+    {
+        ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "9");
+        LineSocket w;   // a 128 MB watcher stays
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "") == "JOINED WRLD");
+        const auto left = std::chrono::steady_clock::now();
+        a.sendLine("LEAVE");
+        const std::string rotated = linesUntil(w, "WORLD WRLD rotating stage=9", 8000);
+        CHECK(rotated.find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
+        CHECK(std::chrono::steady_clock::now() - left < std::chrono::seconds(8));
+        LineSocket b;   // a 64 MB player now joins the world on the city it announced
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
+        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+    }
+
+    // a vote for a big-map city nobody in the world can play: the tally's next, the rotation's next and the city played are the same
+    // normal one
+    TEST(bigmap_world_vote_for_a_big_map_announces_the_city_it_plays)
+    {
+        ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1
+        cfg.worldRotateMs = 2000;
+        cfg.bigMapStages = "1";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "9");
+        CHECK(!linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=1 vote=1").empty());
+        a.sendLine("VOTE 1");
+        const std::string tally = linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=");
+        CHECK(tally.find("next=4") != std::string::npos && tally.find("next=1") == std::string::npos);
+        CHECK(linesUntil(a, "WORLD WRLD rotating stage=9").find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
+        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+    }
+
     TEST(bigmap_lobby_refuses_a_big_map_stage_to_64_mb_members)
     {
         ServerConfig cfg = testConfig();

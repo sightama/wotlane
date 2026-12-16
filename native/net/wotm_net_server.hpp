@@ -614,7 +614,8 @@ namespace wotm_net
         std::vector<std::string> bigMapList_;  // cfg_.bigMapStages, parsed in start()
         bool bigMapRefused(const Conn &c, const std::string &stage) const;   // a big-map stage this client's game can't load
         bool anyPlaysBigMaps(const Lobby &l) const;                          // someone in the lobby has a game that loads big maps
-        std::string worldStageFor(const Lobby &l, const std::string &stage) const;   // the city the world plays instead (big maps)
+        // the city the world plays instead (big maps), never `leaving` (the city a rotation moves off) when there is another
+        std::string worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving = "") const;
         void tickWorld();
         void tickWorldRotation();
         // the world's names and when each last did something (real input in a fight, a chat, vote or monster change; its first join

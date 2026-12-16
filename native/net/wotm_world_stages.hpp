@@ -140,14 +140,15 @@ inline int ramOf(const std::string &v)
 inline bool playsBigMaps(int ramMb) { return ramMb >= kBigMapRamMb; }
 
 // The city a world plays instead of `stage`: `stage` when it is no big map or someone there can play one (`bigOk`), else the first after it
-// in the rotation that is no big map (`stage` itself when every city is one)
-inline std::string playable(const std::vector<std::string> &list, const std::vector<std::string> &big, const std::string &stage, bool bigOk)
+// in the rotation that is no big map and not `leaving` (the city a rotation moves off); `stage` itself when there is none
+inline std::string playable(const std::vector<std::string> &list, const std::vector<std::string> &big, const std::string &stage, bool bigOk,
+                            const std::string &leaving = "")
 {
     if (bigOk || !isBigMap(big, stage))
         return stage;
     std::string s = stage;
     for (size_t step = 0; step < list.size(); ++step)
-        if (!isBigMap(big, s = nextInRotation(list, s)))
+        if (s = nextInRotation(list, s); !isBigMap(big, s) && s != leaving)
             return s;
     return stage;
 }

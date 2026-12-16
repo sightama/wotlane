@@ -1802,9 +1802,9 @@ namespace wotm_net
                            [&](int m) { return wotm::worldstages::playsBigMaps(conns_[static_cast<size_t>(m)]->ramMb); });
     }
 
-    std::string Server::worldStageFor(const Lobby &l, const std::string &stage) const
+    std::string Server::worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving) const
     {
-        return wotm::worldstages::playable(worldList_, bigMapList_, stage, anyPlaysBigMaps(l));
+        return wotm::worldstages::playable(worldList_, bigMapList_, stage, anyPlaysBigMaps(l), leaving);
     }
 
     std::string Server::admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats)
@@ -2085,7 +2085,7 @@ namespace wotm_net
                 {
                     wotm::worldstages::Vote votes = l.worldVote;
                     votes.retain([&](int ci) { return std::find(l.members.begin(), l.members.end(), ci) != l.members.end(); });
-                    l.stage = worldStageFor(l, votes.winner(worldList_, l.stage));
+                    l.stage = worldStageFor(l, votes.winner(worldList_, l.stage), l.stage);
                     l.worldEndsAt = {};
                     l.worldVote.clear();
                 }
@@ -2121,7 +2121,7 @@ namespace wotm_net
                 for (const auto &[stage, n] : votes.tally(worldList_, l.stage))
                     if (stage != l.stage)
                         tally += (tally.empty() ? "" : ",") + stage + ":" + std::to_string(n);
-                line += " vote=1 tally=" + tally + " next=" + votes.winner(worldList_, l.stage);
+                line += " vote=1 tally=" + tally + " next=" + worldStageFor(l, votes.winner(worldList_, l.stage), l.stage);
             }
         }
         if (!l.match && l.worldCounting)
@@ -2160,7 +2160,14 @@ namespace wotm_net
             Lobby &l = lobbies_[li];
             if (!l.open || !l.world || !l.match || cfg_.worldRotateMs <= 0)
                 continue;
-            if (now >= l.worldEndsAt)
+            // a fight on a big-map city with no fighter whose game can play it left: it rotates now, not at its end (the 64 MB
+            // players it refuses would wait for that)
+            const std::vector<int> seated = fighters(l);
+            const bool bigLeftAlone = !l.worldRotating && wotm::worldstages::isBigMap(bigMapList_, l.stage) &&
+                                      std::none_of(seated.begin(), seated.end(), [&](int m) {
+                                          return wotm::worldstages::playsBigMaps(conns_[static_cast<size_t>(m)]->ramMb);
+                                      });
+            if (now >= l.worldEndsAt || bigLeftAlone)
                 rotateWorld(static_cast<int>(li));
             else if (voteOpen(l) && now - l.worldLastLine >= std::chrono::seconds(1))
                 sendWorld(static_cast<int>(li));
@@ -2232,7 +2239,7 @@ namespace wotm_net
         Lobby &l = lobbies_[static_cast<size_t>(li)];
         wotm::worldstages::Vote votes = l.worldVote;
         votes.retain([&](int ci) { return std::find(l.members.begin(), l.members.end(), ci) != l.members.end(); });
-        const std::string next = worldStageFor(l, votes.winner(worldList_, l.stage));
+        const std::string next = worldStageFor(l, votes.winner(worldList_, l.stage), l.stage);
         const std::string line = "WORLD " + l.code + " rotating stage=" + l.stage + " next=" + next;
         for (int m : l.members)
             if (conns_[static_cast<size_t>(m)]->wire >= 2)

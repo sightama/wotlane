@@ -12,7 +12,7 @@ const MESSAGES = [
   [/^bigmap-ram this world's city/, 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version). ' +
     'The world moves to another city when nobody can play it: try again in a few minutes.'],
   [/^bigmap-ram stage (\S+)/, (m) => `Stage ${m[1]} is a big map that this game can't load yet (it needs the 128 MB version). Pick another stage.`],
-  [/^watch-full/,'Too many people are watching that fight already. Try again in a minute.'],
+  [/^watch-full/, 'Too many people are watching that fight already. Try again in a minute.'],
   [/^watch-off/, 'The lobby\'s owner turned watching off.'],
   [/^watch-unsupported/, 'This fight can\'t be watched while it runs. Watch the next one from its start.'],
   [/^watch-behind/, 'Your connection fell too far behind the fight. Watch again.'],
