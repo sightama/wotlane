@@ -29,6 +29,7 @@ const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
   --world                  the tabs join the global world instead of a lobby: a world fight (8 seats, bots in the free ones, 30 Hz)
                            with the server's own copy of it (--sim-exe: <runtime>/build_dev, its discroot ELF and ISO)
   --clock                  with --world: the server clock (wotm_server --server-clock, docs/ONLINE.md "The server clock")
+  --thin                   with --world: the copy records its drawing for thin clients (wotm_server --thin-stream, as in prod)
   --runtime <dir>          the runtime folder the copy comes from (default <repo>/runtime)
   --url <site>             live: the tabs join that site's global world (its server, its copy and clock as deployed; nothing starts here).
                            A player whose --rtt is above 0 (default: none) reaches the site's direct WebSocket host (ws.<host>, the page's ?path=direct)
@@ -71,6 +72,7 @@ function parseArgs(argv) {
     else if (a === '--lobby-secs') o.lobbySecs = Number(v());
     else if (a === '--world') o.world = true;
     else if (a === '--clock') o.world = o.clock = true;
+    else if (a === '--thin') o.world = o.thin = true;
     else if (a === '--runtime') o.runtime = v();
     else if (a === '--url') o.url = v();
     else if (a === '--vm') o.vm = v();
@@ -158,7 +160,7 @@ async function main() {
       const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
       if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
       const serverArgs = o.world ? ['--world', '--world-bots', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
-        '--sim-log', o.out, '--sim-env', 'WOTM_AIVSAI=1', ...(o.clock ? ['--server-clock'] : [])] : [];
+        '--sim-log', o.out, '--sim-env', 'WOTM_AIVSAI=1', ...(o.clock ? ['--server-clock'] : []), ...(o.thin ? ['--thin-stream'] : [])] : [];
       target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
       // one link per tab: link i listens on proxy.ports[i]
       const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: jitterOf(i) }));
