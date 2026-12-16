@@ -4976,6 +4976,13 @@ TEST(mods_custom_own_files)
     const wotm::mods::Skin *green = reg.skin(3, "tchr/green");
     CHECK(green && green->base == 1 && !green->own);
     CHECK(cu && green && reg.customCostumes(*cu) == std::vector<int>({cu->costume, green->index}));
+    // a skin added after boot (the creator) also takes the disc costume as base: by then the custom's costume is its own files' (4 and
+    // up), which is no base
+    put(root / "M" / "skins" / "blue" / "skin.json", R"({"monster": "tchr", "id": "blue"})");
+    std::string why;
+    const wotm::mods::Skin *blue = reg.addSkin(root / "M" / "skins" / "blue", why);
+    CHECK(blue && blue->base == 1 && blue->custom == "tchr");
+    err.take();
     // own reset files: .AIC with a digit for its difficulty, without one for the others
     CHECK(cu && cu->ownChr && cu->ownAic && cu->resetStem == "C_TCHR");
     const wotm::mods::File *chr = reg.find("RST/C_TCHR.CHR");
