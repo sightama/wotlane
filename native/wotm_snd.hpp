@@ -1504,7 +1504,8 @@ private:
         *saveBuf_ = st_;   // without the port's own sounds and banks' rows: a snapshot is the game's state, and equal in every player's hands
         for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i) saveBuf_->sounds[size_t(i)] = SoundState{};
         for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i) saveBuf_->voices[size_t(i)] = VoiceState{};
-        for (int i = kGameBanks; i < kBankSlots; ++i) saveBuf_->cycle[size_t(i)].fill(0);
+        for (int i = kGameBanks; i < kBankSlots; ++i)   // a mod bank's rows are the game's (loadModBank)
+            if (!slots_[size_t(i)].game) saveBuf_->cycle[size_t(i)].fill(0);
         for (int i = 0; i < kMaxVoices - kHostVoices; ++i) {   // what a stream voice decoded depends on how much of the stream this PC has: not state
             VoiceState &v = saveBuf_->voices[size_t(i)];
             if (v.used && v.srcKind == 2) { v.src.h1 = v.src.h2 = 0; v.fifo.fill(0); }

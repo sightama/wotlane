@@ -2894,6 +2894,21 @@ namespace
         st.save(playing, 1);
         e.play(mod, 2, 0x400, 0, 0, 0);
         CHECK(st.load(playing));
+        // its RAND_PLAY and PLAY_CYCLE rows are the game's too: a replay after a restore picks the same tones
+        int same = 0;
+        for (int n = 1; n <= 6; ++n)   // several save points: one of them holds a RAND_PLAY row other than its start
+        {
+            for (int i = 0; i < n; ++i) e.play(mod, 0, 0x400, 0, 0, 0), e.advanceFrame(1);
+            rb::Snapshot mid, once, twice;
+            st.save(mid, 2);
+            for (int i = 0; i < 4; ++i) e.play(mod, 0, 0x400, 0, 0, 0), e.advanceFrame(1);
+            st.save(once, 3);
+            CHECK(st.load(mid));
+            for (int i = 0; i < 4; ++i) e.play(mod, 0, 0x400, 0, 0, 0), e.advanceFrame(1);
+            st.save(twice, 3);
+            same += st.compare(once, twice).equal ? 1 : 0;
+        }
+        CHECK(same == 6);
         e.stopAll();
         e.unloadBank(mod);
         e.setFrameLocked(false);
