@@ -109,8 +109,8 @@ no copy (as it did in this lockstep fight).
 
 Expected effect: in this fight Lane's delay would have stayed at Lane's own path (2 to 3 frames, at most 2 more of slack), and
 Lane would have waited only for Lane's own sealed inputs, so boob's 1.5 s round trip and hitch would have lagged only boob. Without
-a copy boob cannot be demoted to a thin player: once boob's game is more than `kClockBehindMs` (5 s) behind the sealed frames boob
-is dropped (`why=behind_clock`), as on the clock today when the copy is out.
+a copy boob cannot be demoted to a thin player: once boob's game is more than `clockBehindMs` (5 s) behind the sealed frames, and
+still is `clockBehindMs` later, boob is taken out (`event=dropped reason=behind_clock`), as on the clock today when the copy is out.
 
 Size: one line plus tests in `wotm_net_test`: a clock fight with no copy host where a far member's round trip rises leaves the near
 member's delay at its own path and the near member never waits; a joiner seated from a member donor on the clock with no copy. To
@@ -138,6 +138,19 @@ does not fix the first fight and it undoes part of #411's budget protection, so 
 Private lobbies never use the clock (it is world only), so a friend with a bad link still lags everyone in a private match the same
 way. Lane's goal (one laggy client never lags the others) needs the clock there too; that is a design step of its own (the clock
 without the world's drop-in and rotation), not part of this fix.
+
+## What came of it (2026-12-16)
+
+- **Fix 1** merged in #484: `clockWanted = cfg_.serverClock && l.world`, so a world fight with no copy runs on the clock (members
+  donate, the members' quorum judges, a member that falls behind is taken out). The rollback donor check above was not done; rollback
+  is still off in prod.
+- **Fix 2** merged in #485 (and its game fix for the late copy's `Playing` phase): a host that connects mid-fight starts the copy of a
+  running drop-in fight from a member's state. It referees only from a trusted state (two donors alike, or its one donor the only
+  member voting), and its Score is never heard. The native proof had it refereeing 4 s after the host connected.
+- **Donors behind the clock**, seen on prod after #484 (#492): a member whose share of a joiner's state is still on its way is not
+  counted behind; a donor that misses `snapshotTimeoutMs` is never asked again that fight, and a member already past the limit is
+  asked only when no other member can send the state (#511).
+- **Fix 3** (the clock in private lobbies) is still open.
 
 ## Commands used
 
