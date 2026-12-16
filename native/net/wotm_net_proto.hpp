@@ -34,8 +34,10 @@ namespace wotm_net::proto
     // with join=1 no state: the seat is its own from its takeover once it says it is ready); 11: thin clients follow seats past 8 (SceneSeats
     // carries the whole mask after its first byte when a seat past 8 is followed, to a copy that said 11 in WireLevel), and a thin player
     // holds a seat past 8; 12: a joiner that runs the game starts on the stream (HELLO promote=1, MATCH join=1 thin=1 promote=1): seated
-    // at once as a thin player, given the state all the same, and a member that runs the game from the frame it names (Promote)
-    constexpr int kWire = 12;
+    // at once as a thin player, given the state all the same, and a member that runs the game from the frame it names (Promote);
+    // 13: parked seats (MATCH park=1, WOTM_NETPARK): a bots-off world fight seats every place and parks the free ones until a player takes
+    // one (docs/investigacoes/2026-12-07/world-bots-off/README.md section 4)
+    constexpr int kWire = 13;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
@@ -43,6 +45,7 @@ namespace wotm_net::proto
     constexpr int kWireThinPlayer = 10;
     constexpr int kWireWideSeats = 11;
     constexpr int kWireStreamFirst = 12;
+    constexpr int kWirePark = 13;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kSceneSeats = 32;   // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 32
     constexpr int kSceneSeatsByte = 8;   // the seats in SceneSeats' first byte, all a client or copy below kWireWideSeats knows

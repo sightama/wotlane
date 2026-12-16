@@ -88,6 +88,10 @@ namespace wotm_net
         // whether a world countdown starts with bots on: false seats only the humans unless the countdown starter turns bots on
         // (SET bots=1); true fills the empty seats with bots unless the starter turns them off
         bool worldBots = false;
+        // a bots-off world fight seats every place and parks the free ones until a player takes one (MATCH park=1), so a joiner drops in
+        // with no restart; only when every member knows it (proto::kWirePark), else the fight seats only the humans
+        // (docs/investigacoes/2026-12-07/world-bots-off/README.md section 4)
+        bool worldParkSeats = false;
         // the world's stage rotation: each fight lasts worldRotateMs (0: it never rotates and stays on its first stage), then everyone goes back
         // to wait and the next fight is on the next stage of worldStages (stock city numbers, wotm_world_stages.hpp); in the last worldVoteMs
         // of a fight the members vote (VOTE <stage>) and the city with most votes is next, ties and no votes going by the list's order
@@ -405,6 +409,9 @@ namespace wotm_net
             std::string bots;              // the seats the AI held at the start, "" for none
             bool dropIn = false;           // a world fight whose members all know drop-in (proto::kWireDropIn): 8 seats, bots, mid-fight joiners
             bool botsOff = false;          // world fight started with bots off (SET bots=0): humans only, mid-fight JOIN restarts on the same city
+            // a bots-off fight with parked seats (ServerConfig::worldParkSeats): every place seated, the free ones parked, joiners drop in
+            bool parked = false;
+            bool restartsOnJoin() const { return botsOff && !parked; }
             bool halfRate = false;
             InputTimeline inputs{0, 0};
             // blocks: the 256 block hashes of the lower 32 MB, when sent, then (newer builds) the 256 of the RAM above it in use

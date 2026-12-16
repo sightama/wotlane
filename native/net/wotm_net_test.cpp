@@ -14646,6 +14646,89 @@ namespace
         CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
     }
 
+    // ---- Global world: parked seats (--world-park-seats, docs/investigacoes/2026-12-07/world-bots-off/README.md section 4) ----
+
+    ServerConfig parkedWorldConfig()
+    {
+        ServerConfig c = worldConfig();
+        c.worldBots = false;   // bots off: the fight parks its free seats
+        c.worldParkSeats = true;
+        c.serverClock = true;
+        return c;
+    }
+
+    // a bots-off fight with parked seats is a drop-in fight: every seat, the free ones parked (park=1, the server's bot inputs on them),
+    // and a joiner takes one mid-fight with no restart while the others play on
+    TEST(world_parked_bots_off_fight_takes_a_joiner_without_restart)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("park") && fight.at("park") == "1" && fight.at("players") == std::to_string(cfg.maxPlayers) && fight.count("bots"));
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30; }));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !bia->failed);
+    }
+
+    // parked seats need every member to know them (wire level kWirePark): with one below it the bots-off fight seats only the humans and
+    // a joiner restarts it, as without the flag
+    TEST(world_parked_needs_every_member_to_know_parked_seats)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        hello(b, cfg.port, "b1", "wire=" + std::to_string(p::kWirePark - 1));
+        b.sendLine("JOIN WRLD Bia 2");
+        CHECK(readUntil(b, "") == "JOINED WRLD");
+        const auto m = worldMatch(a);
+        CHECK(!m.count("park") && m.at("players") == "2" && !m.count("bots"));
+    }
+
+    // without --world-park-seats a bots-off fight is as before: the humans only, no park
+    TEST(world_parked_seats_off_by_default)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldBots = false;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto m = worldMatch(a);
+        CHECK(!m.count("park") && m.at("players") == "1" && !m.count("bots"));
+    }
+
+#ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)
+    // a parked bots-off fight is a drop-in fight, so a copy host that connects mid-fight starts its copy (#485), with WOTM_NETPARK
+    TEST(world_parked_bots_off_fight_gets_a_late_copy)
+    {
+        const fs::path dir = tempDir("parkedcopy");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldBots = false;
+        cfg.worldParkSeats = true;
+        cfg.serverClock = true;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("park") && fight.at("park") == "1");
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1" && env.count("WOTM_NETPARK") && env.at("WOTM_NETPARK") == "1");
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(dir / "diag", "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        CHECK(!ana->failed && !copy->failed);
+    }
+#endif
+
     // ---- Global world: no bots unless the countdown starter turns them on (the server's default; --world-bots seats them) ----
 
     // a world on the server's defaults: the starter's countdown has bots off, and with nobody turning them on the fight seats only
