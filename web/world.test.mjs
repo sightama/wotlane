@@ -22,6 +22,10 @@ test('players waiting for the start, a fight with seats free, and a full world',
   const fight = worldSummary([lobby('LOBBY WRLD playing 5/8 open World - A,B,C,D,E')]);
   assert.equal(fight.text, '5 of 8 fighting. A fight is on: join takes a free seat.');
   assert.equal(fight.joinable, true);   // a free bot seat takes a joiner (drop-in)
+  // a bots-on fight of one: the server lists its people only, so the seven bot seats read as free
+  const alone = worldSummary([lobby('LOBBY WRLD playing 1/8 open World - Ana')]);
+  assert.equal(alone.text, '1 of 8 fighting. A fight is on: join takes a free seat.');
+  assert.equal(alone.joinable, true);
   const full = worldSummary([lobby('LOBBY WRLD playing 8/8 open World - A,B,C,D,E,F,G,H')]);
   assert.equal(full.text, 'Full: 8 of 8 fighting.');
   assert.equal(full.joinable, false);

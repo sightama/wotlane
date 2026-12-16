@@ -514,8 +514,11 @@ namespace wotm_net
         const Lobby &l = lobbies_[static_cast<size_t>(i)];
         std::vector<std::string> names;
         if (l.match)
+        {
             for (const Slot &s : l.match->slots)
-                names.push_back(s.name);
+                if (!(l.world && s.gone))   // a world fight lists its people only: its bot seats are gone from the start and take joiners
+                    names.push_back(s.name);
+        }
         else
             for (int m : fighters(l))
                 names.push_back(conns_[static_cast<size_t>(m)]->name);

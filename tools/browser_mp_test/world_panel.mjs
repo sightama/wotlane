@@ -16,9 +16,11 @@ const check = (name, ok, detail = '') => { results.push([name, ok]); console.log
 
 const work = mkdtempSync(join(os.tmpdir(), 'world-panel-'));
 const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
+const [tcpBots, wsBots] = [await freePort(), await freePort()];   // a second world that seats bots (--world-bots)
 const log = openSync(join(work, 'servers.log'), 'w');
 const children = [
   spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '60'], { stdio: ['ignore', log, log] }),
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcpBots), '--ws-port', String(wsBots), '--world', '--world-bots', '--world-wait', '3'], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', join(REPO, 'web'), '--data', work], { stdio: ['ignore', log, log] }),
 ];
 const stop = () => children.forEach((c) => c.kill());
@@ -28,10 +30,10 @@ try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
   const pw = await loadPlaywright();
   const browser = await pw.chromium.launch({ headless: true, args: ['--mute-audio'] });
-  const open = async (name) => {
+  const open = async (name, wsPort = ws) => {
     const page = await (await browser.newContext({ viewport: { width: 420, height: 900 } })).newPage();
     page.on('pageerror', (e) => pageErrors.push(`${name}: ${e.message}`));
-    await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}`);
+    await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${wsPort}`);
     await page.fill('#name', name);
     return page;
   };
@@ -114,6 +116,17 @@ try {
   await c.waitForFunction(() => /Bots off\./.test(document.getElementById('frontMsg').textContent), null, { timeout: 5000 });
   check('and its click puts it in the restarted fight\'s waiting card', true);
   await shot(c, 'busy');
+  // in the world with bots, a fight of one fills its other seats with bots; a visitor still sees seats free, not a full world
+  const f = await open('Fay', wsBots);
+  await f.locator('#joinWorld:not([hidden])').waitFor({ timeout: 15000 });
+  await f.selectOption('#monster', '7');
+  await f.click('#joinWorld');
+  await f.locator('#front[hidden]').waitFor({ state: 'attached', timeout: 20000 });
+  const g = await open('Gus', wsBots);
+  await g.waitForFunction(() => /fighting/.test(document.getElementById('worldStatus').textContent), null, { timeout: 8000 });
+  check('a bots-on fight of one is listed with its bot seats free',
+    (await text(g, '#worldStatus')) === '1 of 8 fighting. A fight is on: join takes a free seat.', await text(g, '#worldStatus'));
+
   check('no page threw', pageErrors.length === 0, pageErrors.join('; '));
   await browser.close();
 } catch (e) {
