@@ -153,3 +153,102 @@ What it shows:
    - the coord `check_dist_wasm.sh` checking `big/wotm.wasm` (the deploy owner has this);
    - the stage's mod deployed to the server and the pages. The Maua patch is upstream's mod, not in this repo, and is packaged here as
      a CENTRAL big map only for the test.
+
+## The copy's CPU on the prod machine type (2026-12-16)
+
+`build_linux128` (with #512's guard) ran headless on one temporary c4d-standard-2 in the prod project and zone, deleted right after:
+AMD EPYC 9B45, 2 vCPUs. The fight was the full Maua patch with every seat under the AI, at 30 Hz, for 150 s.
+
+| Monsters | Process CPU per fight frame | One core at 30 Hz | Unpaced |
+|---|---|---|---|
+| 8 | 17.8 to 21.4 ms (about 18.7) | 56% | 53 frames/s |
+| 16 (4 players, 12 AIs) | 25.5 to 29.3 ms (about 27) | 81% | 37.8 frames/s |
+
+The Mac's `build_server` measures the same (20.7 and 27.0 ms); the Rosetta container's 108 ms was emulation. One c4d-standard-2 hosts
+one big-map world's copy: 8 seats with room, 16 seats tight. A world's copy also records the thin stream and referees, on top of
+this. Two big-map worlds on one VM would need a vCPU each, and its two vCPUs are SMT siblings.
+
+## The prod trial: runbook
+
+Not run yet. It waits until #507's release is live and clean.
+
+Prerequisites:
+- merged: #512 (the shadow packet guard), #517 (the big-map rotation log line), #524 (the 128 MB Linux build), and wotlane-coord #34
+  (the big/ stale-wasm guard) and #35 (the switches below);
+- the trial city's mod: a stock city whose `levels/<CITY>.json` says `"bigMap": true`. #530 ships stock CENTRAL as one, disabled
+  (`mods/_bigmap_trial`, `docs/investigacoes/2026-12-16/bigmap-trial-stage/README.md`). The full Maua patch is upstream's mod, not
+  in this repo;
+- the trial commit C: this repo with all of that and the mod enabled (`mods/_bigmap_trial` renamed to `mods/bigmap_trial`). The
+  trial's builds come from C;
+- the rollback commit R: C with the folder disabled again (renamed back to `mods/_bigmap_trial`), in a checkout of its own. R has
+  C's simulation id, since mods are not in it, but another mods digest, so its pages and its copy go together.
+  - Why R is needed: a game built from C asks for the big map on that city whatever the server's flag says, and a 64 MB game refuses
+    a match there. So C's own 64 MB games cannot bring the city back; R's can.
+  - R's checkout needs its own runtime folder, set up as C's was (`sh tools/setup_runtime.sh`): the patched PS2Recomp and
+    `recomp/retail`, `disc/SCUS_971.97` (the Linux build's VU0 code), `runtime/discroot/SCUS_971.97` and `runtime/.wotm_iso`
+    (`deploy_copy_vm.sh` takes the ELF, the disc image named there and `mods/` from it).
+  - Tabs opened during the trial stay on C's page after the rollback, since R shares C's simulation id, so the move to a lobby's other
+    build (`followLobbyBuild`) never fires, and a reload keeps C's page. A world fight refuses such a tab for its mods ("the mods
+    (creations) differ"). The page then moves by itself to the newest page of its id, which is R's (`web/builds.js` `newerPageUrl`,
+    `window.wotmWorldNewerPage`), and rejoins the world as after a rotation. Until then the stall shows the refusal's own text.
+    C tabs drain fight by fight, not at once: a fight whose seats a C tab took refuses R players (their mods differ) until it ends,
+    and a C tab moves only once a fight refuses it, so an idle C tab can still start a C fight until it has been refused once.
+    - Chosen over giving R its own simulation id: the id covers code only, by design (so the 64 and 128 MB builds share lobbies), and
+      R differs from C in mods alone. Its own id would need a code change made only for the rollback. The mods-mismatch move helps
+      any deploy that changes only mods.
+    - Not covered: a stale tab in a private lobby. Its match shows the existing "game setup differs" message, and opening
+      playwotm.com again loads R.
+
+Steps (coord commands, from a wotlane-coord checkout; the site VM is `wotlane-small`, the copy VM `wotlane-server`):
+1. Build from C: `sh tools/build_web.sh --big` and `sh tools/build_runtime_linux.sh --ram 128`. Build the rollback from R, ready before
+   it is needed: `sh tools/build_web.sh` (no `--big`: today's pages) and `sh tools/build_runtime_linux.sh` (the 64 MB copy). C's
+   `runtime/build_linux128/ps2xRuntime/wotm.buildid`, R's `runtime/build_linux/ps2xRuntime/wotm.buildid` and both dists' `version.json`
+   "sim" must be one id.
+   Run steps 2 and 3 back to back: when C's sim differs from the live pin, the server refuses the new copy until the pages move the pin.
+2. The copy VM: `WOTLANE_COPY_RAM=128 WOTLANE_SIM=<checkout of C> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh
+   scripts/deploy_copy_vm.sh C`. It ends with "the copy host runs on wotlane-server with the 128 MB game".
+3. The pages: `WOTLANE_VM=wotlane-small sh scripts/deploy_web.sh <dist>`. `check_dist_wasm.sh` checks `big/wotm.wasm` against
+   `version.json`, `big/wotm.wasm.br` is made, and the world's pin moves to the dist's sim.
+4. The world: `WOTLANE_VM=wotlane-small WOTLANE_BIGMAP_STAGES=<the city's stock number> sh scripts/deploy_server.sh C`. The world line it
+   prints carries `--bigmap-stages <n>`.
+5. Optional, for the CPU check: `WOTLANE_VM=wotlane-server sh scripts/install_vm_health.sh` (vm health samples on the copy VM too).
+
+Checks, while the world is on the big-map city:
+- **A 64 MB client is refused.** While the world is on the big-map city (the probe takes a real seat, and waits for a match when the
+  city is not up): `timeout 30 python tools/net_lobby.py --server 35.185.58.174:7777 --code WRLD --name S1 --monster 4 --build <sim>`
+  (no `--ram`) prints `lobby: bigmap-ram ...` and exits 1. A page of a phone (or a computer reporting under 4 GB) shows "The world is on a big map
+  that this game can't load yet".
+- **A 128 MB page plays it.**
+  - A desktop browser on `https://playwotm.com/?world=1&thin=1` logs `[web] big-map stage: the 128 MB build (big/)` and `[bigmap] on`.
+  - Its `[thin] frame N: 300 frames drawn in ... (X a second), Y kbit/s on the wire` lines give the seat rate (25 or more) and that
+    client's downstream.
+  - The same page without `?thin=1` joins stream-first and then runs the full fight on the device; that is the case to decide.
+- **The copy's CPU.** On the copy VM, the copy's log in `/var/log/wotlane-copy/sim` has `[headless] fight frame N: ... ms of process
+  CPU per frame` every 600 frames. A frame budget is 33.3 ms at 30 Hz: about 19 ms with 8 seats and 27 ms with 16 are the offline
+  figures above. `journalctl -u wotlane-vm-health` gives load and steal every 5 minutes.
+- **Egress per thin player.**
+  - The site VM sends the streams.
+  - Read the transmit bytes of its interface in `/proc/net/dev` on `wotlane-small` twice, 60 s apart, with a known number of thin
+    clients on the big map.
+  - Divide by the clients and the time, and compare with the pages' own kbit/s (5 to 7 Mbit/s median and peaks near 10 in the local
+    runs).
+  - It is an upper bound. The counters also carry every page, disc and wasm download through Cloudflare: one 44 MB `big/wotm.wasm`
+    miss in a 60 s window is about 6 Mbit/s, the size of a thin stream. Take it while no page is loading.
+- **The move off the big map.** When the last 128 MB fighter leaves, the server logs `no fighter left can play the big map on stage
+  <n>: the world rotates now`, and the world moves to the next city (journalctl -u wotlane-server on `wotlane-small`).
+
+Rollback to today's 64 MB world, from R's builds of step 1, in this order:
+1. R's pages: `WOTLANE_VM=wotlane-small sh scripts/deploy_web.sh <R's dist>`. The pin stays (one simulation id). The pages no longer
+   enable the mod and have no 128 MB build, so they say no `ram=` and the server keeps them off the big map.
+2. Right after step 1, R's copy: `WOTLANE_SIM=<checkout of R> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh
+   scripts/deploy_copy_vm.sh R`, with WOTLANE_COPY_RAM unset (64). Between steps 1 and 2 the pages' mods digest differs from the
+   copy's, so world joins fail; run the two back to back.
+   - After it, nothing playing has the mod. The flag still lists the city, so the server refuses it to every game and the world moves
+     off it ("is a big map nobody here can play"). No world fight runs there.
+3. The flag: `WOTLANE_VM=wotlane-small WOTLANE_BIGMAP_STAGES=off sh scripts/deploy_server.sh C`. The city is an ordinary one again, and
+   today's world is back. It needs no server binary change (R's code is C's). Rolling the server binary back is a separate decision;
+   whoever takes it rolls back the pages and the pin too.
+
+A one-step rollback (the flag alone) would need the game to arm the gate from the server's MATCH (`bigmap=1`, which follows the flag)
+instead of from the patch, so a game built from C plays the city as an ordinary one once the flag is off. That is a game change,
+not in this trial.

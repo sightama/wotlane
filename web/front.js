@@ -16,7 +16,7 @@ import { RateMemory, healthLine, rememberedHealth } from './rate.js';
 import { lobbyWarnings, memberStatus } from './lobby_status.js';
 import { frontNotice } from './device_notice.js';
 import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
-import { lobbyBuildUrl, siteRoot } from './builds.js';
+import { lobbyBuildUrl, newerPageUrl, siteRoot } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
 import { mountVoice, mountVoiceSettings, talkVoteKeys } from './voice_ui.js';
@@ -60,6 +60,7 @@ function safeLocalStorage() {
 
 // the full id of this page's build (version.json's build), which diagnostics carry next to the simulation id; set by buildId()
 let fullBuild;
+let pageSim = '';   // this page's simulation id (version.json's sim); set by buildId()
 // the RAM the HELLO says (lobby.js helloRam): 128 when the page has the 128 MB build for big-map stages and the device may load it;
 // set by buildId()
 let pageRam = 0;
@@ -71,6 +72,7 @@ async function buildId() {
     // from a cache) gives its full id, which no other build shares
     const v = await r.json();
     fullBuild = v.build || undefined;
+    pageSim = v.sim || '';
     pageRam = helloRam(v, window);
     return v.sim || v.build || 'sem-buildid';
   } catch {
@@ -220,6 +222,23 @@ window.wotmWorldFellBehind = (text) => {
     reload(new Promise((res) => setTimeout(res, 1200)), { ms: 3000 });
   }
   return r?.line ?? null;
+};
+
+// a world fight refused this page because its mods differ, and the site has a newer page of the same simulation id (a deploy that
+// changed only the mods, like the big-map trial's rollback): the page remembers its seat and moves there, where it rejoins by itself
+// as after a rotation (builds.js newerPageUrl). The stall keeps the refusal's own text unless the move happens: then it says so
+window.wotmWorldNewerPage = (text) => {
+  if (!inWorld || leavingForNextCity || !pageSim || !/the mods \(creations\) differ/.test(text)) return null;
+  leavingForNextCity = true;
+  fetch(`${siteRoot(location.pathname)}b/index.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((index) => {
+    const url = newerPageUrl(text, pageSim, index, location);
+    if (!url) { leavingForNextCity = false; return; }
+    storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster, watch: spectating }, Date.now());
+    const line = document.getElementById('stallText');
+    if (line) line.textContent = 'The game was updated: opening the new version. Rejoining the world.';
+    location.replace(url);
+  }).catch(() => { leavingForNextCity = false; });
+  return null;
 };
 
 // the reloaded page of a player the rotation moved: the same name and monster in the world again (a watcher as a watcher); the world is
