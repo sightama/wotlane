@@ -172,3 +172,22 @@ test('a match asked without the low resolution banks leaves them out even with 3
   const three = [{ monster: 1, skin: '' }, { monster: 1, skin: '' }, { monster: 13, skin: '' }];
   assert.deepEqual(matchChunkList({ ...TABLE, many: [5, 6] }, '4', three, { many: false }), [12, 13, 20, 21, 22, 30, 32]);
 });
+
+test('on the fetch disc the boot asking for the lobby\'s match with its music is the same fetch, not a new one', async () => {
+  const calls = [], timers = [];
+  const warmer = createMatchWarmer({
+    table: async () => ({ ...MUSIC_TABLE, many: [5] }), many: false,   // the fetch disc: the banks are not ahead of the music
+    prefetch: (chunks, opts) => { calls.push({ chunks, opts }); return new Promise(() => {}); },
+    setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimer: (id) => { if (id) timers[id - 1].fn = null; },
+  });
+  const fire = async () => { for (const t of timers) { const fn = t.fn; t.fn = null; fn?.(); } await new Promise((r) => setImmediate(r)); };
+  const three = [{ monster: 1, skin: '' }, { monster: 1, skin: '' }, { monster: 1, skin: '' }];
+  warmer.want('1', three);   // the lobby
+  await fire();
+  warmer.want('1', three, 0, { music: true });   // the game's boot on the fetch disc
+  await fire();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opts.stop(), false);
+  assert.ok(!calls[0].chunks.includes(5));
+});

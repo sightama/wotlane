@@ -305,8 +305,8 @@
     // load reads: without the stage's music (read once the stage is on screen) and with a 3-fighter fight's sound banks. On the WASMFS
     // fetch disc a stream read the cache can't serve holds the page until it is in, and the first frame waits for every byte, music
     // included: there the prefetch stays the stage's whole list, music last, without the banks (fetched ahead, they pushed the music later)
-    const rangeDisc = !!window.wotmMainThreadFiles?.();
-    if (match) window.wotmMatchPrefetch.warmer.want(match.stage, match.members, 0, { music: !rangeDisc, many: rangeDisc });
+    // (the banks are the warmer's own choice per disc: match_prefetch.js), so there the boot asks what the lobby asked, one fetch
+    if (match) window.wotmMatchPrefetch.warmer.want(match.stage, match.members, 0, { music: !window.wotmMainThreadFiles?.() });
     if (isOnline) {
       // once frame 1 is reached, the fight is on screen: stop match prefetch, clear the loading overlay, and mark Running
       const loaded = setInterval(() => {
