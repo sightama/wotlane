@@ -37,11 +37,14 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --json FILE     the results as JSON too
   --shot DIR      a screenshot of the page at the end of each round's window and the game's log of that window: DIR/<variant>_<n>.png
                   and .log (n counts that variant's rounds)
+  --frameshots F1,F2,...:DIR   the native frame of those fight frames (WOTM_FRAMESHOTS, with WOTM_INTERP=0 so a redraw is exactly one game
+                  frame), saved raw as DIR/<variant>_<n>_<frame asked>_<frame drawn>_<w>x<h>.rgba at the end of each round: compare two
+                  builds with framediff.mjs
 Each round is a fresh page: page load, warm-up, then the measured window. Prints one line per round and a median per variant.
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
 
 function args() {
-  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false, glCallsAll: false, shot: '', shots: {} };
+  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false, glCallsAll: false, shot: '', shots: {}, frameshots: '', frameshotDir: '', fshots: {} };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -56,6 +59,12 @@ function args() {
     else if (k === '--data') o.data = v();
     else if (k === '--json') o.json = resolve(v());
     else if (k === '--shot') o.shot = resolve(v());
+    else if (k === '--frameshots') {
+      const [list, dir] = v().split(':');
+      if (!/^\d+(,\d+)*$/.test(list ?? '') || !dir) { console.error(`--frameshots wants F1,F2,...:DIR\n${USAGE}`); process.exit(2); }
+      o.frameshots = list;
+      o.frameshotDir = resolve(dir);
+    }
     else if (k === '--profile') o.profile = true;
     else if (k === '--gl-calls') o.glCalls = true;
     else if (k === '--gl-calls-all') o.glCalls = o.glCallsAll = true;
@@ -134,7 +143,8 @@ async function round(o, vr, port, browser) {
   const phone = { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, hasTouch: true, ...(o.browser === 'firefox' ? {} : { isMobile: true }) };
   const context = await browser.newContext(o.mobile ? phone : { viewport: { width: 960, height: 540 } });
   try {
-    await context.addInitScript(envInit, { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', PS2X_STATS: '1', ...o.env, ...vr.env });
+    const shots = o.frameshots ? { WOTM_FRAMESHOTS: o.frameshots, WOTM_INTERP: '0' } : {};
+    await context.addInitScript(envInit, { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', PS2X_STATS: '1', ...o.env, ...vr.env, ...shots });
     if (o.glCalls) await context.addInitScript(glCallsInit, { sampleEvery: o.glCallsAll ? 0 : 50, all: o.glCallsAll });
     const page = await context.newPage();
     const glWarnings = [];   // the browser's WebGL warnings (an invalid operation, a bad binding): console lines naming WebGL or GL_
@@ -177,6 +187,19 @@ async function round(o, vr, port, browser) {
       mkdirSync(o.shot, { recursive: true });
       await page.screenshot({ path: join(o.shot, `${vr.name}_${o.shots[vr.name]}.png`) });
       writeFileSync(join(o.shot, `${vr.name}_${o.shots[vr.name]}.log`), lines.slice(a.nLines).join('\n') + '\n');
+    }
+    if (o.frameshots) {   // the page's WOTM_FRAMESHOTS captures (window.wotmFrameShots, wotm_framecapture.inc), raw
+      o.fshots[vr.name] = (o.fshots[vr.name] ?? 0) + 1;
+      mkdirSync(o.frameshotDir, { recursive: true });
+      const got = await page.evaluate(() => Object.entries(window.wotmFrameShots ?? {}).map(([want, f]) => {
+        let bin = '';
+        for (let i = 0; i < f.rgba.length; i += 0x8000) bin += String.fromCharCode.apply(null, f.rgba.subarray(i, i + 0x8000));
+        return { want: Number(want), frame: f.frame, w: f.w, h: f.h, b64: btoa(bin) };
+      }));
+      for (const f of got)
+        writeFileSync(join(o.frameshotDir, `${vr.name}_${o.fshots[vr.name]}_${f.want}_${f.frame}_${f.w}x${f.h}.rgba`), Buffer.from(f.b64, 'base64'));
+      console.log(`  ${vr.name} round ${o.fshots[vr.name]}: ${got.length} of ${o.frameshots.split(',').length} frames captured` +
+        (got.length ? ` (${got.map((f) => f.want === f.frame ? f.want : `${f.want} at ${f.frame}`).join(', ')})` : ''));
     }
     const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
     const win = lines.slice(a.nLines, b.nLines);
