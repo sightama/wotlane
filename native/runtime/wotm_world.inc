@@ -115,16 +115,117 @@ namespace wotm_world
         wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::hierSetCsDrawMe__FP3_csUc, {FAST_READ32(m + kMonCs), on ? 1u : 0u});
         wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::setShadowOnOff__7Monsterb, {m, on ? 1u : 0u});
     }
+    // Grabs (Monster: m_pickup the carried pickup, m_grappler the monster holding this one, m_target the monster this one holds; StateGrapple
+    // is at 0xDCE0 in the monster)
+    constexpr uint32_t kMonPickup = 0x68A4u, kMonImpaler = 0x68A8u, kMonImpaler2 = 0x68ACu, kMonGrappler = 0x68B0u, kMonTarget = 0x68B4u,
+                       kStGrapple = 0xDCE0u, kStGrappleLift = 0xDD54u, kStGrappled = 0xDDCCu;
+
+    // Test hooks, offline only (tools/synctest.sh). WOTM_GRABTEST=<holder>:<victim>:<frame> (seats from 1): on that frame the victim is put in
+    // front of the holder and grabbed as the game's grab does, so a grab is on at a known frame. WOTM_GRABLOG=1: a line each time a
+    // seat starts or stops holding a monster, being held or carrying a pickup ([grab] lines; the log only, never the fight's state)
+    struct GrabTest
+    {
+        int holder = -1, victim = -1;
+        uint32_t frame = 0;
+        bool log = false;
+    };
+    const GrabTest &grabTest()
+    {
+        static const GrabTest t = [] {
+            GrabTest g;
+            if (wotm::settings::g_netProfile.load(std::memory_order_relaxed))
+                return g;
+            int h = 0, v = 0;
+            unsigned f = 0;
+            if (const char *e = std::getenv("WOTM_GRABTEST"); e && std::sscanf(e, "%d:%d:%u", &h, &v, &f) == 3 && h >= 1 && v >= 1 && h != v)
+                g.holder = h - 1, g.victim = v - 1, g.frame = f;
+            const char *l = std::getenv("WOTM_GRABLOG");
+            g.log = l && std::strcmp(l, "1") == 0;
+            return g;
+        }();
+        return t;
+    }
+    uint8_t g_grabLogged[kParkSeats] = {};
+    void grabTestFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const GrabTest &t = grabTest();
+        if (t.holder < 0 || wotm_sync::g_index != t.frame)
+            return;
+        const uint32_t h = seatMonster(rdram, t.holder), v = seatMonster(rdram, t.victim);
+        const uint32_t hcs = FAST_READ32(h + kMonCs) & 0x1FFFFFFFu, vcs = FAST_READ32(v + kMonCs) & 0x1FFFFFFFu;
+        if (h < 0x1000u || v < 0x1000u || hcs < 0x1000u || vcs < 0x1000u || FAST_READ32(h + kMonTarget) || FAST_READ32(v + kMonGrappler))
+            return;
+        // the victim 150 units along the holder's facing (its _cs matrix's second row), then the grab as StateGrapple::update makes it once its
+        // reach finds a monster: m_target and m_grappler, the victim into StateGrappled (sub-state 0), the holder into StateGrappleLift
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            const float p = rdFloat(rdram, hcs + 0x10u + 4u * i) + 150.f * rdFloat(rdram, hcs + 0x30u + 4u * i);
+            uint32_t bits;
+            std::memcpy(&bits, &p, 4);
+            FAST_WRITE32(vcs + 0x10u + 4u * i, bits);
+        }
+        const R5900Context saved = *ctx;
+        FAST_WRITE32(h + kMonTarget, v);
+        wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::setSecondaryShadowBlocker__7MonsterP3_cs, {h, FAST_READ32(v + kMonCs)});
+        FAST_WRITE32(v + kMonGrappler, h);
+        wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::enterNewState__7MonsterP12MonsterState, {v, v + kStGrappled});
+        wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::enterSubState__13StateGrappledQ213StateGrappled8SubState, {v + kStGrappled, 0u});
+        wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::enterNewState__7MonsterP12MonsterState, {h, h + kStGrappleLift});
+        *ctx = saved;
+        if (!wotm_rollback::resimulating())
+            std::fprintf(stderr, "[grab] WOTM_GRABTEST: seat %d grabs seat %d at frame %u\n", t.holder + 1, t.victim + 1, t.frame);
+    }
+    void grabLog(uint8_t *rdram, int s, uint32_t m)
+    {
+        if (!grabTest().log || wotm_rollback::resimulating())
+            return;
+        const uint8_t now = (FAST_READ32(m + kMonTarget) ? 1u : 0u) | (FAST_READ32(m + kMonGrappler) ? 2u : 0u) | (FAST_READ32(m + kMonPickup) ? 4u : 0u);
+        if (now == g_grabLogged[s])
+            return;
+        g_grabLogged[s] = now;
+        std::fprintf(stderr, "[grab] seat %d from frame %u:%s%s%s%s\n", s + 1, wotm_sync::g_index, now & 1u ? " holding" : "", now & 2u ? " held" : "",
+                     now & 4u ? " carrying" : "", now ? "" : " free");
+    }
+
+    // A seat that parks ends its grabs through the game's own paths before it leaves: the monster it holds and the monster holding it are
+    // let go (StateGrapple::release(false): both detached, the victim pushed into StateGrappleBreak, so its own update moves it again; a
+    // holder that stays in the fight goes back to idle, as a grab that misses does), and it drops what it carries, as a respawn does
+    // (Monster::dropPickup, dropPickupImpaler). Without this a holder that left froze its victim in StateGrappled (only the holder's
+    // update moves a held monster), and a victim that left was carried on the stage by its holder, invisible. Returns what it did, for the log
+    constexpr uint32_t kStIdle = 0x7984u;
+    const char *releaseGrabs(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m)
+    {
+        const char *what = "";
+        if (const uint32_t v = FAST_READ32(m + kMonTarget) & 0x1FFFFFFFu; v >= 0x1000u && (FAST_READ32(v + kMonGrappler) & 0x1FFFFFFFu) == m)
+        {
+            wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::release__12StateGrappleb, {m + kStGrapple, 0u});
+            what = ", let go of the monster it held";
+        }
+        if (const uint32_t g = FAST_READ32(m + kMonGrappler) & 0x1FFFFFFFu; g >= 0x1000u && (FAST_READ32(g + kMonTarget) & 0x1FFFFFFFu) == m)
+        {
+            wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::release__12StateGrappleb, {g + kStGrapple, 0u});
+            wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::enterNewState__7MonsterP12MonsterState, {g, g + kStIdle});
+            what = ", let go by the monster holding it";
+        }
+        if (FAST_READ32(m + kMonPickup))
+            wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::dropPickup__7Monster, {m});
+        if (FAST_READ32(m + kMonImpaler) || FAST_READ32(m + kMonImpaler2))
+            wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::dropPickupImpaler__7Monster, {m});
+        return what;
+    }
+
     // at the entry of TheGame::Update, in a fight: each seat parked or not as its input of this frame says; a parked one is kept away
     void parkSeats(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (!g_parkFight || !wotm_sync::g_levelLoaded || !wotm_lms::fightMode(rdram))
             return;
+        grabTestFrame(rdram, ctx, runtime);
         for (int s = 0; s < std::min(g_matchPlayers + g_padAIs, kParkSeats); ++s)
         {
             const uint32_t m = seatMonster(rdram, s);
             if (m < 0x1000u || m + kMonHealth + 4u > PS2_RAM_SIZE)
                 continue;
+            grabLog(rdram, s, m);
             const bool want = wotm_sync::inputFor(s, wotm_sync::g_index).bot();
             if (want && g_parked[s])
             {
@@ -134,8 +235,10 @@ namespace wotm_world
             if (want == static_cast<bool>(g_parked[s]))
                 continue;
             const R5900Context saved = *ctx;   // the guest calls run on the hook's context: TheGame::Update still needs its own
+            const char *released = "";
             if (want)
             {
+                released = releaseGrabs(rdram, ctx, runtime, m);
                 showMonster(rdram, ctx, runtime, m, false);
                 FAST_WRITE32(m + wotm_lms::kPlayerNum, 0u);
                 moveAway(rdram, m);
@@ -159,8 +262,8 @@ namespace wotm_world
             *ctx = saved;
             g_parked[s] = want ? 1u : 0u;
             if (!wotm_rollback::resimulating())
-                std::fprintf(stderr, "[world] seat %d %s from frame %u (special weapon %u)\n", s + 1, want ? "parked" : "unparked (a player takes it)",
-                             wotm_sync::g_index, static_cast<unsigned>(FAST_READ8(m + wotm_multi::kMonSpecial)));
+                std::fprintf(stderr, "[world] seat %d %s from frame %u (special weapon %u%s)\n", s + 1, want ? "parked" : "unparked (a player takes it)",
+                             wotm_sync::g_index, static_cast<unsigned>(FAST_READ8(m + wotm_multi::kMonSpecial)), released);
         }
     }
 

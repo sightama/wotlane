@@ -151,6 +151,8 @@ the AI and a pad (`wotm::seats::update`).
 |---|---|
 | Its own update (AI, physics, animation, falling) | `Monster::update` skipped while parked |
 | Damage (punches, weapons, debris, buildings) | `Monster::takeDamage` skipped; it is also far from everything |
+| Grabs and pickups (`m_target`, `m_grappler`, `m_pickup`) | on the park frame its grabs end through the game's own `StateGrapple::release(false)` (the monster it holds and the one holding it; a holder that stays goes to idle) and it drops what it carries (`dropPickup`, `dropPickupImpaler`): a holder that left would freeze its victim, a victim that left would be carried invisible |
+| Homing weapons (`HomingBug` keeps its own target) | a bug homing on a seat that parks flies to the far point until its own drop conditions end it: harmless |
 | Target selection and lock-on (`getClosestMonster*`, AI seek) | `m_playerNum` 0 is skipped by retail target selection |
 | Monster against monster collision (`collisResolveCsToCsCollisions`) | far below the stage, no contact |
 | Cameras (each PC follows its own seat; close combat framing) | no local seat is ever parked; far away for framing |

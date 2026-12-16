@@ -94,7 +94,7 @@ namespace wotm_sync
     }
 
     // WOTM_SEATPLAN=<seat>:<from>-<to>,... (offline only, tools/synctest.sh): a world fight's seats joining and leaving with no server.
-    // A seat named in the plan is a player inside its windows (a pad that walks, turns and punches, a function of the frame alone) and
+    // A seat named in the plan is a player inside its windows (a pad that walks, turns, punches and grabs, a function of the frame alone) and
     // carries the bot mark outside them, as the server's bot inputs do; seats left out keep their own inputs. Seats count from 1, frames
     // are input indices; a seat may be named more than once
     struct SeatWindow
@@ -141,7 +141,9 @@ namespace wotm_sync
                 out.ly = 0x00u;                                             // forward
                 out.lx = static_cast<uint8_t>(0x80u + ((frame / 90u) % 3u) * 0x30u - 0x30u);   // turning left, straight, right
                 if (frame % 40u < 4u)
-                    out.buttons = static_cast<uint16_t>(0xFFFFu & ~0x0040u);   // a punch
+                    out.buttons = static_cast<uint16_t>(0xFFFFu & ~0x8000u);   // square: a punch
+                else if (frame % 60u >= 30u && frame % 60u < 36u)
+                    out.buttons = static_cast<uint16_t>(0xFFFFu & ~0x2000u);   // circle: a grab
                 return true;
             }
         }
