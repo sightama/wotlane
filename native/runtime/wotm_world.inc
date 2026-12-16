@@ -143,12 +143,24 @@ namespace wotm_world
             else   // a player takes it: respawned at a start point, shown (Monster::init), on its seat's pad from this frame
             {
                 FAST_WRITE32(m + wotm_lms::kPlayerNum, s < 4 ? 1u : 2u);
-                wotm_save::guestCall(rdram, ctx, runtime, s < 4 ? wotm::fn::playerInit__7Monster : wotm::fn::aiInit__7Monster, {m});
+                if (s < 4)
+                    wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::playerInit__7Monster, {m});
+                else
+                {
+                    // the seat is still the AI's in wotm::seats until its update this frame, so aiInit would clear the special weapon
+                    // as for an AI: keep the one Monster::init gives, as a pad seat's respawn does (wotm_multi aiInitKeepsPadPlayers)
+                    wotm_multi::g_padInitMonster = m;
+                    wotm_multi::g_padInitSpecial = FAST_READ8(m + wotm_multi::kMonSpecial);
+                    wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::aiInit__7Monster, {m});
+                    wotm_multi::g_padInitMonster = 0;
+                    FAST_WRITE8(m + wotm_multi::kMonSpecial, wotm_multi::g_padInitSpecial);
+                }
             }
             *ctx = saved;
             g_parked[s] = want ? 1u : 0u;
             if (!wotm_rollback::resimulating())
-                std::fprintf(stderr, "[world] seat %d %s from frame %u\n", s + 1, want ? "parked" : "unparked (a player takes it)", wotm_sync::g_index);
+                std::fprintf(stderr, "[world] seat %d %s from frame %u (special weapon %u)\n", s + 1, want ? "parked" : "unparked (a player takes it)",
+                             wotm_sync::g_index, static_cast<unsigned>(FAST_READ8(m + wotm_multi::kMonSpecial)));
         }
     }
 

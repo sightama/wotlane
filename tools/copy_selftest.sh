@@ -291,6 +291,7 @@ if [ -n "$park" ]; then
     if [ "$join_after" -gt 0 ]; then
         check "Cy's seat unparked on Ana's game" "$(yes_if '^\[world\] seat [0-9]+ unparked \(a player takes it\)' "$out/Ana.err.log")"
         check "Cy's seat unparked on the copy" "$(yes_if '^\[world\] seat [0-9]+ unparked \(a player takes it\)' "$copy_log")"
+        check "Cy's seat kept its special weapon on unpark" "$(yes_if '^\[world\] seat [0-9]+ unparked \(a player takes it\) from frame [0-9]+ \(special weapon [1-9]' "$out/Ana.err.log")"
     fi
 fi
 if [ -n "$lag_member" ]; then
