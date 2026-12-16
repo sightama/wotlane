@@ -8,7 +8,8 @@ usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
                               [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--stay-thin]
-                              [--drop-promote] [--world-mods <list>] [--member-env NAME=value]... [--joiner-env NAME=value]... [--out <dir>]
+                              [--drop-promote] [--host-after <s>] [--lag-member <frame>] [--world-mods <list>] [--member-env NAME=value]...
+                              [--joiner-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
                 must take that member out while the first member and the copy play on
@@ -22,6 +23,13 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 each member's delay from its own path (no fixed --delay); checks that the frames ran on the clock
   --copy-host   the copy runs on a copy host (a second wotm_server --copy-host, here on loopback) that dials the server and
                 proves a secret (docs/ONLINE.md "The copy on another machine"), as it does when the copy has a machine of its own
+  --host-after  with --copy-host and --clock (both implied): the copy host connects this many seconds into the fight, as the
+                on-demand copy VM does once the first press wakes it: the fight starts with no copy (on the clock all the same), the
+                late host starts its copy from a member's state, and the copy referees once its hashes hold the room's. Checks
+                those steps and prints when each came; a copy seeded from a member's state reports no Score
+  --lag-member  with 2 members (implied): Bia joins able to be demoted (--stream-first: promote=1 demote=1) and her game burns 60 ms
+                a frame for 180 fight frames from this one (WOTM_FRAMESPIN), so she falls behind the clock; checks that she was
+                demoted to the copy's stream of her seat instead of taken out (implies --thin and --clock)
   --thin        the server sends thin streams (wotm_server --thin-stream): the copy records its drawing on its recording thread with
                 its match connection up; the server ends the copy with the fight (SIGTERM)
   --thin-exit   with --thin: at this frame of its own the copy ends as it does when its match stops (WOTM_THIN_EXITAT: netFail's
@@ -52,8 +60,9 @@ EOF
 }
 
 members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= drop_promote= repair= world_mods= member_env= joiner_env= out=
+host_after= lag_member=
 while [ $# -gt 0 ]; do
-    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--host-after|--lag-member|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --members) members=$2; shift 2 ;;
@@ -72,6 +81,8 @@ while [ $# -gt 0 ]; do
         --stay-thin) clock=1 thin=1 stream_first=1 stay_thin=1; shift ;;
         --drop-promote) clock=1 thin=1 stream_first=1 stay_thin=1 drop_promote=1; shift ;;
         --repair) repair=1; shift ;;
+        --host-after) host_after=$2 copy_host=1 clock=1; shift 2 ;;
+        --lag-member) lag_member=$2 members=2 thin=1 clock=1; shift 2 ;;
         --world-mods) world_mods=$2; shift 2 ;;
         --member-env)
             case $2 in   # the last pattern: no "=" in it
@@ -88,6 +99,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 case $members in 1|2) ;; *) fail "--members takes 1 or 2" ;; esac
+case ${host_after:-0} in *[!0-9]*) fail "--host-after takes whole seconds" ;; esac
+case ${lag_member:-0} in *[!0-9]*) fail "--lag-member takes a fight frame" ;; esac
+[ -z "$lag_member" ] || [ "$members" -eq 2 ] || fail "--lag-member needs 2 members (it lags Bia)"
 [ -z "$desync_at" ] || [ "$members" -eq 2 ] || fail "--desync-at needs --members 2"
 rt=$(runtime_dir)
 exe=$rt/$build/ps2xRuntime/wotm
@@ -129,8 +143,12 @@ set -- --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE"
 if [ -n "$copy_host" ]; then
     need openssl
     (umask 077 && openssl rand -hex 32 >"$out/copy.secret")
-    "$server" --copy-host "127.0.0.1:$((port + 100))" --copy-secret-file "$out/copy.secret" "$@" >"$out/copyhost.log" 2>&1 &
-    pids="$pids $!"
+    start_host() {   # the copy host dials the server and runs the copies with the game's files
+        "$server" --copy-host "127.0.0.1:$((port + 100))" --copy-secret-file "$out/copy.secret" --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" \
+            --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out" >"$out/copyhost.log" 2>&1 &
+        pids="$pids $!"
+    }
+    [ -n "$host_after" ] || start_host   # with --host-after it comes during the fight
     set -- --copy-secret-file "$out/copy.secret" --copy-listen "127.0.0.1:$((port + 100))"   # the copy port, on loopback here
 fi
 # shellcheck disable=SC2086
@@ -139,7 +157,7 @@ fi
     >"$out/server.log" 2>&1 &
 pids="$pids $!"
 sleep 0.5
-if [ -n "$copy_host" ]; then
+if [ -n "$copy_host" ] && [ -z "$host_after" ]; then
     for i in $(seq 1 20); do grep -q 'a copy host connected' "$out/server.log" && break; sleep 0.5; done
     grep -q 'a copy host connected' "$out/server.log" || { cat "$out/copyhost.log" >&2; fail "the copy host never connected"; }
 fi
@@ -177,7 +195,7 @@ no_if() { if has "$@"; then echo 1; else echo 0; fi; }    # <regex> <file>...: 0
 
 echo "== members join the world"
 lobby Ana 3 ${repair:+--repair}
-[ "$members" -eq 2 ] && lobby Bia 2 ${repair:+--repair}
+[ "$members" -eq 2 ] && lobby Bia 2 ${repair:+--repair} ${lag_member:+--stream-first}
 lobby_wait Ana
 [ "$members" -eq 2 ] && lobby_wait Bia
 # shellcheck disable=SC2086
@@ -185,15 +203,41 @@ ana_pid=$(run_game Ana "WOTM_STATEHASH=$out/ana.hash" $member_env)
 pids="$pids $ana_pid"   # run_game runs in a subshell: its own pids list is lost
 bia_pid=
 # shellcheck disable=SC2086
-[ "$members" -eq 2 ] && bia_pid=$(run_game Bia "WOTM_STATEHASH=$out/bia.hash" ${desync_at:+"WOTM_DESYNC_AT=$desync_at"} $member_env)
+bia_spin=
+[ -z "$lag_member" ] || bia_spin="WOTM_FRAMESPIN=60@$lag_member-$((lag_member + 179))"   # 180 frames 60 ms slower each: well behind the clock
+# shellcheck disable=SC2086
+[ "$members" -eq 2 ] && bia_pid=$(run_game Bia "WOTM_STATEHASH=$out/bia.hash" ${desync_at:+"WOTM_DESYNC_AT=$desync_at"} ${bia_spin:+"$bia_spin"} $member_env)
 pids="$pids $bia_pid"
 for i in $(seq 1 120); do has '^\[net\] start: player' "$out/Ana.err.log" && break; sleep 1; done
 has '^\[net\] start: player' "$out/Ana.err.log" || { tail -20 "$out/Ana.err.log" >&2; fail "Ana's game never reached the fight"; }
 echo "== the fight runs"
 t0=$(date +%s)
+upto() { _left=$(($1 - ($(date +%s) - t0))); [ "$_left" -le 0 ] || sleep "$_left"; }   # <s>: until that many seconds into the fight
+if [ -n "$host_after" ]; then
+    upto "$host_after"
+    echo "== the copy host connects, $host_after s into the fight"
+    host_t=$(date +%s)
+    start_host
+    step() {   # <what> <regex> <file>: waits for it up to 90 s after the host started and prints when it came
+        while [ $(($(date +%s) - host_t)) -lt 90 ]; do
+            if has "$2" "$3"; then
+                echo "   +$(($(date +%s) - host_t)) s after the host started ($(($(date +%s) - t0)) s into the fight): $1"
+                return 0
+            fi
+            sleep 0.5
+        done
+        echo "   not within 90 s of the host's start: $1"
+    }
+    step "the host connected" 'a copy host connected' "$out/server.log"
+    step "the copy started" "copy of the fight starts on the copy host in the fight in progress" "$out/server.log"
+    step "a member was asked for the state" "(Ana|Bia) sends? the fight's state at frame" "$out/server.log"
+    step "the state arrived" "the fight's state at frame [0-9]+ arrived" "$out/server.log"
+    step "the copy restored it" '^\[dropin\] restored the state of frame' "$out/copy-WRLD.log"
+    step "the copy referees" 'it referees from frame' "$out/server.log"
+fi
 cy_pid=
 if [ "$join_after" -gt 0 ]; then
-    sleep "$join_after"
+    upto "$join_after"
     echo "== Cy joins the fight in progress"
     if [ -n "$stream_first" ]; then
         lobby Cy 4 --stream-first ${repair:+--repair}
@@ -225,11 +269,29 @@ check "the copy runs headless" "$(yes_if '^\[boot\].*no window \(WOTM_HEADLESS\)
 [ -n "$thin_exit" ] || check "the copy stayed in the fight" "$(no_if "copy of the fight is out" "$out/server.log")"
 check "no member's state left the copy alone" "$(no_if 'event=sim_desync' "$out"/diag/*)"
 check "Ana's fight went on" "$(no_if '^\[net\] stopped' "$out/Ana.err.log")"
-check "the copy reported the kills and deaths (Score)" "$(yes_if 'event=score' "$out"/diag/*)"
+if [ -n "$host_after" ]; then
+    check "the fight started with no copy (no host yet)" "$(yes_if "copy of the fight did not start \(no-host\)" "$out/server.log")"
+    check "the late host started the copy in the fight in progress" "$(yes_if "copy of the fight starts on the copy host in the fight in progress" "$out/server.log")"
+    check "a member sent the copy the fight's state" "$(yes_if "(Ana|Bia) sends? the fight's state at frame" "$out/server.log")"
+    check "the copy restored that state" "$(yes_if '^\[dropin\] restored the state of frame' "$copy_log")"
+    check "the copy referees" "$(yes_if 'it referees from frame' "$out/server.log")"
+    check "the member-seeded copy's kills and deaths were not heard" "$(no_if 'event=score' "$out"/diag/*)"
+else
+    check "the copy reported the kills and deaths (Score)" "$(yes_if 'event=score' "$out"/diag/*)"
+fi
+if [ -n "$lag_member" ]; then
+    check "Bia (slowed from frame $lag_member) was demoted to her seat's stream" "$(yes_if 'event=demoted player=Bia' "$out"/diag/*)"
+    check "Bia was not taken out" "$(no_if 'event=dropped player=Bia' "$out"/diag/*)"
+    grep -h "Bia is .* behind the server clock\|Bia in seat [0-9]* runs the game" "$out/server.log" | head -4 || true
+fi
 if [ "$join_after" -gt 0 ]; then
     check "the joiner's state was asked of the copy" "$(yes_if "\(server\) sends the fight's state at frame" "$out/server.log")"
     check "the copy's state went to the joiner on its own" "$(yes_if 'arrived \(.*1 of 1 donor\(s\) alike\)' "$out/server.log")"
-    check "no member uploaded a state" "$(no_if '^\[dropin\] sent the state' "$out/Ana.err.log" "$out/Bia.err.log")"
+    if [ -n "$host_after" ]; then   # the members sent the copy its state; the joiner's came from the copy, with no fallback
+        check "the copy answered the joiner's ask (no fallback to the members)" "$(no_if "\(server\) did not send the fight's state" "$out/server.log")"
+    else
+        check "no member uploaded a state" "$(no_if '^\[dropin\] sent the state' "$out/Ana.err.log" "$out/Bia.err.log")"
+    fi
     check "Cy restored the copy's state" "$(yes_if '^\[dropin\] restored the state of frame' "$out/Cy.err.log")"
     check "Cy took the seat" "$(yes_if 'Cy takes seat .* over' "$out/server.log")"
     if [ -n "$stream_first" ]; then
@@ -283,6 +345,8 @@ for who in ana bia cy; do
     [ -f "$out/$who.hash" ] && [ -f "$out/copy.hash" ] || continue
     after=-1   # matched by frame: a joiner's own first frames are compared from the state it restored on
     [ "$who" = cy ] && after=$(sed -n 's/^\[dropin\] restored the state of frame \([0-9]*\).*/\1/p' "$out/Cy.err.log" | head -n 1)
+    # a copy started mid-fight is compared from the state it restored on
+    [ "$who" != cy ] && [ -n "$host_after" ] && after=$(sed -n 's/^\[dropin\] restored the state of frame \([0-9]*\).*/\1/p' "$copy_log" | head -n 1)
     [ "$who" = bia ] && [ -n "$repair" ] && [ -n "$desync_at" ] && after=$(sed -n "s/^\[dropin\] repair: restored the copy's state of frame \([0-9]*\).*/\1/p" "$out/Bia.err.log" | head -n 1)
     diff=$(python3 "$REPO/tools/statediff.py" "$out/$who.hash" "$out/copy.hash" --by-frame "${after:--1}" || true)
     echo "$diff"

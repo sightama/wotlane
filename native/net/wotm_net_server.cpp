@@ -863,7 +863,7 @@ namespace wotm_net
                 names.insert(conns_[static_cast<size_t>(m)]->name);
         if (l.match)
             for (const Slot &w : l.match->watchers)
-                if (!w.gone && !w.referee)   // the server's own copy is nobody watching
+                if (!w.gone && !w.referee && !w.lateCopy)   // the server's own copy is nobody watching
                     names.insert(w.name);
         return static_cast<int>(names.size());
     }
@@ -1334,7 +1334,7 @@ namespace wotm_net
     uint32_t Server::watcherRelayEnd(const Match &m, const Slot &w, size_t q) const
     {
         const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
-        const uint32_t late = w.referee ? 0u : static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));
+        const uint32_t late = w.referee || w.lateCopy ? 0u : static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));
         // a seat that left has every input it will have (up to its drop frame): it is held back from the room's frontier, not from its own
         // frozen one, or the watchers would wait for its last frames forever
         const uint32_t room = m.inputs.firstMissing();
@@ -1361,8 +1361,47 @@ namespace wotm_net
                 return dropWatcher(m, wi, "your game's state differs from the fight's (frame " + std::to_string(it->first) + "); watch again to get it anew",
                                    it->first);
             }
+            const bool caughtUp = it->first + kCopyCaughtUpFrames >= m.agreed.rbegin()->first;
             it = w.joinerHashes.erase(it);
+            if (w.lateCopy && caughtUp && ++w.hashesMatched >= kJoinerChecks)
+            {
+                if (w.stateTrusted)
+                    return makeReferee(m, wi);
+                if (w.hashesMatched == kJoinerChecks)   // said once: it holds the room's state, but one member's while others vote
+                {
+                    const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+                    log("lobby %s: the server's copy holds the fight's state, which one member sent while others vote: it only reports",
+                        l.code.c_str());
+                    diagEvent(l, "event=sim_untrusted frame=" + std::to_string(w.lastHash));
+                }
+            }
         }
+    }
+
+    bool Server::onlyVoter(const Match &m, int si) const
+    {
+        for (size_t i = 0; i < m.slots.size(); ++i)
+        {
+            const Slot &s = m.slots[i];
+            if (static_cast<int>(i) != si && !s.gone && !s.bot && s.hashFrom != kNoFrame)
+                return false;
+        }
+        return si >= 0 && static_cast<size_t>(si) < m.slots.size();
+    }
+
+    void Server::makeReferee(Match &m, size_t wi)
+    {
+        Slot &w = m.watchers[wi];
+        w.lateCopy = w.joiner = false;
+        w.referee = true;
+        m.referee = static_cast<int>(wi);
+        for (const auto &[frame, hash] : w.joinerHashes)   // the frames not judged yet wait for the referee's hash: these are it
+            m.refereeHashes[frame] = Match::SlotHash{hash, {}};
+        w.joinerHashes.clear();
+        const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+        log("lobby %s: the server's copy holds the fight's state: it referees from frame %u", l.code.c_str(), w.lastHash);
+        diagEvent(l, "event=sim_referee frame=" + std::to_string(w.lastHash));
+        checkHashes(m);
     }
 
     void Server::tickWatchers(Match &m)
@@ -1418,7 +1457,7 @@ namespace wotm_net
             w.peer = {};
         }
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
-        if (w.referee)   // the server's own copy: the fight goes on as without it (its process ends once refused, or with the match)
+        if (w.referee || w.lateCopy)   // the server's own copy: the fight goes on as without it (its process ends once refused, or with the match)
         {
             m.referee = -1;
             m.refereeHashes.clear();
@@ -1497,7 +1536,7 @@ namespace wotm_net
         Match::Transfer &t = m.transfer;
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
         const std::vector<Slot *> waiting = stateWaiters(m);
-        t.active = t.complete = t.cached = t.unwanted = false;
+        t.active = t.complete = t.cached = t.unwanted = t.trusted = false;
         t.bytes.clear();
         t.copies.clear();
         if (waiting.empty())
@@ -1604,6 +1643,7 @@ namespace wotm_net
             return refuseWaitingJoiners(m, "the players in the fight disagree on its state; try again later");
         }
         const size_t donors = t.copies.size();
+        t.trusted = alike >= 2 || agreed->donor == kRefereeDonor || onlyVoter(m, agreed->donor);
         t.bytes = std::move(agreed->bytes);   // one copy of the state is all the server keeps from here on
         t.frame = t.asked;
         t.total = agreed->total;
@@ -1691,6 +1731,8 @@ namespace wotm_net
                 send(s->peer, proto::kControl, proto::encode(p), true);
                 s->stateSent = static_cast<uint32_t>(end);
                 s->hasState = t.complete && s->stateSent == t.total;
+                if (s->hasState)   // the state it loads, and only that one, says whether a copy started mid-fight may referee
+                    s->stateTrusted = t.trusted;
             }
             left = left || !s->hasState;
         }
@@ -3157,6 +3199,8 @@ namespace wotm_net
         };
         if (m.dropIn)
             env.push_back("WOTM_NETBOTS=" + m.bots);
+        if (copy.lateCopy)   // the fight runs already: it takes a member's state first, as a watcher joining mid-fight does
+            env.push_back("WOTM_NETJOIN=1");
         if (cfg_.thinStream && cfg_.spectateDelayMs == 0)   // it records its drawing for the thin spectators (none with a spectate delay)
             env.push_back("WOTM_THIN_STREAM=1");
         if (!cfg_.simIso.empty())
@@ -3165,17 +3209,19 @@ namespace wotm_net
         return env;
     }
 
-    void Server::startCopy(Lobby &l, Match &m)
+    void Server::startCopy(Lobby &l, Match &m, bool midFight)
     {
         if (!cfg_.simStart && cfg_.simExe.empty() && cfg_.copySecret.empty())
             return;
         Slot s;
-        s.watcher = s.referee = true;
+        s.watcher = true;
+        s.referee = !midFight;
+        s.lateCopy = s.joiner = s.memberState = midFight;
         s.token = newToken();
         s.name = "(server)";   // no player can take it: names are letters, digits, _ and - (proto::cleanName)
         s.reservedAt = Clock::now();
         s.hashFrom = kNoFrame;
-        s.need.assign(m.slots.size(), 0u);   // in from the first frame
+        s.need.assign(m.slots.size(), midFight ? kNoFrame : 0u);   // in from the first frame, or from the state's (beginTransfer)
         s.sent = s.need;
         const auto gone = std::find_if(m.watchers.begin(), m.watchers.end(), [](const Slot &w) { return w.gone && !w.peer; });
         const size_t at = static_cast<size_t>(gone - m.watchers.begin());
@@ -3209,10 +3255,12 @@ namespace wotm_net
             dropThinPlayers(m, "the server could not draw this fight; join again");
             return;
         }
-        m.referee = static_cast<int>(at);
-        log("lobby %s: the server's copy of the fight starts%s", l.code.c_str(),
-            !m.copy ? "" : m.copy->pid() > 0 ? (" (pid " + std::to_string(m.copy->pid()) + ")").c_str() : " on the copy host");
-        diagEvent(l, "event=sim_start");
+        if (!midFight)
+            m.referee = static_cast<int>(at);
+        log("lobby %s: the server's copy of the fight starts%s%s", l.code.c_str(),
+            !m.copy ? "" : m.copy->pid() > 0 ? (" (pid " + std::to_string(m.copy->pid()) + ")").c_str() : " on the copy host",
+            midFight ? " in the fight in progress, from a member's state" : "");
+        diagEvent(l, midFight ? "event=sim_start mid_fight=1" : "event=sim_start");
     }
 
     bool Server::startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err)
@@ -3284,6 +3332,9 @@ namespace wotm_net
             c.copyHeard = now;
             sendToCopyHost("COPYHOST ok");
             log("a copy host connected: the world's fights get their copy there");
+            for (Lobby &l : lobbies_)   // a world fight that began with no host gets its copy now, from a member's state (drop-in's)
+                if (l.world && l.match && l.match->started && l.match->dropIn && !l.match->copy)
+                    startCopy(l, *l.match, true);
             if (!cfg_.copyWake.empty() && cfg_.world)
             {
                 copyMayBeRunning_ = true;
@@ -4195,7 +4246,7 @@ namespace wotm_net
                 if (proto::decode(data, part))
                     onSnapshotPart(*m, kRefereeDonor, part);
             }
-            else if (t == proto::Type::Score && r->referee)   // the only kills and deaths the server hears
+            else if (t == proto::Type::Score && r->referee && !r->memberState)   // the only kills and deaths the server hears
             {
                 proto::Score s;
                 if (proto::decode(data, s))

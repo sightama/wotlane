@@ -7443,6 +7443,7 @@ namespace
         std::atomic<uint32_t> askSeenAt{MatchClient::kNoFrame};   // its frame when it first saw the server's ask
         std::atomic<bool> sendHashes{true};   // false: none after its takeover (the test sends them)
         std::atomic<bool> noHashes{false};    // true: none at all, as a client dodging the check would
+        uint32_t hashLate = 0;                // it sends each frame's hash this many frames later, as a game that trails the room would
         std::atomic<bool> idle{false};        // true: it sends the neutral pad, as a tab nobody plays in does
         uint64_t hashSalt = 0;
         std::atomic<uint32_t> wrongAt{MatchClient::kNoFrame};   // its hash of this frame differs: its state went wrong there once
@@ -7526,8 +7527,9 @@ namespace
                         for (int k = 0; k < client.players(); ++k)
                             v.push_back(client.input(k, frame));
                     }
-                    if (!noHashes && (sendHashes || client.takeoverFrame() == MatchClient::kNoFrame) && frame % kHashEvery == 0)
-                        client.sendHash(frame, hashOf(frame));
+                    if (const uint32_t hf = frame - hashLate; !noHashes && (sendHashes || client.takeoverFrame() == MatchClient::kNoFrame) &&
+                                                              frame >= hashLate && hf % kHashEvery == 0)
+                        client.sendHash(hf, hashOf(hf));
                     const bool catchingUp = joiner && client.firstMissing() > frame + kReadyWithin;
                     if (joiner && !catchingUp && client.takeoverFrame() == MatchClient::kNoFrame && (!saidReady || frame % 15 == 0))
                     {
@@ -9399,10 +9401,13 @@ namespace
     // the server's copy as the test plays it: a spectator from the fight's first frame, with the address, token and bot seats the server
     // gave it; it answers the server's asks with its own state (bytes apart from the members') and hashes like a member
     std::unique_ptr<WorldMember> playCopy(const std::map<std::string, std::string> &env, uint64_t hashSalt = 0, const std::string &config = "cfg",
-                                          std::chrono::milliseconds pace = std::chrono::milliseconds(5), int wire = p::kWire)
+                                          std::chrono::milliseconds pace = std::chrono::milliseconds(5), int wire = p::kWire,
+                                          const std::function<void(WorldMember &)> &before = {})   // sets it up before it plays
     {
         auto c = std::make_unique<WorldMember>();
         c->pace = pace;
+        if (before)
+            before(*c);
         ClientConfig cc;
         CHECK(env.count("WOTM_NET") && env.count("WOTM_NETTOKEN"));
         if (!env.count("WOTM_NET"))
@@ -9415,6 +9420,7 @@ namespace
         cc.bots = p::seatList(env.count("WOTM_NETBOTS") ? env.at("WOTM_NETBOTS") : "", 8);
         cc.watch = true;
         cc.wire = wire;
+        cc.lateJoin = c->joiner = env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1";   // a copy started mid-fight
         c->hashSalt = hashSalt;
         c->state.assign(50000, 0x5A);
         std::string err;
@@ -10039,8 +10045,8 @@ namespace
     }
 
     // with no host connected (its machine is still booting, or the secret is wrong) a world fight runs without a copy, still on the
-    // server clock; a host that connects later runs the next fight's copy
-    TEST(copy_host_missing_leaves_the_fight_without_a_copy_until_the_next_one)
+    // server clock; a host that connects later runs the next fight's copy too
+    TEST(copy_host_missing_leaves_the_fight_on_the_clock_without_a_copy)
     {
         const fs::path dir = tempDir("copyhostlate");
         ServerConfig cfg = hostedCopyConfig(dir);
@@ -10062,6 +10068,40 @@ namespace
         auto bia = startWorldFight(cfg, b, fight);   // the next fight
         CHECK(fight.count("clock") && fight.at("clock") == "1");
         CHECK(hostedCopyEnv(dir).size() > 0u);
+    }
+
+    // a host that connects while a world fight runs (its machine woke on the fight's first press) starts that fight's copy at once, as a
+    // spectator joining mid-fight (WOTM_NETJOIN): a member sends it the fight's state, and once its hashes hold the room's it referees,
+    // so the next joiner takes the copy's state (docs/investigacoes/2026-12-15/global-lag)
+    TEST(copy_host_that_connects_mid_fight_gives_the_running_fight_its_copy)
+    {
+        const fs::path dir = tempDir("copyhostmid");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitForDiag(dir / "diag", "event=sim_failed").find("why=no-host") != std::string::npos);
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);   // (it waits for the copy's start)
+        CHECK(env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1");
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(dir / "diag", "event=drop_in_state_asked").find("donors=Ana") != std::string::npos);
+        CHECK(waitForDiag(dir / "diag", "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(readDiagDir(dir / "diag").find("donors=(server)") != std::string::npos);
+        const uint32_t f = std::min(ana->frame.load(), copy->frame.load()) - 10u;
+        CHECK(copy->inputsOf(f) == ana->inputsOf(f));
+        // its kills and deaths are never heard: they grew from a member's state, which a lone member could have made up
+        copy->client.sendScore(f, {5, 0, 0, 0, 0, 0, 0, 0}, {0, 5, 0, 0, 0, 0, 0, 0});
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(readDiagDir(dir / "diag").find("event=score") == std::string::npos);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
     // the copy host has a port of its own on the internal address (--copy-listen): the public lobby port takes no COPYHOST, nor does a
@@ -11293,6 +11333,127 @@ namespace
         CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
         CHECK(!ana->failed && !bia->failed);
     }
+
+#ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)
+    // the copy started when its host connects mid-fight (copy_host_that_connects_mid_fight_gives_the_running_fight_its_copy) brings back
+    // what needs it: a member that falls behind is demoted to the copy's stream of its seat instead of taken out
+    TEST(clock_copy_started_mid_fight_brings_back_demotion)
+    {
+        const fs::path dir = tempDir("copymiddemote");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.thinStream = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 1000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.size() > 0u);
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(dir / "diag", "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        bia->halt();
+        CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 6000));
+        CHECK(!ana->failed && !copy->failed && ana->client.status() == MatchClient::Status::Running);
+    }
+
+    // a copy started mid-fight whose state came from one member while another member votes (Bia away when the host connects, so she
+    // donates nothing) never referees: the hashes do not cover all of a state, and a referee outranks the members' majority, so one
+    // modified client could get the others taken out. It stays a watcher that only reports
+    TEST(clock_copy_started_mid_fight_from_one_of_two_voters_never_referees)
+    {
+        const fs::path dir = tempDir("copymidlone");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        bia->client.setAway(true);
+        CHECK(waitFor([&] { return ana->client.away(bia->client.localPlayer()); }));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.size() > 0u);
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(dir / "diag", "event=drop_in_state ").find("alike=1/1") != std::string::npos);
+        CHECK(waitForDiag(dir / "diag", "event=sim_untrusted").find("event=sim_untrusted") != std::string::npos);
+        CHECK(readDiagDir(dir / "diag").find("event=sim_referee") == std::string::npos);
+        // a later state both send alike (for Cy) is not the one the copy loaded: it still only reports
+        bia->client.setAway(false);
+        CHECK(waitFor([&] { return !ana->client.away(bia->client.localPlayer()); }));
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(readDiagDir(dir / "diag").find("alike=2/2") != std::string::npos);
+        const uint32_t at = copy->frame;
+        CHECK(waitFor([&] { return copy->frame > at + 4 * WorldMember::kHashEvery; }, 10000));
+        CHECK(readDiagDir(dir / "diag").find("event=sim_referee") == std::string::npos);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed && !cy->failed);
+    }
+
+    // a copy started mid-fight referees only once its matching hashes are close to the room's newest agreed frame (kCopyCaughtUpFrames):
+    // one whose hashes trail by more would hold the judging back. This one's hashes come 4 hash periods late: it never referees
+    TEST(clock_copy_started_mid_fight_still_behind_does_not_referee)
+    {
+        const fs::path dir = tempDir("copymidbehind");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.size() > 0u);
+        if (env.empty())
+            return;
+        auto copy = playCopy(env, 0, "cfg", std::chrono::milliseconds(5), p::kWire,
+                             [](WorldMember &c) { c.hashLate = 4 * WorldMember::kHashEvery; });
+        CHECK(waitForDiag(dir / "diag", "event=drop_in_state ").size() > 0u);
+        const uint32_t at = copy->frame;
+        CHECK(waitFor([&] { return copy->frame > at + 8 * WorldMember::kHashEvery; }, 10000));   // its late hashes matched the room's
+        CHECK(readDiagDir(dir / "diag").find("event=sim_referee") == std::string::npos);
+        CHECK(readDiagDir(dir / "diag").find("watch_state_differs") == std::string::npos);
+        CHECK(!ana->failed && !copy->failed);
+    }
+
+    // a copy started mid-fight whose state differs from the room's is dropped as any watcher would be; the fight goes on without a
+    // referee
+    TEST(clock_copy_started_mid_fight_whose_state_differs_is_dropped)
+    {
+        const fs::path dir = tempDir("copymiddiffers");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.size() > 0u);
+        if (env.empty())
+            return;
+        auto copy = playCopy(env, 7);   // its hashes differ
+        CHECK(waitForDiag(dir / "diag", "event=watch_state_differs").find("player=(server)") != std::string::npos);
+        CHECK(readDiagDir(dir / "diag").find("event=sim_referee") == std::string::npos);
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30; }));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+#endif
 
     // Demotion (docs/investigacoes/2026-12-07/tier1-rollback/README.md section 8.2): a fight on the server clock with its copy and thin
     // streams, where Bia's client can play on the stream (demote=1, proto::kWireStreamFirst) and Ana's cannot
