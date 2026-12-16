@@ -646,7 +646,8 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   with `--server-clock`, members as donors, the members' quorum, no thin stream and so no demotion (a member that falls behind is
   taken out). A host that connects mid-fight starts the running fight's copy at once (`event=sim_start mid_fight=1`, `WOTM_NETJOIN=1`):
   a member sends it the fight's state as for a joiner, and once two of its hashes within 30 frames of the room's newest agreed one
-  match the room's it referees (`event=sim_referee`): from then on it is the donor, the referee and the thin stream, and demotion is back. A host that goes
+  match the room's it referees (`event=sim_referee`): from then on it is the donor, the referee and the thin stream, and demotion is back.
+  Its Score is never heard (`Slot::memberState`): its kills and deaths grew from a member's state, which a lone member could make up. A host that goes
   away takes its copies out at once (`event=sim_exit status=host-gone`, then `sim_gone`), and stops what it ran; it dials again
   every 2 s.
 - **The copy VM's watchdog.** With `--copy-host-idle <minutes>` the host runs `--copy-host-idle-command` once (a poweroff) when it has
