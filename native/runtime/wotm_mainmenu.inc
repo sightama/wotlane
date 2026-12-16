@@ -423,7 +423,7 @@ static std::string bindValue(int b, int map)
 }
 
 // Values the option cycles through, in ascending order
-static int choices(st::Key k, int out[16])
+static int choices(st::Key k, int out[24])
 {
     switch (k)
     {
@@ -440,7 +440,7 @@ static int choices(st::Key k, int out[16])
     case st::LmsRespawns: for (int i = 0; i < 10; ++i) out[i] = i; return 10;
     case st::ArcadeCpus: for (int i = 0; i < 7; ++i) out[i] = i + 1; return 7;
     case st::VolSfx:
-    case st::VolMusic: for (int i = 0; i <= 10; ++i) out[i] = i * 10; return 11;
+    case st::VolMusic: for (int i = 0; i <= 20; ++i) out[i] = i * 5; return 21;
     case st::Prompts:   // without PLAYSTATION: same as ORIGINAL (AUTO still uses it with a PlayStation gamepad)
     {
         int n = 0;
@@ -455,7 +455,7 @@ static int choices(st::Key k, int out[16])
 // the list (from an environment variable) goes to the list's neighbor in that direction.
 static int stepValue(st::Key k, int cur, int dir, bool wrap)
 {
-    int c[16];
+    int c[24];
     const int n = choices(k, c);
     int i = -1;
     for (int j = 0; j < n; ++j)

@@ -991,13 +991,15 @@ namespace
         CHECK(text({{"WOTM_SEED", "7"}, {"WOTM_LOCALPLAYER", "0"}}) == text({{"WOTM_SEED", "7"}}));   // 0 is no local player, as unset
     }
 
-    // Effects and music volume (AUDIO tab, #7): per-PC percentages 0..100, default 100, from WOTM_VOL_SFX / WOTM_VOL_MUSIC or settings.ini;
-    // never forced by the network profile (they change what you hear, not the game)
+    // Effects and music volume (AUDIO tab, #7): per-PC percentages 0..100, default 75 for the effects and 25 for the music (quiet enough
+    // to hear the proximity voice chat), from WOTM_VOL_SFX / WOTM_VOL_MUSIC or settings.ini; never forced by the network profile (they
+    // change what you hear, not the game)
     TEST(volume_settings_are_per_pc_percentages)
     {
         namespace st = wotm::settings;
         CHECK(std::string(st::kEnv[st::VolSfx]) == "WOTM_VOL_SFX" && std::string(st::kEnv[st::VolMusic]) == "WOTM_VOL_MUSIC");
-        CHECK(st::kDefault[st::VolSfx] == 100 && st::kDefault[st::VolMusic] == 100);
+        CHECK(st::kDefault[st::VolSfx] == 75 && st::kDefault[st::VolMusic] == 25);
+        CHECK(st::g_val[st::VolSfx].load() == 75 && st::g_val[st::VolMusic].load() == 25);
         int v = -1;
         CHECK(st::parse(st::VolSfx, "40", v) && v == 40);
         CHECK(st::parse(st::VolMusic, "0", v) && v == 0);
@@ -1007,6 +1009,29 @@ namespace
         st::g_netProfile.store(true);
         CHECK(!st::forced(st::VolSfx) && !st::forced(st::VolMusic));
         st::g_netProfile.store(false);
+    }
+    // A settings.ini from before SETTINGS_VERSION 1 holds 100 for both volumes unless the player changed one (every save writes every
+    // key back): once, such a file moves to the quieter defaults; any other pair, or a file of the current version, keeps its values
+    TEST(old_settings_file_at_full_volume_moves_to_the_quieter_defaults_once)
+    {
+        namespace st = wotm::settings;
+        CHECK(st::kSettingsVersion == 1);
+        CHECK(st::iniText().find("\nSETTINGS_VERSION=1\n") != std::string::npos);
+        auto volumes = [](int sfx, int music) { st::g_val[st::VolSfx].store(sfx); st::g_val[st::VolMusic].store(music); };
+        auto are = [](int sfx, int music) { return st::get(st::VolSfx) == sfx && st::get(st::VolMusic) == music; };
+        volumes(100, 100);
+        CHECK(st::migrateVolumes(0));
+        CHECK(are(75, 25));
+        volumes(100, 50);   // the player turned the music down: both stay
+        CHECK(!st::migrateVolumes(0));
+        CHECK(are(100, 50));
+        volumes(50, 100);
+        CHECK(!st::migrateVolumes(0));
+        CHECK(are(50, 100));
+        volumes(100, 100);   // chosen in a file of the current version
+        CHECK(!st::migrateVolumes(st::kSettingsVersion));
+        CHECK(are(100, 100));
+        volumes(st::kDefault[st::VolSfx], st::kDefault[st::VolMusic]);
     }
 
     // Wide HUD (FEATURES tab): the HUD at the edges of a wide window, on by default; off keeps the game's 4:3 placement. Drawing only, so

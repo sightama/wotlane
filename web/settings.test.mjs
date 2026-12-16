@@ -139,6 +139,28 @@ test('setOption refuses a key or a value the page does not offer', () => {
   assert.equal(setOption('', 'WOTM_MSAA', '4').endsWith('WOTM_MSAA=4\n'), true);
 });
 
+test('effects at 75% and music at 25% by default, in 5% steps', () => {
+  const option = (key) => OPTIONS.find((o) => o.key === key);
+  assert.equal(option('WOTM_VOL_SFX').def, '75');
+  assert.equal(option('WOTM_VOL_MUSIC').def, '25');
+  for (const key of ['WOTM_VOL_SFX', 'WOTM_VOL_MUSIC'])
+    assert.deepEqual(option(key).choices.map(([v]) => Number(v)), Array.from({ length: 21 }, (_, i) => i * 5));
+});
+
+// the game moves an older file's volumes at 100 and 100 to the defaults once (wotm_settings.hpp migrateVolumes); a volume the player
+// picks on this page is a choice, so the file it lands in is stamped with the current version
+test('setOption stamps the settings version when it sets a volume', () => {
+  const version = hpp.match(/kSettingsVersion = (\d+);/)[1];
+  const old = '# Recompiled options (main menu); same keys as the environment variables\nWOTM_VOL_SFX=100\nWOTM_VOL_MUSIC=100\n';
+  const music = parseIni(setOption(old, 'WOTM_VOL_MUSIC', '100'));
+  assert.equal(music.get('SETTINGS_VERSION'), version);
+  assert.equal(music.get('WOTM_VOL_MUSIC'), '100');
+  assert.equal(parseIni(setOption('', 'WOTM_VOL_SFX', '100')).get('SETTINGS_VERSION'), version);
+  assert.equal(parseIni(setOption(old, 'WOTM_MSAA', '4')).has('SETTINGS_VERSION'), false);   // not a volume: the game decides
+  const stamped = old + 'SETTINGS_VERSION=' + version + '\n';
+  assert.equal(setOption(stamped, 'WOTM_VOL_SFX', '50'), stamped.replace('WOTM_VOL_SFX=100', 'WOTM_VOL_SFX=50'));
+});
+
 test('choiceFor gives the default when the file has no line, and flags a value the page does not offer', () => {
   const msaa = OPTIONS.find((o) => o.key === 'WOTM_MSAA');
   assert.deepEqual(choiceFor(msaa, ''), { value: '0', custom: false });

@@ -72,7 +72,7 @@ inline constexpr const char *kEnv[kKeys] = {"WOTM_RES",        "WOTM_ASPECT",   
                                             "WOTM_ANNOUNCER",  "WOTM_SKIPINTRO",   "WOTM_VIBRATION",   "WOTM_INTERP",
                                             "WOTM_SUPERJUMP",  "WOTM_FASTMONSTERS", "WOTM_TURBO",     "WOTM_VOL_SFX",   "WOTM_VOL_MUSIC",
                                             "WOTM_HUDWIDE",     "WOTM_DPADTARGET",  "WOTM_HIDEHUD",    "WOTM_VERSUSWINS", "WOTM_LMS_RESPAWNS", "WOTM_ARCADE_CPUS"};
-inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1, 0, 3};
+inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 75, 25, 1, 1, 0, 1, 0, 3};
 inline constexpr const char *kPromptNames[] = {"auto", "original", "keyboard", "xbox", "playstation", "nintendo"};
 inline constexpr int kPromptStyles = 6;
 enum PromptStyle { PromptAuto, PromptOriginal, PromptKeyboard, PromptXbox, PromptPs, PromptNintendo };
@@ -88,7 +88,7 @@ inline constexpr const char *kAspectNames[] = {"dynamic", "4:3", "16:9", "16:10"
 inline constexpr float kAspectRatio[] = {0.f, 4.f / 3.f, 16.f / 9.f, 16.f / 10.f, 21.f / 9.f, 32.f / 9.f};
 inline constexpr int kAspects = 6;
 
-inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1, 0, 3};
+inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 75, 25, 1, 1, 0, 1, 0, 3};
 inline std::filesystem::path g_path;   // empty: no file (WOTM_SETTINGS=0 or before load)
 inline std::mutex g_fileMutex;
 inline bool g_pathPending = false;   // load found keys from an older layout: rewrites the file at the end of load
@@ -359,6 +359,17 @@ inline constexpr uint32_t kLayout4DefaultKb[kBinds] = {kbPair(265), kbPair(264),
                                                        kbPair(49), kbPair(50), kbPair(342)};
 // KB_LAYOUT in settings.ini: the KB_ lines of a file from a layout before 3 are ignored (the player gets the new defaults)
 inline constexpr int kKbLayout = 5;
+// SETTINGS_VERSION in settings.ini (none = 0). Before version 1 both volumes defaulted to 100, and every save writes every key back, so
+// an older file at 100 and 100 holds the defaults of then, not the player's choice: it moves once to the quieter defaults (the music
+// low enough to hear the proximity voice chat). Any other pair stays. Returns whether the volumes changed
+inline constexpr int kSettingsVersion = 1;
+inline bool migrateVolumes(int fileVersion)
+{
+    if (fileVersion >= 1 || g_val[VolSfx].load() != 100 || g_val[VolMusic].load() != 100) return false;
+    g_val[VolSfx].store(kDefault[VolSfx]);
+    g_val[VolMusic].store(kDefault[VolMusic]);
+    return true;
+}
 
 // whether two key pairs hold the same keys, in either order
 inline constexpr bool sameKeys(uint32_t a, uint32_t b) { return a == b || a == ((b >> 16) | (b << 16)); }
@@ -514,6 +525,7 @@ inline std::string iniText()
     f << "# Recompiled options (main menu); same keys as the environment variables\n";
     for (int k = 0; k < kKeys; ++k)
         f << kEnv[k] << '=' << format(Key(k), get(Key(k))) << '\n';
+    f << "SETTINGS_VERSION=" << kSettingsVersion << '\n';
     f << "# Keys (KB_) and gamepad buttons for each PS2 button (PAD_ = player 1, PAD2_..PAD4_ = players 2 to 4): CONTROLS tab\n";
     f << "KB_LAYOUT=" << kKbLayout << '\n';
     for (int b = 0; b < kBinds; ++b)
@@ -581,7 +593,7 @@ inline void load(const std::filesystem::path &dir)
     std::call_once(once, [&] {
         const char *off = std::getenv("WOTM_SETTINGS");
         const bool useFile = !(off && off[0] == '0');
-        int fromFile = 0, fromEnv = 0, kbLayout = 0;
+        int fromFile = 0, fromEnv = 0, kbLayout = 0, fileVersion = 0;
         uint32_t fileKb[kBinds] = {};
         bool kbSeen[kBinds] = {};
         if (useFile)
@@ -607,6 +619,8 @@ inline void load(const std::filesystem::path &dir)
                         g_l3Dash[p].store(std::atoi(val.c_str()) != 0 ? 1 : 0), ++fromFile;
                 if (key == "KB_LAYOUT")
                     kbLayout = std::atoi(val.c_str());
+                if (key == "SETTINGS_VERSION")
+                    fileVersion = std::atoi(val.c_str());
                 for (int b = 0; b < kBinds; ++b)
                 {
                     if (key == std::string("KB_") + kBindNames[b])
@@ -639,6 +653,14 @@ inline void load(const std::filesystem::path &dir)
             else if (kbFromFile)
             {
                 std::fprintf(stderr, "[settings] keys from layout %d ignored: keyboard on layout %d (WASD and mouse)\n", kbLayout, kKbLayout);
+                g_pathPending = true;
+            }
+            // a file from an older version: its volumes may move to the quieter defaults, and it is rewritten with the current version
+            if (fromFile && fileVersion < kSettingsVersion)
+            {
+                if (migrateVolumes(fileVersion))
+                    std::fprintf(stderr, "[settings] volumes from settings version %d at 100%%: effects %d%%, music %d%% (the defaults)\n", fileVersion,
+                                 get(VolSfx), get(VolMusic));
                 g_pathPending = true;
             }
         }

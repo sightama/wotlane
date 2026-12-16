@@ -48,10 +48,10 @@ export const OPTIONS = [
   // `range`: a slider instead of a list of choices. The master volume applies at once (web/volume.js), in the game too
   { key: 'VOLUME', page: true, range: { min: 0, max: 100, step: 5 }, tab: 'game', group: 'Sound', label: 'Master volume', def: '100',
     hint: 'All the sound, including the narrator and the boot movies. Changes at once, in the game too; 0 is mute. Only in this browser.' },
-  { key: 'WOTM_VOL_SFX', tab: 'game', group: 'Sound', label: 'Effects volume', def: '100',
-    hint: 'Hits, roars, crashes and menu sounds. Only on this computer.', choices: percents(0, 100, 10) },
-  { key: 'WOTM_VOL_MUSIC', tab: 'game', group: 'Sound', label: 'Music volume', def: '100',
-    hint: 'The music of the menus and the levels. Only on this computer.', choices: percents(0, 100, 10) },
+  { key: 'WOTM_VOL_SFX', tab: 'game', group: 'Sound', label: 'Effects volume', def: '75',
+    hint: 'Hits, roars, crashes and menu sounds. Only on this computer.', choices: percents(0, 100, 5) },
+  { key: 'WOTM_VOL_MUSIC', tab: 'game', group: 'Sound', label: 'Music volume', def: '25',
+    hint: 'The music of the menus and the levels. Only on this computer.', choices: percents(0, 100, 5) },
   { key: 'WOTM_ANNOUNCER', tab: 'game', group: 'Sound', label: 'Narrator', def: '1',
     hint: 'A voice calls out the monster and the level you pick, or the monster roars.',
     choices: [['0', 'Off'], ['1', 'Voice'], ['2', 'Monster roar']] },
@@ -121,11 +121,17 @@ export function setIni(text, key, value) {
   return `${base}${key}=${value}\n`;
 }
 
+// The game moves the volumes of a file older than SETTINGS_VERSION 1 from 100 and 100 to its defaults once (native/wotm_settings.hpp
+// migrateVolumes); a volume picked here is the player's choice, so the file it lands in gets the current version
+const SETTINGS_VERSION = '1';
+const VOLUMES = ['WOTM_VOL_SFX', 'WOTM_VOL_MUSIC'];
+
 export function setOption(text, key, value) {
   const option = OPTIONS.find((o) => o.key === key);
   if (!option) throw new Error(`unknown setting ${key}`);
   if (!option.choices.some(([v]) => v === value)) throw new Error(`${value} is not a choice for ${key}`);
-  return setIni(text, key, value);
+  const out = setIni(text, key, value);
+  return VOLUMES.includes(key) && !parseIni(out).has('SETTINGS_VERSION') ? setIni(out, 'SETTINGS_VERSION', SETTINGS_VERSION) : out;
 }
 
 // The drawing of a phone, or of a device measured too slow for its matches (web/rate.js), in an online match: the main thread that
