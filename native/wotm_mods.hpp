@@ -94,6 +94,11 @@ struct Custom {
     std::string resetStem;
     bool ownChr = false;
     bool ownAic = false;
+    // .BNK in "files": its own sound bank, with the type bank's sound numbers (wotm_snd.inc swaps it in around this instance's sounds);
+    // empty = the type's. One named GENAM* (GENAMB_S.BNK, GENAM_LS.BNK) is its own common bank instead (BANK_AMBIENT: sprint, ram, drag...)
+    std::filesystem::path bank;
+    std::filesystem::path ambientBank;
+    bool specialRoar = false;   // "specialRoar": its special starts with its cry (the entry cinema's sound; wotm_custom.inc)
     std::string cameraFrom;     // MonsterLongNames of the .CHR to take the camera from ("lizard"); empty = its own type's
     float cameraScale = 1.f;    // distances for the borrowed camera
     std::string narrator;       // narrator/<name>.mp3 (empty = the type's)
@@ -715,12 +720,15 @@ private:
         namespace fs = std::filesystem;
         std::error_code ec;
         fs::path chr, aicAny, aic[3];
+        c.bank.clear();
+        c.ambientBank.clear();
         for (auto it = fs::recursive_directory_iterator(c.files, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (ec) break;
             if (!it->is_regular_file(ec)) continue;
             const std::string ext = key(it->path().extension().string()), stem = key(it->path().stem().string());
             fs::path *slot = nullptr;
             if (ext == ".CHR") slot = &chr;
+            else if (ext == ".BNK") slot = stem.rfind("GENAM", 0) == 0 ? &c.ambientBank : &c.bank;
             else if (ext == ".AIC") slot = !stem.empty() && stem.back() >= '0' && stem.back() <= '2' ? &aic[stem.back() - '0'] : &aicAny;
             if (!slot) continue;
             if (!slot->empty())
@@ -749,6 +757,10 @@ private:
             c.ownAic = true;
             what += std::string(what.empty() ? "" : ", ") + ".AIC " + std::to_string(d) + " " + p.filename().string();
         }
+        if (!c.bank.empty())
+            what += std::string(what.empty() ? "" : ", ") + "sound bank " + c.bank.filename().string();
+        if (!c.ambientBank.empty())
+            what += std::string(what.empty() ? "" : ", ") + "common bank " + c.ambientBank.filename().string();
         if (!what.empty())
             std::fprintf(stderr, "[mods] monster %s: %s (RST/%s)\n", c.id.c_str(), what.c_str(), c.resetStem.c_str());
     }
@@ -819,6 +831,7 @@ private:
                         c.cameraScale = float(sc->i) / 100.f;
                 }
                 if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) c.narrator = lower(na->s);
+                if (const json::Value *sr = v.get("specialRoar")) c.specialRoar = sr->asBool(false);
                 // "portrait": HUD portrait PNG (in the monster's folder or the mod root), replacing the <PREFIX><costume>.RTX image
                 // with texId "portraitTex" (default: ASSBOSS1's, 6; the last entry in the .RTX, 128x64)
                 if (const json::Value *po = v.get("portrait"); po && po->type == json::Value::Str && !po->s.empty()) {

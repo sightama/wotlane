@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "wotm_rollback.hpp"
+#include "wotm_guestmem.hpp"
 
 namespace wotm::snd {
 
@@ -66,6 +67,37 @@ constexpr u32 kGameBankBase = 0x10000, kHostBankBase = 0x40000000;
 constexpr size_t kStateHeaderBytes = 8;   // what a saved state starts with: a tag and the state's size, so another version's is refused
 constexpr u32 kStateTag = 0x31444e53;       // "SND1"
 constexpr u32 kRetireFrames = 128;    // game frames the engine keeps a bank the game unloaded (a rollback can go back to before that)
+
+// The gSoundBanks entry a monster type's sounds play from (SoundManager::loadMonsterBank: type 6 has none; BANK_MECH for Goliath,
+// BANK_FINAL for Jelly and the final form); -1 for none
+inline int monsterBankSlot(u32 type) {
+    if (type >= 1 && type <= 11 && type != 6) return int(type) - 1;
+    return type == 13 ? 22 : type == 14 || type == 15 ? 24 : -1;
+}
+// A custom's own bank put in a gSoundBanks entry (at `table`, guest RAM) around one of its sound calls. A monster without its own bank
+// called inside another's swap (a game monster of the same type) gets the game's bank back; each swap puts back what it found.
+struct BankSwaps {
+    struct Swap { int slot = -1; u32 prev = 0; };
+    u32 real[32] = {};   // the game's entry while a swap of that entry is open
+    int depth[32] = {};
+    // want: the custom's bank handle, 0 for a monster without one. false: nothing swapped
+    bool swap(u8 *ram, u32 table, int slot, u32 want, Swap &s) {
+        if (slot < 0 || slot >= 32) return false;
+        if (!want && depth[slot]) want = real[slot];
+        if (!want) return false;
+        const u32 a = table + 4u * u32(slot);
+        std::memcpy(&s.prev, ram + a, 4);
+        s.slot = slot;
+        if (!depth[slot]++) real[slot] = s.prev;
+        guestmem::put<u32>(ram, a, want);
+        return true;
+    }
+    void unswap(u8 *ram, u32 table, const Swap &s) {
+        if (s.slot < 0) return;
+        guestmem::put<u32>(ram, table + 4u * u32(s.slot), s.prev);
+        --depth[s.slot];
+    }
+};
 
 inline u16 rd16(const u8 *p) { return u16(p[0] | (p[1] << 8)); }
 inline u32 rd32(const u8 *p) { return u32(p[0]) | (u32(p[1]) << 8) | (u32(p[2]) << 16) | (u32(p[3]) << 24); }
@@ -538,6 +570,15 @@ public:
         std::lock_guard<std::mutex> g(m_);
         return addHostBank(std::move(b));
     }
+    // A custom monster's own bank: loaded by the port and kept like its own banks (outside the game's 32, so it never takes a game bank's
+    // handle and a restore leaves it loaded), but the game plays it, so its sounds are the game's: snapshot, handles, random numbers
+    u32 loadModBank(const std::vector<u8> &file) {
+        std::shared_ptr<Bank> b(Bank::parse(file.data(), file.size()));
+        std::lock_guard<std::mutex> g(m_);
+        const u32 h = addHostBank(std::move(b));
+        if (h) slots_[size_t(slotOf(h))].game = true;
+        return h;
+    }
     void unloadBank(u32 h) {
         std::lock_guard<std::mutex> g(m_);
         const int slot = slotOf(h);
@@ -573,9 +614,10 @@ public:
         if (slotOf(bankHandle) < 0) return 0;
         const int s = newBlock(bankHandle, sound, -1, -1, vol, pan, pm, pb, nullptr);
         if (s < 0) return 0;
-        const u32 h = bankHandle >= kHostBankBase ? kHostBankBase + ++hostHandle_ : newHandle();   // the game's count is not the port's to use
+        const bool port = portBank(bankHandle);
+        const u32 h = port ? kHostBankBase + ++hostHandle_ : newHandle();   // the game's count is not the port's to use
         st_.sounds[size_t(s)].handle = h;
-        if (bankHandle >= kHostBankBase) hostRoot_[nHostRoots_++] = u16(s);
+        if (port) hostRoot_[nHostRoots_++] = u16(s);
         else st_.root[st_.nRoots++] = u16(s);
         return h;
     }
@@ -806,7 +848,7 @@ public:
     template <class... A> static void log(const char *fmt, A... a) { std::fprintf(stderr, fmt, a...); }
 
 private:
-    struct BankSlot { u32 handle = 0; u32 lsn = 0; std::shared_ptr<Bank> bank; };
+    struct BankSlot { u32 handle = 0; u32 lsn = 0; std::shared_ptr<Bank> bank; bool game = false; };   // game: a mod bank (loadModBank)
     struct Retired { u32 handle; u32 lsn; u32 frame; std::shared_ptr<Bank> bank; };
     // A stream as the file lays it out: each channel's samples (shared; a snapshot keeps the same blob) and the header's volumes and rate
     struct StreamData {
@@ -1087,11 +1129,16 @@ private:
         r = r * 1103515245u + 12345u;
         return (r >> 16) & 0x7fff;
     }
+    bool portBank(u32 h) const {
+        if (h < kHostBankBase) return false;
+        const int slot = slotOf(h);
+        return slot < 0 || !slots_[size_t(slot)].game;
+    }
     // Whether the sound being run plays a bank of the port's own
     struct HostScope {
         Engine &e;
         bool prev;
-        HostScope(Engine &eng, u32 bankHandle) : e(eng), prev(eng.hostSound_) { eng.hostSound_ = bankHandle >= kHostBankBase; }
+        HostScope(Engine &eng, u32 bankHandle) : e(eng), prev(eng.hostSound_) { eng.hostSound_ = eng.portBank(bankHandle); }
         ~HostScope() { e.hostSound_ = prev; }
     };
 public:
@@ -1457,7 +1504,8 @@ private:
         *saveBuf_ = st_;   // without the port's own sounds and banks' rows: a snapshot is the game's state, and equal in every player's hands
         for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i) saveBuf_->sounds[size_t(i)] = SoundState{};
         for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i) saveBuf_->voices[size_t(i)] = VoiceState{};
-        for (int i = kGameBanks; i < kBankSlots; ++i) saveBuf_->cycle[size_t(i)].fill(0);
+        for (int i = kGameBanks; i < kBankSlots; ++i)   // a mod bank's rows are the game's (loadModBank)
+            if (!slots_[size_t(i)].game) saveBuf_->cycle[size_t(i)].fill(0);
         for (int i = 0; i < kMaxVoices - kHostVoices; ++i) {   // what a stream voice decoded depends on how much of the stream this PC has: not state
             VoiceState &v = saveBuf_->voices[size_t(i)];
             if (v.used && v.srcKind == 2) { v.src.h1 = v.src.h2 = 0; v.fifo.fill(0); }
@@ -1755,9 +1803,9 @@ inline void Engine::tickLfo(int s, Lfo &l) {
 
 inline bool Engine::valid(const EngineState &want, const std::array<std::shared_ptr<Bank>, kBankSlots> &bankAt,
                           const std::array<u32, kBankSlots> &handleAt, const std::array<rollback::Blob, 2 * kMaxSounds> &blobs) const {
-    auto bankFor = [&](u32 h) -> const Bank * {   // the game's banks only: the port's own are not in a snapshot
-        for (int i = 0; h && i < kGameBanks; ++i)
-            if (handleAt[size_t(i)] == h) return bankAt[size_t(i)].get();
+    auto bankFor = [&](u32 h) -> const Bank * {   // the game's banks and the mod banks it plays: the port's own are not in a snapshot
+        for (int i = 0; h && i < kBankSlots; ++i)
+            if (handleAt[size_t(i)] == h && (i < kGameBanks || slots_[size_t(i)].game)) return bankAt[size_t(i)].get();
         return nullptr;
     };
     if (want.tickPhase < 0 || want.tickPhase >= kTickSamples || want.nRoots > u32(kMaxSounds) || want.mono > 1) return false;
@@ -1879,7 +1927,8 @@ inline void Engine::loadState(rollback::Reader &r) {
     for (int i = 0; i < kGameBanks; ++i) slots_[size_t(i)] = {handleAt[size_t(i)], lsnAt[size_t(i)], std::move(bankAt[size_t(i)])};
     for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i) want->sounds[size_t(i)] = st_.sounds[size_t(i)];   // the port's own sounds play on
     for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i) want->voices[size_t(i)] = st_.voices[size_t(i)];
-    for (int i = kGameBanks; i < kBankSlots; ++i) want->cycle[size_t(i)] = st_.cycle[size_t(i)];
+    for (int i = kGameBanks; i < kBankSlots; ++i)   // the port's own banks keep their cycles; a mod bank's are the game's, from the snapshot
+        if (!slots_[size_t(i)].game) want->cycle[size_t(i)] = st_.cycle[size_t(i)];
     st_ = *want;
     for (int s = 0; s < kMaxSounds; ++s) {
         streamData_[size_t(2 * s)] = std::move(blobs[size_t(2 * s)]);

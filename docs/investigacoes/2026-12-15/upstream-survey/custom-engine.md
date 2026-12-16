@@ -13,8 +13,8 @@ table's 13 NGPs) to find a monster's costume.
 
 | Slice | Upstream | What | Notes |
 |---|---|---|---|
-| 1 | `d4a95d2e` (the `wotm_mods.hpp` part), `9d019807` | `"files"`: the custom's own folder becomes its default costume (an implicit skin, 4 and up); own `.CHR` and `.AIC` in it, served as `RST/C_<ID>.CHR` and `RST/C_<ID><difficulty>.AIC` | The costume lookup reads `bf::FileTable` in a big fight (32 files), not only `fileStatus`. This PR |
-| 2 | `19a55879`, `3b0522e3`, `4755e993` | Own sound bank (`.BNK` in `"files"`, per instance) and own common bank (`GENAMB_S.BNK`); `"specialRoar"` | 81 sound hooks (`wotm_snd.inc`); per-instance banks cost memory: check at 30 monsters |
+| 1 | `d4a95d2e` (the `wotm_mods.hpp` part), `9d019807` | `"files"`: the custom's own folder becomes its default costume (an implicit skin, 4 and up); own `.CHR` and `.AIC` in it, served as `RST/C_<ID>.CHR` and `RST/C_<ID><difficulty>.AIC` | The costume lookup reads `bf::FileTable` in a big fight (32 files), not only `fileStatus`. #486 |
+| 2 | `19a55879`, `3b0522e3`, `4755e993` | Own sound bank (`.BNK` in `"files"`, per instance) and own common bank (`GENAMB_S.BNK`); `"specialRoar"` | 81 sound hooks (`wotm_snd.inc`); the banks load as mod banks (`Engine::loadModBank`): kept by the port, their sounds game state. The special move's bank goes with slice 3. This PR |
 | 3 | `c3be295b`, `5dc40e60`, `dc5d7a04`, `78acc166`, `3755e6d4` | `"special"` (another type's special, the Robo-47 homing missile on a custom skeleton), `"rootTurn"`, `"fallBlend"`/`"landOnTouch"` | Sim: determinism runs (synctest) |
 | 4 | `9a3d9baa`, `f7dcf609`, `977708b8` | `"fireColor"`/`"shotColor"`, own costume name, narrator and logo | Presentation, plus the mods digest |
 | 5 | upstream PR #62, `d4a95d2e` and after | Playable Jelly and Cerebulon, the Mecha as a custom (`"kind": "mecha"`, tower laser) | Largest; the three slot-stride sites live here |

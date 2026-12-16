@@ -2870,6 +2870,51 @@ namespace
         e.setReader(nullptr);
     }
 
+    // A custom monster's own bank (loadModBank) is loaded by the port and kept, like its own banks, but the game plays it: its sounds are
+    // the game's (snapshot, handles, random numbers), so a rollback replays them with the same handles the game stored
+    TEST(sound_engine_mod_bank_sounds_are_the_games)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t mod = e.loadModBank(testSoundBank());
+        CHECK(mod != 0 && e.bank(mod) != nullptr);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        const uint32_t first = e.play(mod, 1, 0x400, 0, 0, 0);
+        e.advanceFrame(1);
+        CHECK(first != 0 && st.load(before));
+        CHECK(e.bank(mod) != nullptr);   // a restore leaves it loaded
+        const uint32_t again = e.play(mod, 1, 0x400, 0, 0, 0);
+        CHECK(again == first);           // the game's handle sequence, restored with the snapshot
+        e.advanceFrame(1);
+        rb::Snapshot playing;   // a snapshot with a voice of the mod bank in it loads back
+        st.save(playing, 1);
+        e.play(mod, 2, 0x400, 0, 0, 0);
+        CHECK(st.load(playing));
+        // its RAND_PLAY and PLAY_CYCLE rows are the game's too: a replay after a restore picks the same tones
+        int same = 0;
+        for (int n = 1; n <= 6; ++n)   // several save points: one of them holds a RAND_PLAY row other than its start
+        {
+            for (int i = 0; i < n; ++i) e.play(mod, 0, 0x400, 0, 0, 0), e.advanceFrame(1);
+            rb::Snapshot mid, once, twice;
+            st.save(mid, 2);
+            for (int i = 0; i < 4; ++i) e.play(mod, 0, 0x400, 0, 0, 0), e.advanceFrame(1);
+            st.save(once, 3);
+            CHECK(st.load(mid));
+            for (int i = 0; i < 4; ++i) e.play(mod, 0, 0x400, 0, 0, 0), e.advanceFrame(1);
+            st.save(twice, 3);
+            same += st.compare(once, twice).equal ? 1 : 0;
+        }
+        CHECK(same == 6);
+        e.stopAll();
+        e.unloadBank(mod);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // The game's bank handles keep counting up with every load; a bank it keeps for the whole session (the menu's) must not block the
     // loads that come after 32 others, and a rollback still brings back a bank whose table slot was taken over
     TEST(sound_engine_loads_banks_past_a_bank_that_stays_loaded)
@@ -4955,7 +5000,9 @@ TEST(mods_custom_own_files)
         std::ofstream(p, std::ios::binary) << s;
     };
     fs::remove_all(root);
-    put(root / "M" / "monsters" / "tchr" / "monster.json", R"({"id": "tchr", "base": "togera", "costume": 1, "files": true})");
+    put(root / "M" / "monsters" / "tchr" / "monster.json", R"({"id": "tchr", "base": "togera", "costume": 1, "files": true, "specialRoar": true})");
+    put(root / "M" / "monsters" / "tchr" / "files" / "MINE_S.BNK", "bank");
+    put(root / "M" / "monsters" / "tchr" / "files" / "GENAMB_S.BNK", "common bank");
     put(root / "M" / "monsters" / "tchr" / "files" / "ASSBOSS.CHR", "chr");
     put(root / "M" / "monsters" / "tchr" / "files" / "brain.aic", "aic any");
     put(root / "M" / "monsters" / "tchr" / "files" / "brain2.aic", "aic hard");
@@ -4989,10 +5036,13 @@ TEST(mods_custom_own_files)
     CHECK(chr && chr->host.filename() == "ASSBOSS.CHR" && chr->mod == "M");
     const wotm::mods::File *a0 = reg.find("RST/C_TCHR0.AIC"), *a1 = reg.find("RST/C_TCHR1.AIC"), *a2 = reg.find("RST/C_TCHR2.AIC");
     CHECK(a0 && a1 && a2 && a0->host.filename() == "brain.aic" && a1->host.filename() == "brain.aic" && a2->host.filename() == "brain2.aic");
-    CHECK(log.find("[mods] monster tchr: .CHR ASSBOSS.CHR, .AIC 0 brain.aic, .AIC 1 brain.aic, .AIC 2 brain2.aic (RST/C_TCHR)") != std::string::npos);
+    // a .BNK is its own sound bank, one named GENAM* its own common bank; "specialRoar" read
+    CHECK(cu && cu->bank.filename() == "MINE_S.BNK" && cu->ambientBank.filename() == "GENAMB_S.BNK" && cu->specialRoar);
+    CHECK(log.find("[mods] monster tchr: .CHR ASSBOSS.CHR, .AIC 0 brain.aic, .AIC 1 brain.aic, .AIC 2 brain2.aic, sound bank MINE_S.BNK, "
+                   "common bank GENAMB_S.BNK (RST/C_TCHR)") != std::string::npos);
     // no "files": the disc costume, no reset files
     const wotm::mods::Custom *plain = reg.custom("plain");
-    CHECK(plain && plain->costume == 2 && plain->files.empty() && !plain->ownChr && !plain->ownAic && !reg.find("RST/C_PLAIN.CHR"));
+    CHECK(plain && plain->costume == 2 && plain->files.empty() && !plain->ownChr && !plain->ownAic && plain->bank.empty() && !plain->specialRoar && !reg.find("RST/C_PLAIN.CHR"));
     // "files" naming a missing folder: logged, the disc costume
     const wotm::mods::Custom *lost = reg.custom("lost");
     CHECK(lost && lost->costume == 3 && lost->files.empty());
@@ -5001,6 +5051,33 @@ TEST(mods_custom_own_files)
 }
 
 // The game's reset file names a custom's own .CHR and .AIC replace (charreset/AiReset build them from MonsterLongNames)
+// A custom's own sound bank: gSoundBanks[slot] holds its handle during one of its sound calls; a game monster of the same type called
+// inside that swap sees the game's bank again; every swap puts back what it found
+TEST(snd_own_bank_swaps_nest_and_restore)
+{
+    namespace sn = wotm::snd;
+    CHECK(sn::monsterBankSlot(3) == 2 && sn::monsterBankSlot(11) == 10);   // LIZARD_S, ALIEN_S: gSoundBanks[type - 1]
+    CHECK(sn::monsterBankSlot(6) == -1 && sn::monsterBankSlot(12) == -1 && sn::monsterBankSlot(0) == -1);
+    CHECK(sn::monsterBankSlot(13) == 22 && sn::monsterBankSlot(14) == 24 && sn::monsterBankSlot(15) == 24);   // BANK_MECH, BANK_FINAL
+    std::vector<uint8_t> ram(0x1000u, 0u);
+    constexpr uint32_t kTable = 0x100u;
+    auto rd32v = [](const std::vector<uint8_t> &r, uint32_t a) { uint32_t v; std::memcpy(&v, r.data() + a, 4); return v; };
+    auto wr32v = [](std::vector<uint8_t> &r, uint32_t a, uint32_t v) { std::memcpy(r.data() + a, &v, 4); };
+    wr32v(ram, kTable + 4 * 2, 0x10005u);   // the game's LIZARD_S
+    sn::BankSwaps sw;
+    sn::BankSwaps::Swap custom, game, none;
+    CHECK(!sw.swap(ram.data(), kTable, 2, 0u, none));   // a game monster outside any swap: nothing to do
+    CHECK(sw.swap(ram.data(), kTable, 2, 0x10001u, custom) && rd32v(ram, kTable + 8) == 0x10001u);
+    CHECK(sw.swap(ram.data(), kTable, 2, 0u, game) && rd32v(ram, kTable + 8) == 0x10005u);   // inside it: the game's again
+    sw.unswap(ram.data(), kTable, game);
+    CHECK(rd32v(ram, kTable + 8) == 0x10001u);
+    sw.unswap(ram.data(), kTable, custom);
+    CHECK(rd32v(ram, kTable + 8) == 0x10005u);
+    CHECK(!sw.swap(ram.data(), kTable, 2, 0u, none));   // depth back to 0
+    sw.unswap(ram.data(), kTable, none);                // an empty swap puts back nothing
+    CHECK(rd32v(ram, kTable + 8) == 0x10005u);
+}
+
 TEST(mods_custom_reset_names)
 {
     CHECK(wotm::mods::ownAicName("rst/lizard1.aic", "C_TCHR") == "rst/C_TCHR1.aic");

@@ -195,11 +195,11 @@ namespace wotm_custom
     constexpr uint32_t kResetFileName = 0xC040, kResetFileNameSize = 0x40;   // resetcom::m_fileName[0x40]
     PS2Runtime::RecompiledFunction g_origSetCharacter = nullptr, g_origSetAiReset = nullptr;
     // The custom whose costume Monster m wears (its model's NGP name gives the costume; bigfight::ngpHolding reads the 32-file table
-    // in a fight past 8 monsters), when that custom has its own reset files
+    // in a fight past 8 monsters), when that custom has its own reset files, sound banks or "specialRoar"
     const wotm::mods::Custom *ownFilesCustom(uint8_t *rdram, uint32_t m)
     {
         const wotm::mods::Registry &r = wotm::mods::Registry::get();
-        if (!m || std::none_of(r.customs().begin(), r.customs().end(), [](const wotm::mods::Custom &c) { return c.ownChr || c.ownAic; }))
+        if (!m || std::none_of(r.customs().begin(), r.customs().end(), [](const wotm::mods::Custom &c) { return c.ownChr || c.ownAic || !c.bank.empty() || !c.ambientBank.empty() || c.specialRoar; }))
             return nullptr;
         const uint32_t cs = FAST_READ32(m + kCs) & 0x1FFFFFFFu;
         const int costume = cs ? wotm::mods::costumeOfFile(wotm::bigfight::ngpHolding(rdram, FAST_READ32(cs))) : -1;
@@ -408,6 +408,7 @@ namespace wotm_custom
                        kSpinUpdate = wotm::fn::update__12StateTopSpin, kSpinOK = wotm::fn::transitionOK__12StateTopSpin,
                        kSetBossState = wotm::fn::setAssBossState__2Aii, kHoldingLarge = wotm::fn::isHoldingLarge__7Monster,
                        kPadFrame = wotm::fn::x__vc__8PadFlagsi;
+    constexpr uint32_t kSpecialState = 0x7980, kMonsterSound = 0x1A7C;   // Monster::m_specialState, Monster::m_sound
     constexpr uint32_t kStateOwner = 0xC, kCurState = 0x34, kIdle = 0x7984, kRun = 0x79AC, kCrowd = 0xF3F0, kSpin = 0x10EBC, kTazer = 0x11130;
     constexpr uint32_t kAttacksOn = 0x4A, kPad = 0x5040, kPadSpin = 0x38, kDead = 0xE8, kNumMonsters = 0x1203D8, kTrans = 0x10;
     PS2Runtime::RecompiledFunction g_origCrowdOK = nullptr, g_origEnterState = nullptr, g_origSpinUpdate = nullptr, g_origSetBossState = nullptr;
@@ -448,6 +449,15 @@ namespace wotm_custom
         }
         if (ctx->pc == kEnterState && GPR_U32(ctx, 5) == m + kTazer && READ32(m + kTypeBits) == kJelly && isPlayerSlot(rdram, ctx, runtime, m))
             std::fprintf(stderr, "[custom] Jelly: shock (%s)\n", READ32(m + kPlayerNum) == 2u ? "AI" : "Triangle+Circle");
+        // "specialRoar": on entering the special's state (Monster::m_specialState, +0x7980), MonsterSound::playSignatureSound, which
+        // the own bank hook (wotm_snd.inc) plays from the custom's .BNK
+        const uint32_t next = GPR_U32(ctx, 5);
+        const bool roar = ctx->pc == kEnterState && m && next && next == READ32(m + kSpecialState) && next != READ32(m + kCurState);
+        if (const wotm::mods::Custom *cu = roar ? ownFilesCustom(rdram, m) : nullptr; cu && cu->specialRoar)
+        {
+            wotm_modes4::call(rdram, ctx, runtime, wotm::fn::playSignatureSound__12MonsterSound, {m + kMonsterSound});
+            std::fprintf(stderr, "[custom] %s: cry on the special\n", cu->id.c_str());
+        }
         g_origEnterState(rdram, ctx, runtime);
     }
 
@@ -620,6 +630,10 @@ namespace wotm_custom
             WRITE32(m + kTypeBits, kJelly);
     }
 } // namespace wotm_custom
+
+// The custom whose costume a fight Monster wears, when it has its own files to use; nullptr = a game monster. The own sound banks
+// (wotm_snd.inc, another translation unit) ask here.
+const wotm::mods::Custom *wotmCustomOwnFiles(uint8_t *rdram, uint32_t monster) { return wotm_custom::ownFilesCustom(rdram, monster); }
 
 // After wotmSkinsInstall: wraps whatever SetAIMonster hooks are already registered (WOTM_AIVSAI, skins).
 void wotmCustomInstall(PS2Runtime &runtime)

@@ -16,6 +16,9 @@
 #include <cstring>
 #include "Stubs/CD.h"   // from src/lib/Kernel, a public include dir of ps2_runtime (MSVC also found it next to the includer)
 #include <fstream>
+#include <iterator>
+#include <map>
+#include "wotm_bigfight.hpp"   // m_monsters past 16 (monsterById)
 #ifdef __EMSCRIPTEN__
 #include "../wotm_web.h"   // wotmWebRangeDiscRead: a stream loader's read of the range disc
 #endif
@@ -26,6 +29,7 @@ namespace wotm_snd_hooks
 using wotm::snd::Engine;
 
 static bool g_log = false;
+void preloadOwnBanks();   // the customs' own sound banks (below)
 static PS2Runtime::RecompiledFunction g_origLoadModule = nullptr;
 // What the game has playing, kept from its calls when this game sends a thin spectator's frames (WOTM_THIN_STREAM) or checks them
 // (WOTM_THIN_SELFTEST): wotm_soundstream.hpp, read by wotmSoundLive
@@ -164,6 +168,7 @@ static void dropCryBank()
 void bankLoadByLoc(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     dropCryBank();
+    preloadOwnBanks();
     g_lastBankLsn = arg(ctx, 0);
     const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1));
     setReturnU32(ctx, h);
@@ -171,6 +176,7 @@ void bankLoadByLoc(uint8_t *, R5900Context *ctx, PS2Runtime *)
 void bankLoadByLocCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
     dropCryBank();
+    preloadOwnBanks();
     g_lastBankLsn = arg(ctx, 0);
     const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1));
     callGuest(rdram, ctx, rt, arg(ctx, 2), h, arg(ctx, 3));
@@ -410,8 +416,9 @@ inline void playPanelSfx(int sound)
 // from MonsterSound::playSignatureSound (the one in the fight's intro cutscene), from the monster's own bank (the one loaded by
 // SoundManager::loadMonsterBank; Final_s.bnk is the final stage's bank, loaded by loadRTSoundBanks). Costumes that have a different
 // sound in the game (Preytor 1, Agamo 3) use costume 0's. One bank at a time, in group 0 (effects: the menu's master volume);
-// returns false when there's no cry (Goliath Prime, 13, has none).
-inline bool playMonsterCry(int monster)
+// returns false when there's no cry (Goliath Prime, 13, has none). `own`: a custom's own .BNK (the type bank's sound numbers) in place
+// of the disc's.
+inline bool playMonsterCry(int monster, const std::filesystem::path &own = {})
 {
     struct Cry { const char *bank; int sound; };
     static const Cry kCry[16] = {{nullptr, 0},       {"SND/APE_S.BNK", 0},    {"SND/ROBOT_S.BNK", 4},   {"SND/LIZARD_S.BNK", 2},
@@ -421,23 +428,199 @@ inline bool playMonsterCry(int monster)
     if (monster < 0 || monster >= 16 || !kCry[monster].bank)
         return false;
     const Cry &c = kCry[monster];
-    if (g_cryFile != c.bank)
+    const std::string file = own.empty() ? std::string(c.bank) : own.string();
+    if (g_cryFile != file)
     {
         dropCryBank();   // cuts off the previous cry
-        const PS2Runtime::IoPaths &io = PS2Runtime::getIoPaths();
         std::vector<uint8_t> f;
-        if (wotm::disc::readFile(io.cdRoot, io.cdImage.string(), c.bank, f))
+        if (own.empty())
+        {
+            const PS2Runtime::IoPaths &io = PS2Runtime::getIoPaths();
+            wotm::disc::readFile(io.cdRoot, io.cdImage.string(), c.bank, f);
+        }
+        else if (std::ifstream in(own, std::ios::binary); in)
+            f.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (!f.empty())
             g_cryBank = Engine::get().loadBankData(f, 0);
         if (!g_cryBank)
         {
-            std::fprintf(stderr, "[narrador] cry: bank %s failed to load\n", c.bank);
+            std::fprintf(stderr, "[narrador] cry: bank %s failed to load\n", file.c_str());
             return false;
         }
-        g_cryFile = c.bank;
+        g_cryFile = file;
     }
     const uint32_t v = Engine::get().play(g_cryBank, c.sound, 0x400, 0, 0, 0);
-    std::fprintf(stderr, "[narrador] cry for monster %d: sound %d from %s%s\n", monster, c.sound, c.bank, v ? "" : " (did not play)");
+    std::fprintf(stderr, "[narrador] cry for monster %d: sound %d from %s%s\n", monster, c.sound, file.c_str(), v ? "" : " (did not play)");
     return v != 0;
+}
+
+// A custom's own sound bank (a .BNK in its "files", with the type bank's sound numbers; MODS.md, "Custom monsters"). A monster's
+// sounds play from gSoundBanks[<type> - 1] (BANK_MECH for Goliath, BANK_FINAL for Jelly and the final form), and whoever plays them
+// knows which Monster it is: MonsterSound (this +0xC), the projectile's WeaponSound (this = Weapon +0x64, owner by id at +0x120) and
+// Preytor's bug's SuckerBugSound (this = HomingBug +0x14, owner at +0xB0). The hooks put the custom's bank in the type's entry during
+// the call (wotm::snd::BankSwaps), and a game Monster of the same type called inside it sees the game's again. A GENAM* bank in the
+// folder goes into BANK_AMBIENT the same way (sprint, ram, drag...). The banks live in the native engine only, loaded once and kept as
+// mod banks (Engine::loadModBank: in the port's bank slots, at most kHostBanks with the pause panel's and the narrator's, but the
+// sounds the game plays from them are game state, in every snapshot); the low
+// resolution _LS banks have the same sound numbers as the _S ones, so one bank serves fights of 3 and 4 too.
+}   // namespace wotm_snd_hooks
+const wotm::mods::Custom *wotmCustomOwnFiles(uint8_t *rdram, uint32_t monster);   // wotm_overrides.cpp (wotm_custom.inc)
+namespace wotm_snd_hooks
+{
+constexpr uint32_t kMsMonster = 0xC, kWeaponSound = 0x64, kWeaponOwner = 0x120, kBugSound = 0x14, kBugOwner = 0xB0;
+constexpr uint32_t kTypeBits = 0x14, kMonsterId = 0x20;
+constexpr uint32_t kTakeHit = wotm::fn::playTakeHit__12MonsterSoundP7Monster;
+constexpr int kAmbientSlot = 21;      // BANK_AMBIENT: GenAmb_s.bnk (GenAm_ls.bnk in fights of 3 and 4, same sound numbers)
+static uint32_t g_ownBankTypes = 0;   // a bit per game type with a custom that has its own bank
+static bool g_ambientBanks = false;   // some custom has its own common bank
+static wotm::snd::BankSwaps g_swaps;
+uint32_t loadOwnBank(const wotm::mods::Custom &cu, const std::filesystem::path &file, const char *what)
+{
+    static std::map<std::string, uint32_t> s_banks;   // file -> handle (0 = did not load)
+    const std::string key = file.string();
+    if (auto it = s_banks.find(key); it != s_banks.end())
+        return it->second;
+    std::vector<uint8_t> f;
+    if (std::ifstream in(file, std::ios::binary); in)
+        f.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    const uint32_t h = f.empty() ? 0u : Engine::get().loadModBank(f);   // the game plays it: its sounds are game state
+    std::fprintf(stderr, "[snd] %s: %s %s %s %#x\n", cu.id.c_str(), what, file.filename().string().c_str(),
+                 h ? "as handle" : "did NOT load (the game's stays)", h);
+    return s_banks[key] = h;
+}
+uint32_t ownBank(const wotm::mods::Custom &cu) { return loadOwnBank(cu, cu.bank, "own sound bank"); }
+uint32_t ambientBank(const wotm::mods::Custom &cu) { return loadOwnBank(cu, cu.ambientBank, "own common bank"); }
+// The customs' banks, loaded ahead (when the game loads one of its banks, between screens) so a fight's first sound never waits
+void preloadOwnBanks()
+{
+    static bool s_done = false;
+    if (s_done)
+        return;
+    s_done = true;
+    for (const wotm::mods::Custom &cu : wotm::mods::Registry::get().customs())
+    {
+        if (!cu.bank.empty() && wotm::snd::monsterBankSlot(uint32_t(cu.type)) >= 0 && ownBank(cu))
+            g_ownBankTypes |= 1u << cu.type;
+        if (!cu.ambientBank.empty() && ambientBank(cu))
+            g_ambientBanks = true;
+    }
+}
+// Monster m's own bank into its type's entry, or the game's back inside another's swap
+bool swapBankFor(uint8_t *rdram, uint32_t m, wotm::snd::BankSwaps::Swap &s)
+{
+    if (!m || !g_ownBankTypes)
+        return false;
+    const uint32_t type = FAST_READ32(m + kTypeBits) >> 5;
+    const int slot = type < 32 && (g_ownBankTypes >> type & 1u) ? wotm::snd::monsterBankSlot(type) : -1;
+    if (slot < 0)
+        return false;
+    const wotm::mods::Custom *cu = wotmCustomOwnFiles(rdram, m);
+    return g_swaps.swap(rdram, wotm::sym::gSoundBanks, slot, cu && !cu->bank.empty() ? ownBank(*cu) : 0u, s);
+}
+bool swapAmbientBankFor(uint8_t *rdram, uint32_t m, wotm::snd::BankSwaps::Swap &s)
+{
+    if (!m || !g_ambientBanks)
+        return false;
+    const wotm::mods::Custom *cu = wotmCustomOwnFiles(rdram, m);
+    return g_swaps.swap(rdram, wotm::sym::gSoundBanks, kAmbientSlot, cu && !cu->ambientBank.empty() ? ambientBank(*cu) : 0u, s);
+}
+// The fight Monster with this id: every m_monsters entry (30 in a past-16 fight, through wotm::bigfight's table)
+uint32_t monsterById(uint8_t *rdram, uint32_t id)
+{
+    namespace bf = wotm::bigfight;
+    const uint32_t n = g_wotmSlotsPast16 ? bf::kMaxSlots : bf::kRetailSlots;
+    for (uint32_t i = 0; i < n; ++i)
+        if (const uint32_t m = FAST_READ32(bf::monsterEntryAddr(wotm::sym::shellGame, i)); m && FAST_READ32(m + kMonsterId) == id)
+            return m;
+    return 0;
+}
+enum SoundOwner { kOwnerMonsterSound, kOwnerWeapon, kOwnerBug };
+template <uint32_t A>
+PS2Runtime::RecompiledFunction g_soundOrig = nullptr;
+template <uint32_t A, int Owner>
+void ownBankHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    if (ctx->pc != A || (!g_ownBankTypes && !g_ambientBanks))
+    {
+        g_soundOrig<A>(rdram, ctx, rt);
+        return;
+    }
+    const uint32_t self = arg(ctx, 0);
+    uint32_t m = 0, attacker = 0;
+    if constexpr (Owner == kOwnerMonsterSound)
+    {
+        m = FAST_READ32(self + kMsMonster);
+        // Preytor's and Magmo's hit impact plays from the attacker's bank (this is the one hit)
+        if (A == kTakeHit && arg(ctx, 1))
+        {
+            const uint32_t t = FAST_READ32(arg(ctx, 1) + kTypeBits);
+            attacker = t == 0xA0u || t == 0x100u ? arg(ctx, 1) : 0u;
+        }
+    }
+    else if constexpr (Owner == kOwnerWeapon)
+        m = monsterById(rdram, FAST_READ32(self - kWeaponSound + kWeaponOwner));
+    else
+        m = FAST_READ32(self - kBugSound + kBugOwner);
+    wotm::snd::BankSwaps::Swap s1, s2, s3;
+    const bool a = swapBankFor(rdram, m, s1), b = swapBankFor(rdram, attacker, s2), c = swapAmbientBankFor(rdram, m, s3);
+    if (!a && !b && !c)
+    {
+        g_soundOrig<A>(rdram, ctx, rt);
+        return;
+    }
+    const uint32_t ra = getRegU32(ctx, 31);
+    g_soundOrig<A>(rdram, ctx, rt);
+    wotmFinishGuestCall(rdram, ctx, rt, ra);   // the swap holds to the end, even with the function paused midway
+    g_swaps.unswap(rdram, wotm::sym::gSoundBanks, s3);
+    g_swaps.unswap(rdram, wotm::sym::gSoundBanks, s2);
+    g_swaps.unswap(rdram, wotm::sym::gSoundBanks, s1);
+}
+template <uint32_t A, int Owner>
+void hookOwnBank(PS2Runtime &runtime)
+{
+    if ((g_soundOrig<A> = runtime.lookupFunction(A)))
+        runtime.registerFunction(A, &ownBankHook<A, Owner>);
+}
+void installOwnBankHooks(PS2Runtime &runtime)
+{
+    using namespace wotm::fn;
+    // MonsterSound's functions that play or stop sounds (all but the constructor, init and the terminate* ones)
+#define WOTM_MS(f) hookOwnBank<f, kOwnerMonsterSound>(runtime)
+    WOTM_MS(play206Sound__12MonsterSound); WOTM_MS(playAlienRaygunDrawSound__12MonsterSound);
+    WOTM_MS(playAssBossWeaponDrawSound__12MonsterSound); WOTM_MS(playBatWhooshSound__12MonsterSound);
+    WOTM_MS(playBodyImpactSound__12MonsterSound); WOTM_MS(playButtSlamSound__12MonsterSound); WOTM_MS(playCloakingSound__12MonsterSound);
+    WOTM_MS(playCounterAttackSound__12MonsterSound); WOTM_MS(playCrowdControlSound__12MonsterSound); WOTM_MS(playDeathSound__12MonsterSoundi);
+    WOTM_MS(playEnterCounterBlockSound__12MonsterSound); WOTM_MS(playFootstepSound__12MonsterSound);
+    WOTM_MS(playGeneratorTazerSound__12MonsterSound); WOTM_MS(playGrappleAttackSound__12MonsterSound);
+    WOTM_MS(playGrapplePickupSound__12MonsterSound); WOTM_MS(playGrappleSwing__12MonsterSoundi); WOTM_MS(playGrappleThrowSound__12MonsterSound);
+    WOTM_MS(playImpalerRemoveSound__12MonsterSound); WOTM_MS(playJellyTazerOneShot__12MonsterSound); WOTM_MS(playJumpSound__12MonsterSound);
+    WOTM_MS(playLandingSound__12MonsterSound); WOTM_MS(playLavaSpecialInhale__12MonsterSound); WOTM_MS(playObjectThrowSound__12MonsterSound);
+    WOTM_MS(playPedSquishSound__12MonsterSound); WOTM_MS(playPickupSound__12MonsterSound); WOTM_MS(playPunchSound__12MonsterSound);
+    WOTM_MS(playRamSound__12MonsterSound); WOTM_MS(playRoboJetOneShot__12MonsterSound); WOTM_MS(playRobotHeadSound__12MonsterSound);
+    WOTM_MS(playRockmanSpecialBounce__12MonsterSoundP8_fvector); WOTM_MS(playRockmanSpecialExplode__12MonsterSoundP8_fvector);
+    WOTM_MS(playRockmanSpecialLaunch__12MonsterSound); WOTM_MS(playScrape__12MonsterSound); WOTM_MS(playShockedSound__12MonsterSound);
+    WOTM_MS(playShogunSpecialImpactSound__12MonsterSound); WOTM_MS(playShogunSpecialOneShot__12MonsterSound);
+    WOTM_MS(playSignatureSound__12MonsterSound); WOTM_MS(playSonicRoarSound__12MonsterSound); WOTM_MS(playSoundFromAnimation__12MonsterSoundf);
+    WOTM_MS(playStompAttackSound__12MonsterSound); WOTM_MS(playSuckerBugLaunch__12MonsterSound); WOTM_MS(playSwing__12MonsterSoundii);
+    WOTM_MS(playTakeBatHitSound__12MonsterSound); WOTM_MS(playTakeHitSound__12MonsterSound); WOTM_MS(playTakeHit__12MonsterSoundP7Monster);
+    WOTM_MS(playTauntSound__12MonsterSound); WOTM_MS(playVictorySound__12MonsterSoundi); WOTM_MS(playWaterFootstepSound__12MonsterSound);
+    WOTM_MS(playWaterSplashSound__12MonsterSound); WOTM_MS(playWingFlap__12MonsterSound);
+    WOTM_MS(updateAlienSound__12MonsterSound); WOTM_MS(updateAlienSpecial__12MonsterSoundi); WOTM_MS(updateAssBossRotorSound__12MonsterSound);
+    WOTM_MS(updateAssBossSpinSound__12MonsterSound); WOTM_MS(updateClimbingSound__12MonsterSound11MonsterAnim);
+    WOTM_MS(updateDashSound__12MonsterSound); WOTM_MS(updateElectricShockSound__12MonsterSound); WOTM_MS(updateEvilEye__12MonsterSound);
+    WOTM_MS(updateFireBreath__12MonsterSound); WOTM_MS(updateFlightGlideSound__12MonsterSoundi);
+    WOTM_MS(updateGeneralMonsterSounds__12MonsterSound); WOTM_MS(updateJellyTazer__12MonsterSound); WOTM_MS(updateLavaSound__12MonsterSound);
+    WOTM_MS(updateLavaSpecialInhaleChargeup__12MonsterSound); WOTM_MS(updateMantisSound__12MonsterSound);
+    WOTM_MS(updateMonsterCinemaSound__12MonsterSound); WOTM_MS(updateMonsterSound__12MonsterSound); WOTM_MS(updateOgreSound__12MonsterSound);
+    WOTM_MS(updateRobotReticleSound__12MonsterSound); WOTM_MS(updateRobotSound__12MonsterSound); WOTM_MS(updateShogunSound__12MonsterSound);
+    WOTM_MS(updateShogunSpecialSound__12MonsterSound); WOTM_MS(updateSpiderMagnoSpecial__12MonsterSound);
+    WOTM_MS(updateZapAttackSound__12MonsterSoundiP7Monster);
+#undef WOTM_MS
+    hookOwnBank<playWeaponLaunchSound__11WeaponSoundP8_fvectori, kOwnerWeapon>(runtime);
+    hookOwnBank<playWeaponExplosion__11WeaponSoundP8_fvectorii, kOwnerWeapon>(runtime);
+    hookOwnBank<playRockSpecialImpact__11WeaponSoundP8_fvector, kOwnerWeapon>(runtime);
+    hookOwnBank<updateWeaponSound__11WeaponSoundP6Weapon, kOwnerWeapon>(runtime);
+    hookOwnBank<updateSuckerBugSound__14SuckerBugSoundP8_fvectori, kOwnerBug>(runtime);
 }
 } // namespace wotm_snd_hooks
 
@@ -484,6 +667,7 @@ void wotmSndInstall(PS2Runtime &runtime)
     g_origLoadModule = runtime.lookupFunction(wotm::fn::sceSifLoadModule);   // sceSifLoadModule (runtime stub)
     if (g_origLoadModule)
         runtime.registerFunction(wotm::fn::sceSifLoadModule, hostLeaf<loadModule>);
+    installOwnBankHooks(runtime);
     std::fprintf(stderr, "[snd] native sound: %zu 989snd functions replaced\n", sizeof hooks / sizeof hooks[0]);
 }
 // Game frame boundary in deterministic mode (wotm_sync.inc): the engine advances by `fields` fields; a resimulated frame (rollback) is
