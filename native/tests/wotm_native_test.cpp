@@ -5242,6 +5242,24 @@ TEST(mods_custom_own_banks_order_and_cap)
 
 // monster.json's move rules: "special" (another type's special; refused when it needs a model only its owner's .NGP has), "rootTurn",
 // "fallBlend", "landOnTouch"
+// The fight hooks skip the costume lookup unless some custom uses its own files for something (usesOwnFiles); each of those things
+// alone must open that gate, or a mod with only it does nothing in the fight
+TEST(mods_custom_uses_own_files)
+{
+    using wotm::mods::Custom;
+    CHECK(!wotm::mods::usesOwnFiles(Custom{}));
+    auto with = [](auto set) { Custom c; set(c); return wotm::mods::usesOwnFiles(c); };
+    CHECK(with([](Custom &c) { c.rootTurn[160] = {0.f, 90.f}; }));
+    CHECK(with([](Custom &c) { c.fallBlend = 0; }));
+    CHECK(with([](Custom &c) { c.landOnTouch = true; }));
+    CHECK(with([](Custom &c) { c.special = 1; }));
+    CHECK(with([](Custom &c) { c.specialRoar = true; }));
+    CHECK(with([](Custom &c) { c.ownChr = true; }));
+    CHECK(with([](Custom &c) { c.ownAic = true; }));
+    CHECK(with([](Custom &c) { c.bank = "A_S.BNK"; }));
+    CHECK(with([](Custom &c) { c.ambientBank = "GENAMB_S.BNK"; }));
+}
+
 TEST(mods_custom_move_rules)
 {
     namespace fs = std::filesystem;

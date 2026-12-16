@@ -226,7 +226,7 @@ that type's model and files, or its own (`files`, below). The first one is Golia
     monster uses the game's. That order also gives each bank its handle, so it is the same on every PC. Their sounds are game state (rollback, online), so every player needs the same mod, which the
     mods digest already requires. A thin spectator does not hear them.
   Logs: `[mods] monster <id>: .CHR <file>, .AIC 0 <file>, ... , sound bank <file>, common bank <file> (RST/C_<ID>)` and
-  `[snd] <id>: own sound bank <file> as handle 0x4000000N` at boot, then in the fight
+  `[snd] <id>: own sound bank <file> as handle 0x5000000N` at boot, then in the fight
   `[custom] <id>: own .CHR (C_<ID> instead of <type>)` and `[custom] <id>: own .AIC (rst/C_<ID>1.aic instead of rst/<type>1.aic)`.
   The costume is read from the name of the model file the monster loaded, so it works with any number of monsters (in a fight of more
   than 8, from `wotm_bigfight.hpp`'s 32-file table). A missing folder is logged and the disc costume is used.

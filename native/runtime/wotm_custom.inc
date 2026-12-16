@@ -200,7 +200,7 @@ namespace wotm_custom
     const wotm::mods::Custom *ownFilesCustom(uint8_t *rdram, uint32_t m)
     {
         const wotm::mods::Registry &r = wotm::mods::Registry::get();
-        if (!m || std::none_of(r.customs().begin(), r.customs().end(), [](const wotm::mods::Custom &c) { return c.ownChr || c.ownAic || !c.bank.empty() || !c.ambientBank.empty() || c.specialRoar; }))
+        if (!m || std::none_of(r.customs().begin(), r.customs().end(), wotm::mods::usesOwnFiles))
             return nullptr;
         const uint32_t cs = FAST_READ32(m + kCs) & 0x1FFFFFFFu;
         const int costume = cs ? wotm::mods::costumeOfFile(wotm::bigfight::ngpHolding(rdram, FAST_READ32(cs))) : -1;

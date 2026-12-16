@@ -135,6 +135,12 @@ struct Custom {
     std::filesystem::path dir;
 };
 
+// The custom has something of its own the fight hooks act on (wotm_custom.inc, wotm_snd.inc): without any, they skip it
+inline bool usesOwnFiles(const Custom &c) {
+    return c.ownChr || c.ownAic || !c.bank.empty() || !c.ambientBank.empty() || c.specialRoar || c.special || !c.rootTurn.empty() ||
+           c.fallBlend >= 0 || c.landOnTouch;
+}
+
 // A custom's own bank (Registry::ownBanks)
 struct OwnBank {
     const Custom *custom;
