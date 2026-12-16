@@ -941,6 +941,7 @@ namespace wotm_net
         s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
         s.repairable = c.repair;
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
+        s.noDonor = false;
         if (s.away)
             setAway(m, seat, false);
         if (m.clock.on && m.started)   // before the start every seat's clock figures are made fresh then
@@ -1498,6 +1499,16 @@ namespace wotm_net
                std::any_of(t.copies.begin(), t.copies.end(), [si](const Match::Transfer::Copy &c) { return c.donor == si && !c.complete; });
     }
 
+    bool Server::pastClockLimit(const Match &m, size_t si) const
+    {
+        const Match::ClockState &c = m.clock;
+        if (!m.clock.on || !c.moving || si >= m.slots.size())
+            return false;
+        const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
+        const uint32_t next = std::min(c.proposals[si].next(), watcherNeed(m, m.slots[si]));
+        return c.sealed > next + limit;
+    }
+
     int Server::pickDonor(const Match &m, const std::vector<int> &skip) const
     {
         int best = -1;
@@ -1507,8 +1518,9 @@ namespace wotm_net
             const Slot &s = m.slots[i];
             const auto &tried = m.transfer.tried;
             const int si = static_cast<int>(i);
-            if (!s.peer || s.gone || s.bot || s.joiner || s.thin || s.away || std::find(tried.begin(), tried.end(), si) != tried.end() ||
-                std::find(skip.begin(), skip.end(), si) != skip.end())
+            // nor one that missed the timeout before, nor one already behind the clock: asking it would only make the joiner wait
+            if (!s.peer || s.gone || s.bot || s.joiner || s.thin || s.away || s.noDonor || pastClockLimit(m, i) ||
+                std::find(tried.begin(), tried.end(), si) != tried.end() || std::find(skip.begin(), skip.end(), si) != skip.end())
                 continue;
             if (best < 0)
             {
@@ -1716,6 +1728,8 @@ namespace wotm_net
                 log("lobby %s: %s did not send the fight's state; asking again without it", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
                     d ? d->name.c_str() : "the server's copy");
                 t.tried.push_back(c.donor);
+                if (c.donor >= 0 && static_cast<size_t>(c.donor) < m.slots.size())   // a member: never asked again this fight
+                    m.slots[static_cast<size_t>(c.donor)].noDonor = true;
                 failed = true;
                 copyFailed = copyFailed || c.donor == kRefereeDonor;
             }

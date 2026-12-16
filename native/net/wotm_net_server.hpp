@@ -349,6 +349,9 @@ namespace wotm_net
             uint32_t lastHash = 0;           // the frame of its last hash
             bool halfRate = false;           // the device can't compute 60 frames a second (a phone): the last pick as a donor
             bool away = false;               // the game is in the background (Away); only changes are passed on
+            // it missed snapshotTimeoutMs as a donor: never asked for the state again this fight (its seat's next holder may be), so
+            // joiners that keep coming do not renew its exemption from the clock (sendingState)
+            bool noDonor = false;
             std::vector<uint32_t> need;   // per player, the first frame this client doesn't have yet
             std::vector<uint32_t> sent;   // per player, the first frame not sent to this client yet
             uint32_t lastAckOwn = 0;
@@ -651,6 +654,8 @@ namespace wotm_net
         int pickDonor(const Match &m, const std::vector<int> &skip = {}) const;
         // whether seat `si` is a donor of the transfer under way whose share of the state has not all come yet
         bool sendingState(const Match &m, int si) const;
+        // on the clock: whether seat `si`'s inputs trail the sealed frames by more than clockBehindMs (tickClock's measure)
+        bool pastClockLimit(const Match &m, size_t si) const;
         // asks `donors` members for the state at a frame past the room's first incomplete one, for every joiner waiting: kTransferLead plus the
         // most any donor runs past that frame (its rollback budget) and the frames of its round trip (an ask lost on the way comes again
         // a round trip later), so that no donor has passed the frame when the ask reaches it;

@@ -11393,6 +11393,119 @@ namespace
         CHECK(bia->client.status() == MatchClient::Status::Running && !bia->failed && !cy->failed);
     }
 
+    // a donor that missed snapshotTimeoutMs is asked no more for the rest of the fight, nor is a member already behind the clock: joiners
+    // that keep coming do not keep a stopped game seated by asking it again. Ana's game stops for good at the first ask; a joiner comes
+    // each time a state arrives, and Ana is out about the timeout plus the limit after the first ask (2 + 1 s here), not after the
+    // joiners stop
+    TEST(clock_donor_that_stalls_is_not_asked_again_by_later_joiners)
+    {
+        const fs::path dir = tempDir("donorreask");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 1000;
+        cfg.clockGraceMs = 0;
+        cfg.snapshotTimeoutMs = 2000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        ana->answerStall = std::chrono::milliseconds(120000);   // never sends it, and its game stops
+        ana->play();
+        bia->play();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        const auto t0 = std::chrono::steady_clock::now();
+        auto out = [&] { return ana->client.status() == MatchClient::Status::Rejected; };
+        auto arrived = [&] {
+            const std::string d = readDiagDir(dir / "diag");
+            size_t n = 0;
+            for (size_t p = 0; (p = d.find("event=drop_in_state ", p)) != std::string::npos; ++p)
+                ++n;
+            return n;
+        };
+        std::vector<std::unique_ptr<LineSocket>> socks;
+        std::vector<std::unique_ptr<WorldMember>> joiners;
+        std::chrono::steady_clock::time_point outAt{};
+        for (int k = 0; k < 4; ++k)
+        {
+            socks.push_back(std::make_unique<LineSocket>());
+            joiners.push_back(startJoiner(cfg, *socks.back(), "J" + std::to_string(k)));
+            const size_t want = static_cast<size_t>(k + 1);
+            waitFor([&] {
+                if (out() && outAt == std::chrono::steady_clock::time_point{})
+                    outAt = std::chrono::steady_clock::now();
+                return arrived() >= want;
+            }, 15000);
+        }
+        CHECK(waitFor([&] { return out(); }, 1000));
+        if (outAt == std::chrono::steady_clock::time_point{})
+            outAt = std::chrono::steady_clock::now();
+        CHECK(outAt - t0 < std::chrono::milliseconds(6000));   // the timeout and the limit, with room for a loaded machine
+        CHECK(arrived() >= 4u && bia->client.status() == MatchClient::Status::Running && !bia->failed);
+    }
+
+    // a member whose inputs already trail the sealed frames by more than clockBehindMs (not taken out yet: that takes the limit once
+    // more) is not asked for the state: it would only make the joiner wait. Ana's game stops; Cy comes 4 s later (limit 3 s)
+    TEST(clock_member_past_the_limit_is_not_asked_for_the_state)
+    {
+        const fs::path dir = tempDir("donorpast");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 3000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        ana->halt();
+        std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+        CHECK(ana->client.status() != MatchClient::Status::Rejected);   // past the limit, not taken out yet
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        const std::string all = waitForDiag(dir / "diag", "event=drop_in_state_asked");
+        const size_t at = all.find("event=drop_in_state_asked");
+        CHECK(at != std::string::npos && all.substr(at, all.find('\n', at) - at).find("Ana") == std::string::npos);
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        CHECK(bia->client.status() == MatchClient::Status::Running && !bia->failed && !cy->failed);
+    }
+
+    // a member that keeps playing but never sends the state it is asked for (it misses snapshotTimeoutMs) is not asked again by the
+    // next joiner, who would only wait out the timeout once more
+    TEST(clock_donor_that_missed_the_timeout_is_not_asked_again)
+    {
+        const fs::path dir = tempDir("donornoanswer");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.snapshotTimeoutMs = 2000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        ana->answerAsks = false;
+        ana->play();
+        bia->play();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        LineSocket c, d;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        auto dee = startJoiner(cfg, d, "Dee");
+        CHECK(waitFor([&] { return dee->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        const std::string all = readDiagDir(dir / "diag");
+        size_t asked = 0, askedAna = 0;
+        for (size_t p = 0; (p = all.find("event=drop_in_state_asked", p)) != std::string::npos; ++p)
+        {
+            const std::string line = all.substr(p, all.find('\n', p) - p);
+            ++asked;
+            askedAna += line.find("donors=Ana") != std::string::npos || line.find(",Ana") != std::string::npos ? 1u : 0u;
+        }
+        CHECK(asked >= 3u && askedAna == 1u);   // Cy's first ask had Ana; Cy's second (without her) and Dee's did not
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !cy->failed && !dee->failed);
+    }
+
 #ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)
     // the copy started when its host connects mid-fight (copy_host_that_connects_mid_fight_gives_the_running_fight_its_copy) brings back
     // what needs it: a member that falls behind is demoted to the copy's stream of its seat instead of taken out
