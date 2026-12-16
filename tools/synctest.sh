@@ -58,7 +58,7 @@ export WOTM_BACKGROUND="${WOTM_BACKGROUND:-2}"
 for v in $vars; do export "$v"; done
 if [ "$ai" -eq 1 ]; then export WOTM_AIVSAI=1; else unset WOTM_AIVSAI; fi
 echo "synctest: $back back, match $match, step $step, ${seconds}s; log $log"
-(cd "$rt/discroot" && caffeinate -i -s timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
+(cd "$rt/discroot" && caffeinate -d -i -s timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
 
 grep -E '^\[synctest\]' "$log" | grep -v '^\[synctest\]   ' | cut -c1-400 || true
 checks=$(sed -n 's/.* \([0-9][0-9]*\) checks, .*/\1/p' "$log" | awk '{s += $1} END {print s + 0}')
