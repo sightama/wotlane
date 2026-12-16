@@ -285,12 +285,17 @@ namespace wotm_world
                              wotm_sync::g_index, static_cast<unsigned>(FAST_READ8(m + wotm_multi::kMonSpecial)), released);
             }
         }
+        uint32_t parked = 0;   // for the drawing: a spectator does not follow a parked seat
+        for (int s = 0; s < kParkSeats; ++s)
+            parked |= g_parked[s] ? 1u << s : 0u;
+        wotm_netstatus::g_parkedSeats.store(parked, std::memory_order_relaxed);
     }
 
     void readTestEnv();
     void reset(uint8_t *rdram, int slots, bool monstersLive = false)
     {
         std::fill(std::begin(g_parked), std::end(g_parked), uint8_t{0});   // the next frame parks the free seats again
+        wotm_netstatus::g_parkedSeats.store(0u, std::memory_order_relaxed);
         std::fill(std::begin(g_parkSaid), std::end(g_parkSaid), 0u);
         g_slotsSaid = false;
         readTestEnv();
