@@ -1072,9 +1072,13 @@ namespace wotm_net
         s.matchedThrough = 0;
         s.joinerHashes.clear();
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
-        const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.reservedAt).count());
-        log("lobby %s: %s in seat %d runs the game from frame %u (%ld ms after joining on the stream)", l.code.c_str(), s.name.c_str(), si + 1,
-            from, ms);
+        // how long it was on the stream: since its demotion, or for a stream-first joiner since it joined (a member in from the start
+        // was never reserved a seat)
+        const bool demoted = s.demotedAt != Clock::time_point{};
+        const long ms = static_cast<long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - (demoted ? s.demotedAt : s.reservedAt)).count());
+        log("lobby %s: %s in seat %d runs the game from frame %u (%ld ms after %s)", l.code.c_str(), s.name.c_str(), si + 1, from, ms,
+            demoted ? "its demotion" : "joining on the stream");
         diagEvent(l, "event=promoted player=" + s.name + " seat=" + std::to_string(si) + " frame=" + std::to_string(from) +
                          " ms=" + std::to_string(ms));
     }
