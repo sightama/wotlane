@@ -21,7 +21,7 @@ and runs hidden and silent; a 64 MB client (no --ram) tries the same world. Chec
   3. the thin player draws the copy's frames ("[thin] frame N: 300 frames drawn") at --min-fps or more, against the copy's level
      (no "[thin] the server's level differs" line);
   4. once it is all stopped, no copy of the fight is left running.
-Run it under heavy-run; every game runs hidden and muted, and caffeinate keeps the Mac from idling without waking the display.
+Run it under heavy-run; every game runs hidden and muted, and caffeinate keeps the Mac and the display from sleeping without waking them.
 EOF
 }
 mods='' out='' seconds=90 port='' minfps=25
@@ -62,7 +62,7 @@ check() { if [ "$1" = ok ]; then echo "ok      $2"; else echo "FAILED  $2"; bad=
     --sim-exe "$exe" --sim-elf "$rt/discroot/SCUS_971.97" --sim-iso "$iso" --sim-log "$out" --sim-env "WOTM_MODS=$mods" \
     >"$out/server.log" 2>&1 &
 pids="$pids $!"
-caffeinate -i -s -w $$ &   # no idle sleep while it runs; never -u or -d, which would wake the display (hands off the Mac)
+caffeinate -d -i -s -w $$ &   # display and Mac kept from sleeping (hidden game windows stall once the display sleeps); never -u, which wakes it
 pids="$pids $!"
 for i in $(seq 1 100); do nc -z 127.0.0.1 "$port" 2>/dev/null && break; sleep 0.1; done
 nc -z 127.0.0.1 "$port" 2>/dev/null || fail "the server does not answer on port $port (see $out/server.log)"

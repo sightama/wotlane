@@ -67,7 +67,7 @@ python3 "$REPO/tools/net_lobby.py" --server "127.0.0.1:$port" --code WRLD --name
     cat "$out/ana.lobby.log" >&2; fail "Ana could not join the world"; }
 grep -q '^WOTM_NETTOKEN=' "$out/ana.env" || { cat "$out/ana.env" >&2; fail "no MATCH for Ana"; }
 run_game() {   # <env file> <log>: the game in discroot with the match environment, hidden and silent
-    (cd "$rt/discroot" && set -a && . "$1" && set +a && exec caffeinate -d -u "$exe" "$elf" 2>"$2" >/dev/null) &
+    (cd "$rt/discroot" && set -a && . "$1" && set +a && exec caffeinate -d -i -s "$exe" "$elf" 2>"$2" >/dev/null) &
     pids="$pids $!"
     echo "$!"
 }

@@ -44,7 +44,7 @@ export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X
 export WOTM_MATCH=3,1,2,4,5,7,8,10,9 WOTM_PLAYERS=8 WOTM_AIVSAI=1 WOTM_FIXEDSTEP=2 WOTM_SEED=7 WOTM_THIN_SELFTEST=1 WOTM_THIN_HOSTILE=1
 export WOTM_BACKGROUND="${WOTM_BACKGROUND:-2}"
 echo "hostile thin-frame self-test; log $log"
-(cd "$rt/discroot" && caffeinate -d -u timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
+(cd "$rt/discroot" && caffeinate -d -i -s timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
 
 grep -E '^\[thin\] hostile frame' "$log" || echo "no self-test line (see $log)"
 grep -q '^\[thin\] hostile frame: .* FAILED' "$log" && exit 1

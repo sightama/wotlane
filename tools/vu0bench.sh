@@ -120,7 +120,7 @@ step "record samples (${secs}s AI fight in ps2EntryRunner)"
 rm -f "$disc/vu0_samples.bin" "$disc/vu0_code.bin"
 # under caffeinate where there is one (macOS): a native game window stops making progress once the display sleeps
 keepawake=
-if command -v caffeinate >/dev/null 2>&1; then keepawake="caffeinate -d -u"; fi
+if command -v caffeinate >/dev/null 2>&1; then keepawake="caffeinate -d -i -s"; fi
 WOTM_MATCH=3,1,1 WOTM_AIVSAI=1 WOTM_MUTE=1 PS2X_DUMP_VU0=1 $keepawake sh "$rt/run_live.sh" --auto 0 --exe test --build "$build" >/dev/null 2>&1 &
 game=$!
 sleep "$secs"

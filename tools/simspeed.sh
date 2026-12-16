@@ -57,7 +57,7 @@ mkdir -p "$rt/logs"
 case $log in /*) ;; *) log=$PWD/$log ;; esac   # the game runs in discroot
 need timeout
 keepawake=   # macOS: a sleeping display fails the game window (caffeinate keeps it awake); elsewhere nothing
-if command -v caffeinate >/dev/null 2>&1; then keepawake="caffeinate -d -u"; fi
+if command -v caffeinate >/dev/null 2>&1; then keepawake="caffeinate -d -i -s"; fi
 
 export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1
 export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_BACKGROUND=2 WOTM_SIMAB=$arms
