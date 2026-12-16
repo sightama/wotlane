@@ -761,9 +761,10 @@ static bool wotmDrawNative(const uint8_t *rdram)
                     drawDamagePopups(S.scene, popCam[v], RW, RH,
                                      Rectangle{static_cast<float>((v & 1) * (RW - VW)), static_cast<float>((v >> 1) * (RH - VH)),
                                                static_cast<float>(viewW(v)), static_cast<float>(VH)});
-        // the Mecha's turret camera reticle (wotm_mechacam.inc): the screen's center is where the laser goes. Only the view on screen (one
-        // view: this PC's seat, or view 0), and kept under HIDE HUD (only photo mode's own hide takes it away)
-        if (const int rv = localView < 0 ? 0 : localView; !split && rv < 4 && !(freeView.override && freeView.photo && freeView.hideHud))
+        // the Mecha's turret camera reticle (wotm_mechacam.inc): the screen's center is where the laser goes. Only the view on screen (the one
+        // view drawn full screen: this PC's seat when its own view is up, else view 0; none for the chase view), and kept under HIDE HUD (only
+        // photo mode's own hide takes it away)
+        if (const int rv = localView >= 4 ? -1 : ownView ? localView : 0; !split && rv >= 0 && !(freeView.override && freeView.photo && freeView.hideHud))
             if (const float rw = g_wotmMechaReticle[rv].load(std::memory_order_relaxed); rw > 0.f)
             {
                 const float cx = RW * 0.5f, cy = RH * 0.5f, r = RH * 0.022f, g = r * 0.45f, t = std::max(2.f, RH / 540.f);

@@ -13,14 +13,6 @@ namespace
         namespace mc = wotm::mecha;
         using wotm_custom::g_mechas;
 
-        // The slot of Mecha `m` already set up (wotm_custom::mechaSlot), or -1
-        int mechaOf(uint8_t *rdram, uint32_t m)
-        {
-            for (int i = 0; i < mc::kMaxMechas; ++i)
-                if (m && g_mechas[i].m == m && wotm_custom::isMecha(rdram, m))
-                    return i;
-            return -1;
-        }
         // A player's Mecha (not a CPU in a player's seat) in its special's state; `player` gets its seat (0..3)
         bool laserAiming(uint8_t *rdram, uint32_t m, int &player)
         {
@@ -35,7 +27,7 @@ namespace
             if (pf < 0x1000u || pf + orbit::kPfOwner + 4u > PS2_RAM_SIZE || gp < 0x1000u || gp + 0x14u > PS2_RAM_SIZE)
                 return;
             const uint32_t m = FAST_READ32(pf + orbit::kPfOwner) & 0x1FFFFFFFu;
-            const int i = mechaOf(rdram, m);
+            const int i = wotm_custom::findMecha(rdram, m);
             int player = -1;
             if (i < 0 || !laserAiming(rdram, m, player))
                 return;
@@ -60,8 +52,8 @@ namespace
             }
             const uint8_t *b = rdram + gp;   // read only: the sticks are zeroed through guestmem below
             float lx, ly, rx, ry;
-            mc::stickAxis((float(b[0xD]) - float(b[0xC])) / 255.f, (float(b[0xE]) - float(b[0xF])) / 255.f, lx, ly);
-            mc::stickAxis((float(b[0x11]) - float(b[0x10])) / 255.f, (float(b[0x12]) - float(b[0x13])) / 255.f, rx, ry);
+            wotm::orbitturn::stick(wotm::orbitturn::StickBytes{b[0xC], b[0xD], b[0xE], b[0xF]}, lx, ly);   // left, right, up, down
+            wotm::orbitturn::stick(wotm::orbitturn::StickBytes{b[0x10], b[0x11], b[0x12], b[0x13]}, rx, ry);
             wotm::guestmem::fill(rdram, gp + 0xC, 0, 8);
             float sx = std::fmin(1.f, std::fmax(-1.f, lx + rx)), sy = std::fmin(1.f, std::fmax(-1.f, ly + ry));
             if (wotm_custom::mechaTest())   // no controller: the aim sweeps by itself, from the Mecha's own frame count
@@ -119,28 +111,14 @@ namespace
                 float gf[3], gp[3];
                 std::memcpy(gf, rdram + cs + 0x30, 12);
                 std::memcpy(gp, rdram + cs + 0x10, 12);
-                const float gHead = wotm::detmath::atan2f(gf[0], gf[1]), gPitch = wotm::detmath::atan2f(gf[2], std::sqrt(gf[0] * gf[0] + gf[1] * gf[1]));
-                float dh = s.aimHead - gHead;
-                while (dh > mc::kPi)
-                    dh -= 2.f * mc::kPi;
-                while (dh < -mc::kPi)
-                    dh += 2.f * mc::kPi;
+                float gHead, gPitch;
+                mc::headingPitch(gf, gHead, gPitch);
                 WotmFreeCamPose p;
-                p.heading = gHead + dh * w;
+                p.heading = gHead + mc::wrapPi(s.aimHead - gHead) * w;
                 p.pitch = gPitch + (s.aimPitch - gPitch) * w;
                 for (int k = 0; k < 3; ++k)
                     p.pos[k] = gp[k] + (eye[k] - gp[k]) * w;
-                float ax[3][3];
-                wotmFreeCamAxes(p, ax[0], ax[1], ax[2]);
-                float row[4];
-                wotm::guestmem::copy(rdram, cs + 0x10, p.pos, 12);
-                for (int r = 0; r < 3; ++r)
-                {
-                    row[0] = ax[r][0], row[1] = ax[r][1], row[2] = ax[r][2], row[3] = 0.f;
-                    wotm::guestmem::copy(rdram, cs + 0x20 + 0x10 * r, row, 16);
-                }
-                const float rot[3] = {p.pitch, 0.f, p.heading};   // rot (RPH): the game camera starts from here when the turret's lets go
-                wotm::guestmem::copy(rdram, cs + 0x60, rot, 12);
+                writeCamPose(rdram, cs, p);
             }
             for (int v = 0; v < 4; ++v)
                 g_wotmMechaReticle[v].store(reticle[v], std::memory_order_relaxed);

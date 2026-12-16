@@ -5657,18 +5657,16 @@ TEST(mecha_turret)
     CHECK(n < 1000 && s.yaw == 0.5f && s.pitch == 0.5f && !mc::turretRelax(s));
 }
 
-// A player's aim during the laser (the turret camera): the stick's dead zone, the stick and mouse steps with that player's sensitivity
+// A player's aim during the laser (the turret camera): the angle helpers, the stick and mouse steps with that player's sensitivity
 // and invert, the heading wrapped and the pitch held between its limits; leaving the special's state ends the aim
 TEST(mecha_aim)
 {
     namespace mc = wotm::mecha;
-    float x = 1.f, y = 1.f;
-    mc::stickAxis(0.1f, 0.1f, x, y);   // inside the dead zone
-    CHECK(x == 0.f && y == 0.f);
-    mc::stickAxis(1.f, 0.f, x, y);     // full tilt
-    CHECK(std::fabs(x - 1.f) < 1e-6f && y == 0.f);
-    mc::stickAxis(0.6f, 0.f, x, y);    // halfway past the dead zone
-    CHECK(std::fabs(x - 0.5f) < 1e-6f);
+    CHECK(std::fabs(mc::wrapPi(3.f * mc::kPi / 2.f) + mc::kPi / 2.f) < 1e-5f && mc::wrapPi(0.5f) == 0.5f);
+    float h = 0.f, p = 0.f;
+    const float up45[3] = {0.f, -1.f, 1.f};   // toward -y, 45 degrees up
+    mc::headingPitch(up45, h, p);
+    CHECK(std::fabs(std::fabs(h) - mc::kPi) < 1e-5f && std::fabs(p - mc::kPi / 4.f) < 1e-5f);
     mc::Mecha s{};
     const float fwd[3] = {1.f, 0.f, 0.f};   // the game camera looks toward +x
     mc::aimStart(s, fwd);

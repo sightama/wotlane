@@ -599,7 +599,7 @@ namespace wotm_custom
     bool mechaTest()
     {
         static const bool on = [] { const char *e = std::getenv("WOTM_MECHATEST"); return e && *e && *e != '0'; }();
-        return on;
+        return on && !wotm_netstatus::g_active;   // it changes the fight: never in a network match, where the other PCs lack it
     }
     bool isMecha(uint8_t *rdram, uint32_t m)
     {
@@ -607,6 +607,14 @@ namespace wotm_custom
             return false;
         const wotm::mods::Custom *cu = ownFilesCustom(rdram, m);
         return cu && cu->kind == "mecha";
+    }
+    // The slot Mecha `m` already holds (mechaSlot set it up), or -1
+    int findMecha(uint8_t *rdram, uint32_t m)
+    {
+        for (int i = 0; i < mc::kMaxMechas; ++i)
+            if (m && g_mechas[i].m == m && isMecha(rdram, m))
+                return i;
+        return -1;
     }
     void readVec(uint8_t *rdram, uint32_t a, float *v) { std::memcpy(v, rdram + a, 12); }
     void writeVec(uint8_t *rdram, uint32_t a, const float *v)
@@ -625,10 +633,9 @@ namespace wotm_custom
         if (!isMecha(rdram, m))
             return -1;
         const uint32_t cs = READ32(m + kCs) & 0x1FFFFFFFu, ep = cs ? READ32(cs) & 0x1FFFFFFFu : 0;
+        if (const int i = findMecha(rdram, m); i >= 0 && g_mechas[i].ep == ep)
+            return i;
         int slot = -1;
-        for (int i = 0; i < mc::kMaxMechas; ++i)
-            if (g_mechas[i].m == m && g_mechas[i].ep == ep)
-                return i;
         for (int i = 0; i < mc::kMaxMechas && slot < 0; ++i)
             if (g_mechas[i].m == m || !isMecha(rdram, g_mechas[i].m))
                 slot = i;
@@ -670,10 +677,8 @@ namespace wotm_custom
     // A player's Mecha aiming its laser through the turret camera (wotm_mechacam.inc): its sticks and mouse turn the aim, not the orbit
     bool mechaAiming(uint8_t *rdram, uint32_t m)
     {
-        for (const mc::Mecha &s : g_mechas)
-            if (m && s.m == m && s.aiming && isMecha(rdram, m))
-                return true;
-        return false;
+        const int i = findMecha(rdram, m);
+        return i >= 0 && g_mechas[i].aiming;
     }
     void setTurret(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int slot)
     {

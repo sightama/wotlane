@@ -1963,6 +1963,24 @@ namespace
     }
 }
 #include "wotm_orbit.inc"   // modern (orbit) camera: hooks called by the free camera and lock-on ones, below
+namespace
+{
+    // A camera pose into a _cs: trans (+0x10), the matrix rows right, forward and up (+0x20, each row's 4th word 0) and rot (RPH, +0x60,
+    // where the game camera starts from when the writer lets go). The free camera (F5) and the Mecha's turret camera write with it.
+    void writeCamPose(uint8_t *rdram, uint32_t cs, const WotmFreeCamPose &p)
+    {
+        float ax[3][3];
+        wotmFreeCamAxes(p, ax[0], ax[1], ax[2]);
+        wotm::guestmem::copy(rdram, cs + 0x10, p.pos, 12);
+        for (int r = 0; r < 3; ++r)
+        {
+            const float row[4] = {ax[r][0], ax[r][1], ax[r][2], 0.f};
+            wotm::guestmem::copy(rdram, cs + 0x20 + 0x10 * r, row, 16);
+        }
+        const float rot[3] = {p.pitch, 0.f, p.heading};
+        wotm::guestmem::copy(rdram, cs + 0x60, rot, 12);
+    }
+}
 #include "wotm_mechacam.inc"   // the Mecha's turret camera and aim (after the orbit: it takes the camera settings from it)
 namespace
 {
@@ -1974,8 +1992,6 @@ namespace
     constexpr uint32_t kViewUpdate = wotm::fn::viewUpdate__Fi, kScePadRead = wotm::fn::scePadRead;
     constexpr uint32_t kViewInfo = wotm::sym::viewInfo;   // 5 x 0x14: [0] = the view's _cs*
     PS2Runtime::RecompiledFunction g_origViewUpdate = nullptr, g_origCamerasUpdateFree = nullptr, g_origPadRead = nullptr;
-
-    void putF(uint8_t *rdram, uint32_t a, float v) { wotm::guestmem::copy(rdram, a, &v, 4); }
 
     void freeCamWrite(uint8_t *rdram)
     {
@@ -1991,19 +2007,7 @@ namespace
             std::lock_guard<std::mutex> lk(g_wotmFreeCamM);
             p = g_wotmFreeCamPose;
         }
-        float ax[3][3];
-        wotmFreeCamAxes(p, ax[0], ax[1], ax[2]);
-        for (int i = 0; i < 3; ++i)
-        {
-            putF(rdram, cs + 0x10 + 4 * i, p.pos[i]);   // trans
-            for (int r = 0; r < 3; ++r)
-                putF(rdram, cs + 0x20 + 0x10 * r + 4 * i, ax[r][i]);   // mat: right, forward, up
-        }
-        for (int r = 0; r < 3; ++r)
-            putF(rdram, cs + 0x20 + 0x10 * r + 0xC, 0.f);
-        putF(rdram, cs + 0x60, p.pitch);   // rot (RPH): the game camera starts from here when turned off
-        putF(rdram, cs + 0x64, 0.f);
-        putF(rdram, cs + 0x68, p.heading);
+        writeCamPose(rdram, cs, p);
     }
 
     void camerasUpdateFree(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

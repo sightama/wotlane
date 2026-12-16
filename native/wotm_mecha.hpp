@@ -107,17 +107,30 @@ inline Step step(Mecha &s, bool inTazer)
     return o;
 }
 
+// An angle brought into [-pi, pi]
+inline float wrapPi(float a)
+{
+    while (a > kPi)
+        a -= 2.f * kPi;
+    while (a < -kPi)
+        a += 2.f * kPi;
+    return a;
+}
+// The heading (0 = +y, positive toward +x, the game's _cs rot.z) and pitch (up) of a direction, such as a _cs's forward row
+inline void headingPitch(const float *d, float &heading, float &pitch)
+{
+    heading = detmath::atan2f(d[0], d[1]);
+    pitch = detmath::atan2f(d[2], std::sqrt(d[0] * d[0] + d[1] * d[1]));
+}
+
 // The turret's blend percents for a unit direction `dir` from a body facing `body` (heading, radians): the turn relative to the body
 // (0.5 = ahead, a full turn = 1) and the tilt (0.5 - pitch / pi, the boss's formula)
 inline void turretTarget(const float *dir, float body, float &yaw, float &pitch)
 {
-    float rel = detmath::atan2f(dir[0], dir[1]) - body;
-    while (rel > kPi)
-        rel -= 2.f * kPi;
-    while (rel < -kPi)
-        rel += 2.f * kPi;
-    yaw = rel / (2.f * kPi) + 0.5f;
-    pitch = 0.5f - detmath::atan2f(dir[2], std::sqrt(dir[0] * dir[0] + dir[1] * dir[1])) / kPi;
+    float heading, up;
+    headingPitch(dir, heading, up);
+    yaw = wrapPi(heading - body) / (2.f * kPi) + 0.5f;
+    pitch = 0.5f - up / kPi;
 }
 // During the burst the turret goes 60% of the way to the aim each frame
 inline void turretToward(Mecha &s, float yaw, float pitch)
@@ -150,30 +163,20 @@ constexpr float kAimYawRate = 0.03f, kAimPitchRate = 0.022f;   // radians per fr
 constexpr float kAimPitchMin = -1.1f, kAimPitchMax = 0.35f;
 constexpr float kCamUp = 220.f, kCamRate = 1.f / 12.f;          // the eye above the mouth; the camera eases in and out in 12 frames
 
-// A stick (each axis -1..1) past a 0.2 dead zone, rescaled so full tilt stays 1
-inline void stickAxis(float x, float y, float &ox, float &oy)
-{
-    const float mag = std::sqrt(x * x + y * y), k = mag > 0.2f ? std::fmin(1.f, (mag - 0.2f) / 0.8f) / mag : 0.f;
-    ox = x * k;
-    oy = y * k;
-}
 inline void aimClamp(Mecha &s)
 {
-    while (s.aimHead > kPi)
-        s.aimHead -= 2.f * kPi;
-    while (s.aimHead < -kPi)
-        s.aimHead += 2.f * kPi;
+    s.aimHead = wrapPi(s.aimHead);
     s.aimPitch = std::fmin(kAimPitchMax, std::fmax(kAimPitchMin, s.aimPitch));
 }
 // The aim starts where the game camera looked (`fwd`, its forward row), a little lower
 inline void aimStart(Mecha &s, const float *fwd)
 {
-    s.aimHead = detmath::atan2f(fwd[0], fwd[1]);
-    s.aimPitch = detmath::atan2f(fwd[2], std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1])) - 0.1f;
+    headingPitch(fwd, s.aimHead, s.aimPitch);
+    s.aimPitch -= 0.1f;
     s.aiming = 1;
     aimClamp(s);
 }
-// One frame of the stick (x right, y up, after stickAxis); sens and vsens: the player's sensitivity (5 = 1) and its vertical one
+// One frame of the stick (x right, y up, past its dead zone: wotm::orbitturn::stick); sens and vsens: the player's sensitivity (5 = 1) and its vertical one
 // (negative with the axis inverted), wotm::orbitturn::sensitivity and verticalSensitivity
 inline void aimStick(Mecha &s, float sx, float sy, float sens, float vsens)
 {
