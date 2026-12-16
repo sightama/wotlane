@@ -9814,18 +9814,12 @@ namespace
         CHECK(!ana->failed && !copy->failed);
     }
 
-#ifndef _WIN32
     // ---- The copy host: the server's copy on another machine (docs/investigacoes/2026-12-07/on-demand-copy) ----
 
     const std::string kCopySecret = "a-test-secret-of-the-copy-host-0123";
-    const std::string kHostNonce = "0123456789abcdef0123456789abcdef";   // what a test's hand-made copy host sends in COPYHOST
 
-    // the copy host's "game": /bin/sh running a script in the ELF's place. This one writes the environment it got, then runs until
-    // SIGTERM, which it notes in stopped.txt
-    const std::string kHostedCopyScript = "env > env.tmp && mv env.tmp env.txt\ntrap 'echo stopped > stopped.txt; exit 0' TERM\n"
-                                          "while :; do sleep 0.05; done\n";
-
-    // a server with no game of its own that takes copy hosts proving the test secret on its copy port (loopback here)
+    // a server with no game of its own that takes copy hosts proving the test secret on its copy port (loopback here); with no host
+    // connected its world fights have no copy (the clock tests with no copy use it on every platform)
     ServerConfig hostedCopyConfig(const fs::path &dir)
     {
         ServerConfig c = worldConfig();
@@ -9835,6 +9829,14 @@ namespace
         c.copyPort = freePort();
         return c;
     }
+
+#ifndef _WIN32
+    const std::string kHostNonce = "0123456789abcdef0123456789abcdef";   // what a test's hand-made copy host sends in COPYHOST
+
+    // the copy host's "game": /bin/sh running a script in the ELF's place. This one writes the environment it got, then runs until
+    // SIGTERM, which it notes in stopped.txt
+    const std::string kHostedCopyScript = "env > env.tmp && mv env.tmp env.txt\ntrap 'echo stopped > stopped.txt; exit 0' TERM\n"
+                                          "while :; do sleep 0.05; done\n";
 
     wotm_net::CopyHostConfig copyHostConfig(const ServerConfig &server, const fs::path &dir, const std::string &script,
                                   const std::string &secret = kCopySecret)
