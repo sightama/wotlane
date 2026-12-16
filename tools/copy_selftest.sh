@@ -286,7 +286,7 @@ else
 fi
 if [ -n "$park" ]; then
     check "the members' fight parks its free seats (WOTM_NETPARK)" "$(yes_if '^WOTM_NETPARK=1' "$out/Ana.env")"
-    check "Ana's game parked the free seats from the first frame" "$(yes_if '^\[world\] seat [0-9]+ parked from frame 0$' "$out/Ana.err.log")"
+    check "Ana's game parked the free seats from the first frame" "$(yes_if '^\[world\] seat [0-9]+ parked from frame 0 ' "$out/Ana.err.log")"
     check "nobody's join restarted the fight" "$(no_if 'restarting the fight' "$out/server.log")"
     if [ "$join_after" -gt 0 ]; then
         check "Cy's seat unparked on Ana's game" "$(yes_if '^\[world\] seat [0-9]+ unparked \(a player takes it\)' "$out/Ana.err.log")"
