@@ -9415,6 +9415,7 @@ namespace
         cc.bots = p::seatList(env.count("WOTM_NETBOTS") ? env.at("WOTM_NETBOTS") : "", 8);
         cc.watch = true;
         cc.wire = wire;
+        cc.lateJoin = c->joiner = env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1";   // a copy started mid-fight
         c->hashSalt = hashSalt;
         c->state.assign(50000, 0x5A);
         std::string err;
@@ -10037,8 +10038,8 @@ namespace
     }
 
     // with no host connected (its machine is still booting, or the secret is wrong) a world fight runs without a copy, still on the
-    // server clock; a host that connects later runs the next fight's copy
-    TEST(copy_host_missing_leaves_the_fight_without_a_copy_until_the_next_one)
+    // server clock; a host that connects later runs the next fight's copy too
+    TEST(copy_host_missing_leaves_the_fight_on_the_clock_without_a_copy)
     {
         const fs::path dir = tempDir("copyhostlate");
         ServerConfig cfg = hostedCopyConfig(dir);
@@ -10060,6 +10061,36 @@ namespace
         auto bia = startWorldFight(cfg, b, fight);   // the next fight
         CHECK(fight.count("clock") && fight.at("clock") == "1");
         CHECK(hostedCopyEnv(dir).size() > 0u);
+    }
+
+    // a host that connects while a world fight runs (its machine woke on the fight's first press) starts that fight's copy at once, as a
+    // spectator joining mid-fight (WOTM_NETJOIN): a member sends it the fight's state, and once its hashes hold the room's it referees,
+    // so the next joiner takes the copy's state (docs/investigacoes/2026-12-15/global-lag)
+    TEST(copy_host_that_connects_mid_fight_gives_the_running_fight_its_copy)
+    {
+        const fs::path dir = tempDir("copyhostmid");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitForDiag(dir / "diag", "event=sim_failed").find("why=no-host") != std::string::npos);
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);   // (it waits for the copy's start)
+        CHECK(env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1");
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(dir / "diag", "event=drop_in_state_asked").find("donors=Ana") != std::string::npos);
+        CHECK(waitForDiag(dir / "diag", "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(readDiagDir(dir / "diag").find("donors=(server)") != std::string::npos);
+        const uint32_t f = std::min(ana->frame.load(), copy->frame.load()) - 10u;
+        CHECK(copy->inputsOf(f) == ana->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
     // the copy host has a port of its own on the internal address (--copy-listen): the public lobby port takes no COPYHOST, nor does a
@@ -11290,6 +11321,34 @@ namespace
         CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
         CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
         CHECK(!ana->failed && !bia->failed);
+    }
+
+    // the copy started when its host connects mid-fight (copy_host_that_connects_mid_fight_gives_the_running_fight_its_copy) brings back
+    // what needs it: a member that falls behind is demoted to the copy's stream of its seat instead of taken out
+    TEST(clock_copy_started_mid_fight_brings_back_demotion)
+    {
+        const fs::path dir = tempDir("copymiddemote");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.thinStream = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 1000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.size() > 0u);
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(dir / "diag", "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        bia->halt();
+        CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 6000));
+        CHECK(!ana->failed && !copy->failed && ana->client.status() == MatchClient::Status::Running);
     }
 
     // Demotion (docs/investigacoes/2026-12-07/tier1-rollback/README.md section 8.2): a fight on the server clock with its copy and thin
