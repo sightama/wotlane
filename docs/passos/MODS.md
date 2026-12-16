@@ -22,7 +22,8 @@ everything off. The log (`logs\live.err.log`) names each file and each texture t
 Prime (`mods/Goliath Prime/`), Cerebulon (`mods/Cerebulon/`) and the "Recompiled" logo of the intro (`mods/recompiled_logo/`).
 `mods/_bigmap_trial/` is disabled (its name starts with `_`): renamed without the `_`, it makes CENTRAL a big map (`"bigMap": true`,
 no other edit), the city of a big-map world's trial (`docs/investigacoes/2026-12-16/bigmap-trial-stage/README.md`). A 64 MB game
-refuses a match on a big map, so it stays off by default.
+refuses a match on a big map, so it stays off by default. `mods/_bigmap_dense/` (also disabled) is the dense CENTRAL of the same trial: 702 copies of
+its own buildings and cars, past 1024 Interactives (`tools/bigmap_dense.py` makes it from the user's disc).
 `tools/sync_mods.ps1` mirrors each folder of `mods/` to `<runtime>\discroot\mods\` (`run_live.ps1` calls it on every boot and
 `setup_runtime.ps1` at install time; `WOTM_RECOMP_DIR` or `.wotm_recomp_dir` say where the runtime is). Only the folders that exist in
 the repo are mirrored; the ones that exist only in `discroot\mods\` (yours, `_work`) are left as they are. Without a `mods` folder (with

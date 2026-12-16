@@ -1,0 +1,6963 @@
+{
+ "objects": [
+  {
+   "handle": "0xFC8BE0",
+   "from": [
+    -190.5,
+    364.1,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -770.08,
+      -1185.44,
+      9.15
+     ],
+     "heading": -179.34,
+     "traffic": true
+    },
+    {
+     "pos": [
+      808.27,
+      -1274.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -1034.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -644.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -224.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      225.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      585.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1078.27,
+      975.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -331.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -991.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      928.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC8D20",
+   "from": [
+    728.6,
+    -466.8,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -821.67,
+      -1186.04,
+      9.15
+     ],
+     "heading": -179.34,
+     "traffic": true
+    },
+    {
+     "pos": [
+      838.27,
+      -1274.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -1034.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -644.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -224.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      225.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      615.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1108.27,
+      975.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -301.73,
+      1125.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -961.73,
+      1155.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      958.27,
+      1155.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC8E60",
+   "from": [
+    523.6,
+    838.4,
+    9.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -873.27,
+      -1186.63,
+      9.65
+     ],
+     "heading": -179.34,
+     "traffic": true
+    },
+    {
+     "pos": [
+      868.27,
+      -1274.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -1034.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -644.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      508.27,
+      -224.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      225.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      615.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      975.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -271.73,
+      1125.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -931.73,
+      1155.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1078.27,
+      1155.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC8FA0",
+   "from": [
+    -1019.7,
+    311.9,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -924.86,
+      -1187.22,
+      9.15
+     ],
+     "heading": -179.34,
+     "traffic": true
+    },
+    {
+     "pos": [
+      898.27,
+      -1274.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -1034.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -644.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -194.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      225.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      615.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      975.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -241.73,
+      1125.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -901.73,
+      1155.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1108.27,
+      1155.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC90E0",
+   "from": [
+    -1188.4,
+    -817.1,
+    9.5
+   ],
+   "copies": [
+    {
+     "pos": [
+      -976.45,
+      -1187.81,
+      9.55
+     ],
+     "heading": -179.34,
+     "traffic": true
+    },
+    {
+     "pos": [
+      928.27,
+      -1274.01,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -1004.01,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -644.01,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -194.01,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      225.99,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      615.99,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      975.99,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -211.73,
+      1125.99,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -871.73,
+      1155.99,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1138.27,
+      1155.99,
+      9.55
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC91E0",
+   "from": [
+    -815.9,
+    -464.3,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1028.05,
+      -1188.41,
+      9.15
+     ],
+     "heading": -179.34,
+     "traffic": true
+    },
+    {
+     "pos": [
+      958.27,
+      -1274.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -1004.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -614.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -194.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      255.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      615.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      1005.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -181.73,
+      1125.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -841.73,
+      1155.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1168.27,
+      1155.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC9320",
+   "from": [
+    759.0,
+    -1136.7,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1182.83,
+      -1190.19,
+      9.15
+     ],
+     "heading": -179.34,
+     "traffic": true
+    },
+    {
+     "pos": [
+      988.27,
+      -1274.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -1004.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -614.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -194.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      255.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      645.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      1005.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -151.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -811.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1198.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC9460",
+   "from": [
+    30.4,
+    -1111.6,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.26,
+      -1114.65,
+      9.15
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1018.27,
+      -1274.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -1004.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -614.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -164.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      255.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      645.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1078.27,
+      1005.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -121.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -781.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC95A0",
+   "from": [
+    1213.1,
+    536.0,
+    11.9
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.29,
+      -1063.7,
+      11.91
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1048.27,
+      -1274.01,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -1004.01,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -614.01,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -164.01,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      255.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      645.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1108.27,
+      1005.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -91.73,
+      1125.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -751.73,
+      1155.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      1155.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC96A0",
+   "from": [
+    -599.4,
+    -224.7,
+    11.9
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.32,
+      -1012.75,
+      11.91
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1078.27,
+      -1274.01,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -974.01,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -614.01,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -164.01,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      255.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      645.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      1005.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -61.73,
+      1125.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -721.73,
+      1155.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      1155.99,
+      11.91
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC97A0",
+   "from": [
+    -1212.6,
+    715.3,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.35,
+      -961.8,
+      14.64
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1108.27,
+      -1274.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -974.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -584.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -164.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      285.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      645.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      1005.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -31.73,
+      1125.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -691.73,
+      1155.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      1185.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC98A0",
+   "from": [
+    1138.0,
+    -80.7,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.38,
+      -910.84,
+      14.64
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1138.27,
+      -1274.01,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -974.01,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -584.01,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -134.01,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      285.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      675.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      1005.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1.73,
+      1125.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -661.73,
+      1155.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      1185.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC99E0",
+   "from": [
+    -675.3,
+    -1025.4,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.41,
+      -859.89,
+      14.64
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1168.27,
+      -1274.01,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -974.01,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -584.01,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -134.01,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      285.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      675.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      1035.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      28.27,
+      1125.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -631.73,
+      1155.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      1185.99,
+      14.64
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC9B20",
+   "from": [
+    599.9,
+    813.8,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.44,
+      -808.94,
+      14.64
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1198.27,
+      -1274.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -974.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -584.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -134.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      285.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      675.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      1035.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      58.27,
+      1125.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      1155.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1291.73,
+      1185.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC9C20",
+   "from": [
+    741.2,
+    -384.9,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.47,
+      -757.99,
+      14.56
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1228.27,
+      -1274.01,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -944.01,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -584.01,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -134.01,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      285.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      675.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1081.73,
+      1035.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      88.27,
+      1125.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -571.73,
+      1155.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1261.73,
+      1185.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC9D60",
+   "from": [
+    -599.5,
+    -893.5,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.5,
+      -707.04,
+      14.56
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1258.27,
+      -1274.01,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -944.01,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -554.01,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -104.01,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      315.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      675.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      1035.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      118.27,
+      1125.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -541.73,
+      1155.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1231.73,
+      1185.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC9E60",
+   "from": [
+    549.0,
+    596.9,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.53,
+      -656.09,
+      14.56
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1288.27,
+      -1274.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -944.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -554.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -104.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      315.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      705.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      1035.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      148.27,
+      1125.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -511.73,
+      1155.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1201.73,
+      1185.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFC9FA0",
+   "from": [
+    600.3,
+    476.4,
+    8.3
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.56,
+      -605.14,
+      8.32
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      778.27,
+      -1244.01,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -944.01,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -554.01,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -104.01,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      315.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      705.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      1035.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      178.27,
+      1125.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -481.73,
+      1155.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1171.73,
+      1185.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCA0A0",
+   "from": [
+    1111.9,
+    500.8,
+    8.3
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.59,
+      -554.19,
+      8.32
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      808.27,
+      -1244.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -944.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -554.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -104.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      315.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      705.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      1065.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      208.27,
+      1125.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -451.73,
+      1155.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1141.73,
+      1185.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCA1E0",
+   "from": [
+    -1237.6,
+    -941.3,
+    8.3
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.62,
+      -503.24,
+      8.32
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      838.27,
+      -1244.01,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -914.01,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -554.01,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -74.01,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      315.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      705.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      1065.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      238.27,
+      1125.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -421.73,
+      1155.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1111.73,
+      1185.99,
+      8.32
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCA2E0",
+   "from": [
+    375.6,
+    -1111.1,
+    8.3
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.65,
+      -452.29,
+      8.32
+     ],
+     "heading": 90.03,
+     "traffic": true
+    },
+    {
+     "pos": [
+      868.27,
+      -1244.01,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -914.01,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -524.01,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -74.01,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      345.99,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      705.99,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      1065.99,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      268.27,
+      1125.99,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -391.73,
+      1155.99,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1081.73,
+      1185.99,
+      8.32
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCA420",
+   "from": [
+    74.9,
+    -1236.9,
+    8.4
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.57,
+      -400.13,
+      8.38
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      898.27,
+      -1244.01,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -914.01,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -524.01,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -74.01,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      345.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      735.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      1065.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      298.27,
+      1125.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -361.73,
+      1155.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1051.73,
+      1185.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCA560",
+   "from": [
+    325.7,
+    -384.4,
+    8.4
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.39,
+      -346.77,
+      8.38
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      928.27,
+      -1244.01,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -914.01,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -524.01,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -74.01,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      345.99,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      735.99,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      1065.99,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      328.27,
+      1125.99,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -331.73,
+      1155.99,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1021.73,
+      1185.99,
+      8.38
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCA6A0",
+   "from": [
+    -1084.2,
+    -363.4,
+    8.5
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.21,
+      -293.41,
+      8.48
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      958.27,
+      -1244.01,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -914.01,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -524.01,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -44.01,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      345.99,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      735.99,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      1095.99,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      358.27,
+      1125.99,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -301.73,
+      1155.99,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -991.73,
+      1185.99,
+      8.48
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCA7E0",
+   "from": [
+    1187.3,
+    -875.9,
+    8.2
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1260.03,
+      -240.04,
+      8.22
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      988.27,
+      -1244.01,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -884.01,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -524.01,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -44.01,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      345.99,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      735.99,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      1095.99,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      388.27,
+      1125.99,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -271.73,
+      1155.99,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -961.73,
+      1185.99,
+      8.22
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCA8E0",
+   "from": [
+    -244.4,
+    -360.3,
+    8.2
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1259.85,
+      -186.68,
+      8.22
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1018.27,
+      -1244.01,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -884.01,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -494.01,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -44.01,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      375.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      735.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      1095.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      418.27,
+      1125.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -241.73,
+      1155.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -931.73,
+      1185.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCAA20",
+   "from": [
+    -1289.9,
+    987.3,
+    8.2
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1259.67,
+      -133.32,
+      8.22
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1048.27,
+      -1244.01,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -884.01,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -494.01,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -44.01,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      375.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      765.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      1095.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      448.27,
+      1125.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -211.73,
+      1155.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -901.73,
+      1185.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCAB60",
+   "from": [
+    347.3,
+    1114.7,
+    8.2
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1259.49,
+      -79.96,
+      8.22
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1078.27,
+      -1244.01,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -884.01,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -494.01,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -14.01,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      375.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      765.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      1095.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      478.27,
+      1125.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -181.73,
+      1155.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -871.73,
+      1185.99,
+      8.22
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCACA0",
+   "from": [
+    -780.6,
+    285.3,
+    8.2
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1259.31,
+      -26.59,
+      8.22
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1108.27,
+      -1244.01,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -884.01,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1201.73,
+      -494.01,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -14.01,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      375.99,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      765.99,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      1095.99,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      508.27,
+      1125.99,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -151.73,
+      1155.99,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -841.73,
+      1185.99,
+      8.22
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCDB30",
+   "from": [
+    -574.6,
+    527.9,
+    8.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1259.13,
+      26.77,
+      8.62
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1138.27,
+      -1244.01,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -854.01,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -494.01,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -14.01,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      375.99,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      765.99,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      1125.99,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      538.27,
+      1125.99,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -121.73,
+      1155.99,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -811.73,
+      1185.99,
+      8.62
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCDC30",
+   "from": [
+    -1288.5,
+    -442.6,
+    8.4
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1258.95,
+      80.13,
+      8.38
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1168.27,
+      -1244.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -854.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -494.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -14.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      405.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      765.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      1125.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      568.27,
+      1125.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -91.73,
+      1155.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -781.73,
+      1185.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCDD70",
+   "from": [
+    -135.0,
+    286.6,
+    8.4
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1258.77,
+      133.49,
+      8.38
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1198.27,
+      -1244.01,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -854.01,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -464.01,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      15.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      405.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      795.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      1125.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      598.27,
+      1125.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -61.73,
+      1155.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -751.73,
+      1185.99,
+      8.38
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCDEB0",
+   "from": [
+    -199.4,
+    1038.4,
+    8.3
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1258.59,
+      186.86,
+      8.32
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1228.27,
+      -1244.01,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -854.01,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -464.01,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      15.99,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      405.99,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      795.99,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1291.73,
+      1125.99,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      628.27,
+      1125.99,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -31.73,
+      1155.99,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -721.73,
+      1185.99,
+      8.32
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCDFF0",
+   "from": [
+    -677.0,
+    25.2,
+    8.3
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1258.42,
+      240.22,
+      8.32
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1258.27,
+      -1244.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -854.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -464.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      15.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      405.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      795.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1261.73,
+      1125.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      658.27,
+      1125.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1.73,
+      1155.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -691.73,
+      1185.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCE130",
+   "from": [
+    575.6,
+    -749.5,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1258.24,
+      293.58,
+      14.56
+     ],
+     "heading": 89.81,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1288.27,
+      -1244.01,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -824.01,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1201.73,
+      -464.01,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      45.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      405.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      795.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1231.73,
+      1125.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      688.27,
+      1125.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      28.27,
+      1155.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -661.73,
+      1185.99,
+      14.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCE230",
+   "from": [
+    -387.6,
+    365.2,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1257.73,
+      345.6,
+      14.56
+     ],
+     "heading": 89.06,
+     "traffic": true
+    },
+    {
+     "pos": [
+      -1381.73,
+      -1214.01,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -824.01,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -434.01,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      45.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      435.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      795.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1201.73,
+      1125.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      718.27,
+      1125.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      58.27,
+      1155.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -631.73,
+      1185.99,
+      14.56
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCE370",
+   "from": [
+    918.0,
+    1087.7,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1256.89,
+      396.28,
+      9.15
+     ],
+     "heading": 89.06,
+     "traffic": true
+    },
+    {
+     "pos": [
+      -1351.73,
+      -1214.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -824.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -434.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      45.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      435.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      825.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1171.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      748.27,
+      1125.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      88.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      1185.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCE4B0",
+   "from": [
+    -354.4,
+    -1187.8,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1256.06,
+      446.96,
+      9.15
+     ],
+     "heading": 89.06,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1018.27,
+      -1214.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -824.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -434.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      75.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      435.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      825.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1141.73,
+      1125.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      778.27,
+      1125.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      118.27,
+      1155.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -571.73,
+      1185.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCE5F0",
+   "from": [
+    -1288.0,
+    510.4,
+    9.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1255.22,
+      497.64,
+      9.65
+     ],
+     "heading": 89.06,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1048.27,
+      -1214.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -824.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -404.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      75.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      435.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      825.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1111.73,
+      1125.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      808.27,
+      1125.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      148.27,
+      1155.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -541.73,
+      1185.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCE730",
+   "from": [
+    -1238.2,
+    40.5,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1254.39,
+      548.32,
+      9.15
+     ],
+     "heading": 89.06,
+     "traffic": true
+    },
+    {
+     "pos": [
+      1078.27,
+      -1214.01,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -794.01,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -404.01,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      75.99,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      435.99,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      825.99,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1081.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      838.27,
+      1125.99,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      178.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -511.73,
+      1185.99,
+      9.15
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCE830",
+   "from": [
+    -610.5,
+    1087.3,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1141.73,
+      -1304.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      -1214.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -794.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -404.01,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      105.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      465.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      825.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1051.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      868.27,
+      1125.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      208.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -481.73,
+      1185.99,
+      9.15
+     ],
+     "heading": 90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCE970",
+   "from": [
+    -466.2,
+    -461.9,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1111.73,
+      -1304.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -1214.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -794.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -374.01,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      105.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      465.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      855.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1021.73,
+      1125.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      898.27,
+      1125.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      238.27,
+      1155.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -451.73,
+      1185.99,
+      9.15
+     ],
+     "heading": -90.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCEAB0",
+   "from": [
+    600.2,
+    -918.3,
+    9.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1081.73,
+      -1304.01,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -1214.01,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -794.01,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -374.01,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      105.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      465.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      855.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -991.73,
+      1125.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      928.27,
+      1125.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      268.27,
+      1155.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCEBB0",
+   "from": [
+    -599.2,
+    145.1,
+    9.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      778.27,
+      -1304.01,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -1184.01,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -794.01,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -374.01,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      105.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      465.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      855.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -961.73,
+      1125.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1078.27,
+      1125.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      298.27,
+      1155.99,
+      9.56
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCECB0",
+   "from": [
+    595.3,
+    -468.8,
+    8.2
+   ],
+   "copies": [
+    {
+     "pos": [
+      808.27,
+      -1304.01,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -1184.01,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -764.01,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -344.01,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      105.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      465.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      855.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -931.73,
+      1125.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1108.27,
+      1125.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      328.27,
+      1155.99,
+      8.22
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCEDF0",
+   "from": [
+    -580.2,
+    -61.5,
+    8.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      838.27,
+      -1304.01,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -1184.01,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -764.01,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -344.01,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      105.99,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      495.99,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      855.99,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -901.73,
+      1125.99,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1138.27,
+      1125.99,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      358.27,
+      1155.99,
+      8.62
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCEF30",
+   "from": [
+    -1294.1,
+    -1032.0,
+    8.4
+   ],
+   "copies": [
+    {
+     "pos": [
+      868.27,
+      -1304.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -1184.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -764.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -344.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      135.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      495.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      885.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -871.73,
+      1125.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1168.27,
+      1125.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      388.27,
+      1155.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCF070",
+   "from": [
+    -1293.4,
+    273.8,
+    8.4
+   ],
+   "copies": [
+    {
+     "pos": [
+      898.27,
+      -1304.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -1154.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -764.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -314.01,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      135.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      495.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      885.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -841.73,
+      1125.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1198.27,
+      1125.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      418.27,
+      1155.99,
+      8.38
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCF1B0",
+   "from": [
+    -666.1,
+    344.0,
+    8.3
+   ],
+   "copies": [
+    {
+     "pos": [
+      928.27,
+      -1304.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -1154.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -764.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -314.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      135.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      495.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      885.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -811.73,
+      1125.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      1125.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      448.27,
+      1155.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCF2F0",
+   "from": [
+    -682.6,
+    -564.3,
+    8.3
+   ],
+   "copies": [
+    {
+     "pos": [
+      958.27,
+      -1304.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -1154.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -734.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -314.01,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      135.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      495.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      885.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -781.73,
+      1125.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      1125.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      478.27,
+      1155.99,
+      8.32
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCF430",
+   "from": [
+    521.9,
+    -210.9,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      988.27,
+      -1304.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -1154.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -734.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -314.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      135.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      525.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      915.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -751.73,
+      1125.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      1125.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      508.27,
+      1155.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCF570",
+   "from": [
+    -357.8,
+    -431.3,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      1018.27,
+      -1304.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -1124.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -734.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      508.27,
+      -314.01,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      135.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      525.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      915.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -721.73,
+      1125.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      1155.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      538.27,
+      1155.99,
+      14.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCF6B0",
+   "from": [
+    912.4,
+    498.2,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      1048.27,
+      -1304.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -1124.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -734.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -284.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      165.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      525.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      915.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -691.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      568.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCF7F0",
+   "from": [
+    599.5,
+    22.6,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      1078.27,
+      -1304.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -1124.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -734.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -284.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      165.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      525.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      915.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -661.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      598.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCF930",
+   "from": [
+    -1293.6,
+    -79.0,
+    9.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      1108.27,
+      -1304.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -1124.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -704.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -284.01,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      165.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      525.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      945.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -631.73,
+      1125.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1291.73,
+      1155.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      628.27,
+      1155.99,
+      9.65
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCFA70",
+   "from": [
+    -1243.8,
+    -549.0,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      1138.27,
+      -1304.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -1124.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -704.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -284.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      165.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      555.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      945.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1261.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      658.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCFBB0",
+   "from": [
+    -616.2,
+    497.9,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      1168.27,
+      -1304.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -1094.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -704.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      508.27,
+      -284.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      165.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      555.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      945.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -571.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1231.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      688.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCFCF0",
+   "from": [
+    1220.0,
+    -443.7,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      1198.27,
+      -1304.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -1094.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -704.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -254.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      165.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      555.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      945.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -541.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1201.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      718.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCFE30",
+   "from": [
+    542.5,
+    77.6,
+    9.1
+   ],
+   "copies": [
+    {
+     "pos": [
+      1228.27,
+      -1304.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -1094.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -704.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -254.01,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      195.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      555.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      945.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -511.73,
+      1125.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1171.73,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      748.27,
+      1155.99,
+      9.15
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFCFF70",
+   "from": [
+    1019.5,
+    -468.7,
+    9.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      1258.27,
+      -1304.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -1094.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -674.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -254.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      195.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      555.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      975.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -481.73,
+      1125.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1141.73,
+      1155.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      778.27,
+      1155.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFD00B0",
+   "from": [
+    1215.9,
+    -178.6,
+    9.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      1288.27,
+      -1304.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -1064.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -674.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -601.73,
+      -254.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      195.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      585.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      975.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -451.73,
+      1125.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1111.73,
+      1155.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      808.27,
+      1155.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFD01F0",
+   "from": [
+    -604.8,
+    -444.4,
+    9.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1141.73,
+      -1274.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -1064.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -674.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      508.27,
+      -254.01,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      195.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      585.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      988.27,
+      975.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -421.73,
+      1125.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1081.73,
+      1155.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      838.27,
+      1155.99,
+      9.56
+     ],
+     "heading": 180.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFD0330",
+   "from": [
+    -1212.6,
+    176.0,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1081.73,
+      -1274.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1321.73,
+      -1064.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      -674.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1381.73,
+      -224.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      195.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1228.27,
+      585.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1018.27,
+      975.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -391.73,
+      1125.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1051.73,
+      1155.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      868.27,
+      1155.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0xFD0430",
+   "from": [
+    1219.8,
+    73.9,
+    14.6
+   ],
+   "copies": [
+    {
+     "pos": [
+      778.27,
+      -1274.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -1064.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      -674.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1351.73,
+      -224.01,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1288.27,
+      195.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1258.27,
+      585.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      1048.27,
+      975.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -361.73,
+      1125.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      -1021.73,
+      1155.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    },
+    {
+     "pos": [
+      898.27,
+      1155.99,
+      14.64
+     ],
+     "heading": 0.0,
+     "traffic": false
+    }
+   ]
+  },
+  {
+   "handle": "0x105FA60",
+   "from": [
+    -130.1,
+    -102.8,
+    -4.8
+   ],
+   "copies": [
+    {
+     "pos": [
+      -891.73,
+      -1294.01,
+      -4.81
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      148.27,
+      -1294.01,
+      -4.81
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      308.27,
+      -1294.01,
+      -4.81
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      468.27,
+      -1294.01,
+      -4.81
+     ],
+     "heading": 0.0
+    }
+   ]
+  },
+  {
+   "handle": "0x106C800",
+   "from": [
+    -177.2,
+    135.0,
+    -3.8
+   ],
+   "copies": [
+    {
+     "pos": [
+      -1371.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -1291.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -1211.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -1011.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -931.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -851.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -571.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -491.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -411.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -331.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -251.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -171.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -91.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      -11.73,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      68.27,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    },
+    {
+     "pos": [
+      188.27,
+      -1294.01,
+      -3.83
+     ],
+     "heading": 0.0
+    }
+   ]
+  }
+ ],
+ "bigMap": true
+}

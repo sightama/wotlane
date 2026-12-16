@@ -13,6 +13,7 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder
              the full Maua patch on CENTRAL is the dense case)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
   --seconds  how long the fight is measured with every 128 MB player in it (default 60)
+  --seats    the world's seats, 2 to 16 (default 8; wotm_server --players, with --world-build pinned past 8), bots in the empty ones
   --c1       C1's and S1's browser: chromium (Playwright's, draws with SwiftShader) or chrome (the installed Chrome, its GPU); default
              chromium
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, bots, the server clock and the thin stream, its copy the 128 MB
@@ -26,7 +27,7 @@ native build (runtime/build_server) with the repo's mods and --mods; the pages' 
 Exit 0 when every check passes. Run it under heavy-run.`;
 
 function args() {
-  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium' };
+  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8 };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -37,6 +38,7 @@ function args() {
     else if (k === '--out') o.out = resolve(v());
     else if (k === '--json') o.json = resolve(v());
     else if (k === '--c1') o.chrome = v();
+    else if (k === '--seats') o.seats = Number(v());
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
   if (!o.mods || !['chromium', 'chrome'].includes(o.chrome)) { console.error(USAGE); process.exit(2); }
@@ -76,9 +78,12 @@ makeSite(site, true);
 makeSite(site64, false);
 
 const iso = readFileSync(join(rt, '.wotm_iso'), 'utf8').trim();
+if (!(o.seats >= 2 && o.seats <= 16)) { console.error(`--seats takes 2 to 16\n${USAGE}`); process.exit(2); }
+// past 8 seats the server needs the world pinned to a build (one with 16 controllers): this site's
+const pin = o.seats > 8 ? ['--world-build', JSON.parse(readFileSync(join(site, 'version.json'), 'utf8')).sim] : [];
 const local = await startLocal({
-  site, data: join(rt, 'web_data'), server: join(REPO, 'native/net/build/wotm_server'), outDir: out,
-  serverArgs: ['--world', '--world-bots', '--world-wait', '15', '--world-stages', '1,4', '--bigmap-stages', '1', '--server-clock',
+  site, data: join(rt, 'web_data'), server: join(REPO, 'native/net/build/wotm_server'), outDir: out, maxPlayers: o.seats,
+  serverArgs: [...pin, '--world', '--world-bots', '--world-wait', '15', '--world-stages', '1,4', '--bigmap-stages', '1', '--server-clock',
     '--thin-stream', '--sim-exe', exe, '--sim-elf', join(rt, 'discroot/SCUS_971.97'), '--sim-iso', iso, '--sim-log', out,
     '--sim-env', `WOTM_MODS=${mods}`],
 });
