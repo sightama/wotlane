@@ -4377,7 +4377,7 @@ namespace wotm_net
             else if (t == proto::Type::SceneSeat && r->thin)   // the seat a thin spectator follows (sendScenes tells the copy)
             {
                 proto::SceneSeat s;
-                if (proto::decode(data, s) && s.seat < m->slots.size())   // a seat the fight has
+                if (proto::decode(data, s) && s.seat < m->slots.size() && !(m->parked && m->slots[s.seat].bot))   // a seat the fight has, not parked
                     r->sceneSeat = s.seat;
             }
             return;
@@ -4805,12 +4805,21 @@ namespace wotm_net
         s.endedAt = Clock::now();
         const uint32_t frame = m.started ? m.inputs.nextMissing(si) : 0u;
         // in a world fight with drop-in a seat of 5 to 8 goes back to its bot: the server's bot inputs carry on from the first frame the server
-        // lacks, so every member sees the same hand-back frame; a seat of 1 to 4 stays the player's and is neutral from there
-        const bool handBack = world && m.dropIn && m.started && static_cast<size_t>(si) >= kFirstTakeableSeat;
+        // lacks, so every member sees the same hand-back frame; a seat of 1 to 4 stays the player's and is neutral from there, except in a
+        // parked fight, where it goes back to the bot mark too so that it parks (it never becomes takeable: takeableSeat starts at seat 5)
+        const bool handBack = world && m.dropIn && m.started && (static_cast<size_t>(si) >= kFirstTakeableSeat || m.parked);
         if (handBack)
         {
             writeSummary(m, lobbies_[static_cast<size_t>(m.lobby)], static_cast<size_t>(si), frame);   // the seat's next holder starts its own
             s.bot = true;
+            if (m.parked)   // the seat parks: a thin spectator following it follows the first seat a player holds instead
+            {
+                const auto held = std::find_if(m.slots.begin(), m.slots.end(), [](const Slot &o) { return !o.gone && !o.bot; });
+                const uint8_t to = held == m.slots.end() ? 0u : static_cast<uint8_t>(held - m.slots.begin());
+                for (Slot &w : m.watchers)
+                    if (w.thin && !w.gone && w.sceneSeat == si)
+                        w.sceneSeat = to;
+            }
             s.peer = {};
             releaseSeat(m, s);
         }

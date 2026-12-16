@@ -12472,6 +12472,43 @@ namespace
         CHECK(wes.sceneStats().refused == 0u && !ana->failed && !copy->failed);
     }
 
+    // in a parked fight a thin spectator never follows a parked seat (the copy would draw the far point): one it asks for is refused and it
+    // keeps its own, and when the seat it follows parks (its holder leaves) it follows the first seat a player holds
+    TEST(thin_spectator_never_follows_a_parked_seat)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        cfg.worldBots = false;
+        cfg.worldParkSeats = true;
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        SeatSceneSender sender(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30 && bia->frame > 30; }, 10000));
+        LineSocket w;
+        const auto match = watchThin(cfg, w, "Wes");
+        CHECK(match.count("thin"));
+        MatchClient wes;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        std::string err;
+        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        const uint32_t bias = 1u << static_cast<uint32_t>(bia->client.localPlayer());
+        wes.sendSceneSeat(5);   // nobody holds seat 6: parked
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        CHECK(copy->client.sceneSeats() == 0x1u);
+        wes.sendSceneSeat(static_cast<uint8_t>(bia->client.localPlayer()));
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == bias; }, 5000));
+        bia->halt();
+        bia->client.stop();
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x1u; }, 8000));   // back on Ana's seat
+        CHECK(!ana->failed && !copy->failed);
+    }
+
     // two thin spectators on different seats each get their own seat's frames, and the copy is told both; a seat the copy stops drawing
     // (its last frame going stale) gives seat 0's frames again; a spectator that leaves takes its seat out of what the copy is told
     TEST(thin_spectators_on_different_seats_each_get_their_own)
@@ -14673,6 +14710,28 @@ namespace
         const uint32_t at = ana->frame;
         CHECK(waitFor([&] { return ana->frame > at + 30; }));
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !bia->failed);
+    }
+
+    // in a parked fight a member of seats 1 to 4 who leaves gives the seat back to the bot mark, so it parks as seats 5 to N do (without
+    // parking such a seat stays the player's, neutral: a monster standing still on the stage)
+    TEST(world_parked_seat_of_a_starter_who_leaves_parks)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        const size_t seat = static_cast<size_t>(bia->client.localPlayer());
+        CHECK(seat < 4u);
+        bia->halt();
+        bia->client.stop();
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 90; }, 10000));
+        const auto in = ana->inputsOf(ana->frame - 10u);
+        CHECK(in.size() > seat && in.at(seat).bot());
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 
     // parked seats need every member to know them (wire level kWirePark): with one below it the bots-off fight seats only the humans and

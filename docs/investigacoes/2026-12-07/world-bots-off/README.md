@@ -131,8 +131,9 @@ the AI and a pad (`wotm::seats::update`).
 
 - Seats 5 to N: parked while the seat's input has the bot mark (nobody holds it); a joiner's takeover frame clears the mark and the
   seat unparks; a member who leaves gives the seat back to the bot mark and it parks again.
-- Seats 2 to 4 (and seat 1 when its holder leaves): game players under the AI (`g_aiVsAiMask`), never takeable
-  (`Server::kFirstTakeableSeat` = 4). In a parked fight they are parked for the whole fight.
+- Seats 2 to 4: game players under the AI (`g_aiVsAiMask`), never takeable (`Server::kFirstTakeableSeat` = 4). In a parked fight
+  they are parked for the whole fight. A seat 1 to 4 whose holder leaves goes back to the bot mark in a parked fight (`Server::dropSlot`;
+  without parking it stays the player's, neutral) and parks; it never becomes takeable.
 - Park (on the frame the seat becomes parked): the monster is hidden (`hierSetCsDrawMe` 0, `setShadowOnOff` 0, as
   `wotm_coop::eliminate` and the Last Monster Standing's out CPUs), its `m_playerNum` becomes 0 (retail target selection,
   `Monster::getClosestMonster*`, skips a monster whose `m_playerNum` is 0; the HUD's counts too, as `wotm_lms` relies on), it is moved
@@ -158,7 +159,7 @@ the AI and a pad (`wotm::seats::update`).
 | Cameras (each PC follows its own seat; close combat framing) | no local seat is ever parked; far away for framing |
 | HUD (enemy bars, counts), radar | `m_playerNum` 0, hidden |
 | World rules (kills, grow, glass) | never dies, never hits; `wotm_world::standing` sees it as down-free, counted nowhere |
-| Thin stream and the copy's drawing | hidden (`hierSetCsDrawMe` 0) |
+| Thin stream and the copy's drawing | hidden (`hierSetCsDrawMe` 0); a thin spectator never follows a parked seat: the server refuses one it asks for, and moves its followers to the first held seat when a seat parks |
 | Rollback, drop-in state, repair | the parked flags are a snapshot piece; the monster's own memory is RAM like the rest |
 
 The items in this table are verified by the tests in 4.5 (synctest finds any nondeterminism they leave), not by reading every
@@ -171,9 +172,11 @@ Seats 1 to 4 are the game's players (`m_numPlayers` is at most 4; their cameras,
 to 16 are AIs that a pad drives (`wotm_multi`). Only seats 5 to N change hands mid-fight. A fight started by one human seats them in
 seat 1 and leaves seats 2 to 4 under the AI for the whole fight (parked here), so with 8 seats at most 1 + 4 = 5 humans play.
 
-- Lift 1 (no new code): a parked seat costs no update and no draw, so the existing `--players 16` (seats 5 to 16, `wotm_multi`
-  kPadSeats 12) is cheap in a parked fight while its seats are empty: a solo start then takes up to 1 + 12 = 13 humans. Cost: the stage
-  loads 16 monster models, as a 16-seat world fight does today (memory on 32 MB games: #498).
+- Lift 1 (no new code): the existing `--players 16` (seats 5 to 16, `wotm_multi` kPadSeats 12): a solo start then takes up to 1 + 12 =
+  13 humans. Cost: the stage loads 16 monster models, as a 16-seat world fight does today (memory on 32 MB games: #498), and parked
+  seats are not cheaper than bots: measured headless on the M1 Max (2026-12-16, 30 Hz, unpaced), a 16-seat fight with 15 seats parked
+  took 11.4 to 11.9 ms of process CPU per frame and the same fight with 15 bots 11.1 to 11.9 (the other monsters still look at every
+  slot each frame: EnemyInfo, the collision and target loops).
 - Lift 2 (not in this change): letting a player seat (2 to 4) change hands mid-fight needs the player-seat side of
   `wotm::seats` (the AI-vs-AI mask per frame, the player's camera and HUD on every PC). It would let a solo start reach the full
   seat count; it is a separate step.
