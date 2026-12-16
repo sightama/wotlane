@@ -81,3 +81,19 @@ give it up on big-map loads.
 - `tools/levelpatch_proof.sh` against the base build: stock fights identical, the patched world fight as before.
 - The Maua corpus (local, not committed) on the 128 MB build with the gate armed: all 576 props load, the Interactives line reads
   926 of 2048, and the fight runs (headless and muted).
+
+## Results (on #481 as of 8a9c3f20, with #479 under it)
+
+- The Maua corpus on the 128 MB build with `WOTM_BIGMAP=1` (headless, muted, AI on every seat): no prop model skipped, all 576 props
+  placed, `interactives: 926 of 2048 with the props (568 destructible props, one slot each)`. Process CPU per fight frame: 5.77 ms
+  with 2 monsters, 20.01 ms with 8 (60% of one core at 30 Hz). The same build without the gate: 21 prop models skipped and 358 of
+  1024, as on wip/browser.
+- A past-24 fight on the 128 MB build (24 monsters, files spilled above the 64 MB layout) is identical to the base build's on every
+  frame both reached (2416): lowering the spill cap moves no file.
+- `tools/levelpatch_golden.py`: 139 of 139 patches the same in lvl.py and native, the `objects_big` and `props_big` runs included.
+- The gate-on synctest (`WOTM_SYNCTEST=4`, `WOTM_ROLLBACK_VERIFY=1`) mismatches, 40 times in 40 s, on stock CENTRAL with no patch and
+  on the base build too: the moved tables are missing from the rollback ranges in #481 as of 8a9c3f20, which its owner is fixing.
+  To redo on the rebased #481.
+- `tools/levelpatch_proof.sh` against the base build (8a9c3f20's native, 64 MB): stock 8, 2 and 16-monster fights identical, the
+  patch applied at 2 and 16 monsters, the 64 MB synctest on the patched stage clean, and the world fight (Chromium, Firefox, a
+  native member, the server's copy) 15 of 15 with the patch and without.
