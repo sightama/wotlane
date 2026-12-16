@@ -7788,7 +7788,9 @@ namespace
     std::unique_ptr<WorldMember> startJoiner(const ServerConfig &cfg, LineSocket &s, const std::string &name, uint64_t hashSalt = 0,
                                              bool sendHashes = true, const std::function<void(WorldMember &)> &before = {})
     {
-        CHECK(joinWorld(s, cfg.port, name, 10) == "JOINED WRLD");
+        // a refused JOIN (world-busy, world-full...) says why, instead of a wait for a MATCH line that never comes
+        if (const std::string joined = joinWorld(s, cfg.port, name, 10); joined != "JOINED WRLD")
+            throw std::runtime_error(name + "'s JOIN was refused: " + joined);
         const auto match = worldMatch(s, worldMatchDue(cfg));
         auto j = std::make_unique<WorldMember>();
         j->joiner = true;
@@ -11569,6 +11571,69 @@ namespace
         CHECK(ana->client.message().find("could not keep up") != std::string::npos);
         CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
         CHECK(bia->client.status() == MatchClient::Status::Running && !bia->failed && !cy->failed);
+    }
+
+    // a world of 8 seats whose 2 members hold seats 1 and 2 takes 4 joiners, in seats 5 to 8: seats 3 and 4 are game players under the
+    // AI, which never change hands (kFirstTakeableSeat). The 5th joiner is refused at its JOIN (world-busy), and a test's startJoiner says
+    // so instead of waiting for a MATCH line that never comes
+    TEST(world_joiner_past_the_takeable_seats_is_refused_at_its_join)
+    {
+        const fs::path dir = tempDir("fifthjoiner");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        CHECK(waitFor([&] { return ms[0]->frame > 60; }, 10000));
+        std::vector<std::unique_ptr<LineSocket>> socks;
+        std::vector<std::unique_ptr<WorldMember>> joiners;
+        for (int k = 0; k < 4; ++k)
+        {
+            socks.push_back(std::make_unique<LineSocket>());
+            joiners.push_back(startJoiner(cfg, *socks.back(), "J" + std::to_string(k)));
+        }
+        LineSocket fifth;
+        std::string refused;
+        try
+        {
+            startJoiner(cfg, fifth, "J4");
+        }
+        catch (const std::exception &e)
+        {
+            refused = e.what();
+        }
+        CHECK(refused.find("ERROR world-busy") != std::string::npos);
+        CHECK(refused.find("the seats a joiner can take are all held") != std::string::npos);
+        for (const auto &j : joiners)
+            CHECK(waitFor([&] { return j->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000) && !j->failed);
+    }
+
+    // a member past the clock's limit is asked only when nobody else can send the state: when both members of a fight are behind it at
+    // once (their games stopped 3 s, as an upload's stall does) as a joiner comes, the joiner is asked for the state of one of them instead
+    // of being refused, and that member sends it once its game runs again
+    TEST(clock_members_all_past_the_limit_still_send_the_state)
+    {
+        const fs::path dir = tempDir("allpast");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 1000;
+        cfg.clockGraceMs = 60000;   // nobody is taken out while behind
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        CHECK(waitFor([&] { return ms[0]->frame > 30 && ms[1]->frame > 30; }, 10000));
+        for (auto &m : ms)
+            m->halt();
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // about 90 frames behind, the limit being 30
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");   // asked while both are still stopped: both past the limit
+        CHECK(waitForDiag(dir / "diag", "event=drop_in_state_asked").find("donors=") != std::string::npos);
+        for (auto &m : ms)
+            m->stop = false, m->play();
+        CHECK(waitFor([&] { return readDiagDir(dir / "diag").find("event=drop_in_state frame=") != std::string::npos; }, 15000));
+        CHECK(cy->client.status() != MatchClient::Status::Rejected && !cy->failed);
     }
 
     // a donor that missed snapshotTimeoutMs is asked no more for the rest of the fight, nor is a member already behind the clock: joiners
