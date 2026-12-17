@@ -2539,13 +2539,20 @@ namespace
         int64_t endMs_, stalledAt_;
     };
 
-    // MatchClient::waitFrame for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no frame missing
+    // MatchClient::waitFrame for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no frame missing. A
+    // wait that fails at once (the match is over) is not tried again
     bool waitFrameRunning(MatchClient &client, uint32_t frame, int ms)
     {
         const RunDeadline until(ms);
         while (!until.passed())
-            if (client.waitFrame(frame, std::min(until.leftMs(), 100)))
+        {
+            const int slice = std::min(until.leftMs(), 100);
+            const auto asked = std::chrono::steady_clock::now();
+            if (client.waitFrame(frame, slice))
                 return true;
+            if (std::chrono::steady_clock::now() - asked < std::chrono::milliseconds(slice / 2))
+                return false;
+        }
         return false;
     }
 
