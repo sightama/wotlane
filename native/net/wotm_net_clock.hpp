@@ -101,7 +101,8 @@ namespace wotm_net::clock
     // Whether a member's game keeps the sealed frames' pace, from its clock lag: the frames its game trails the sealed ones, by its
     // proposals (Server::reach). Its proposals are slack only while it does. A game behind (its lag past its delay plus its window: a
     // slow stage load, a hitch, a background tab) or slipping behind (the least lag of its last kRecent a frame or more above the least
-    // of the kRecent a kSpan before: a game just under real time) makes late proposals that no delay brings in time. A path's jitter
+    // of the kRecent a kSpan before, or the oldest kRecent of a younger history from a second on: a game just under real time, from the
+    // fight's first seconds) makes late proposals that no delay brings in time. A path's jitter
     // leaves the least lag where it was, and a lag past a frame's slack shows as the game behind. After a change of its delay the member
     // gets there a frame at a time (LocalSchedule, on quiet frames: many seconds in a busy fight), and until then its lag by the new delay
     // reads off by the frames it has to go: higher after a rise, coming back down; lower after a drop, climbing back as it steps down.
@@ -135,7 +136,12 @@ namespace wotm_net::clock
                 return true;
             if (lags_.back().second > static_cast<int>(delay + window))
                 return false;
-            const int recent = least(now, std::chrono::milliseconds(0), kRecent), before = least(now, kSpan, kSpan + kRecent);
+            // a history younger than kSpan plus kRecent (the fight's first seconds, or since a change of delay) measures the slip from its
+            // oldest kRecent, once it holds two
+            const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(now - lags_.front().first);
+            const std::chrono::milliseconds span = std::min<std::chrono::milliseconds>(held, kSpan + kRecent);
+            const int recent = least(now, std::chrono::milliseconds(0), kRecent),
+                      before = span >= 2 * kRecent ? least(now, span - kRecent, span) : kNone;
             return recent == kNone || before == kNone || recent - (floor_ == kNone ? before : std::max(before, floor_)) < 1;
         }
 
