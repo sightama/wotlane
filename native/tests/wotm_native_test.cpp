@@ -5843,6 +5843,42 @@ const char *const kStageJson =
     R"({"name": "DOWNTOWN MESS", "base": "CENTRAL", "baseHash": "0123456789abcdef", "edits": [{"node": "0x100", "remove": true}, {"node": "0x200", "turn": 90}]})";
 // levels/<STAGE>.json are level patches, read by path at the stage's load: never disc files, so they take no fake sector range (the
 // ranges are guest state, and the browser's scan finds no files: a native-only entry would shift every range after it)
+// A mod's files are found by their path inside the mod, worked out from the names alone (fs::relative looks the files up, and in the
+// browser's OPFS folder it gives "": every disc override was dropped there). A linked file inside a mod is skipped with a line, in the
+// disc overrides and in a custom stage's folder, as the logo and portrait paths refuse links
+TEST(mods_scan_paths_by_name_and_skips_links)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_scanlinks", outside = fs::temp_directory_path() / "wotm_test_scanlinks_out";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    fs::remove_all(outside);
+    put(root / "A" / "SHELL" / "shell_t0140.png", "P");
+    put(outside / "secret.png", "S");
+    put(root / "A" / "stages" / "good1" / "stage.json", R"({"base": "CENTRAL"})");
+    put(root / "A" / "stages" / "good1" / "a.png", "A");
+    fs::create_symlink(outside / "secret.png", root / "A" / "SHELL" / "shell_t0141.png");
+    fs::create_symlink(outside / "secret.png", root / "A" / "stages" / "good1" / "b.png");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    const std::string log = err.take();
+    CHECK(reg.find("SHELL/SHELL_T0140.PNG") && reg.count() == 1);
+    CHECK(log.find("[mods] A/SHELL/SHELL_T0141.PNG ignored: a link") != std::string::npos);
+    CHECK(reg.customStageById("good1") && reg.stagePngs().size() == 1);
+    if (reg.stagePngs().size() == 1)
+        CHECK(reg.stagePngs()[0].rel == "stages/good1/a.png");
+    bool noted = false;
+    for (const std::string &l : reg.stageLog())
+        noted = noted || (l.find("good1") != std::string::npos && l.find("b.png ignored: a link") != std::string::npos);
+    CHECK(noted);
+    fs::remove_all(root);
+    fs::remove_all(outside);
+}
+
 TEST(mods_scan_leaves_level_patches_out)
 {
     namespace fs = std::filesystem;
