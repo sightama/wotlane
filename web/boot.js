@@ -379,9 +379,9 @@
         return;
       }
       if (files.dir) out(`[web] big-map stage: the ${pageVersion.big.ram} MB build (${files.dir})`);
-      if (warm.response) {
+      if (warm.response || warm.module) {   // the module compiled while the page downloaded, else the cached copy
         window.Module.instantiateWasm = window.wotmWasmCache.wasmHook({
-          response: warm.response, fetchWasm: () => fetch(files.dir + 'wotm.wasm'), log: (m) => out('[web] ' + m),
+          response: warm.response, module: warm.module, fetchWasm: () => fetch(files.dir + 'wotm.wasm'), log: (m) => out('[web] ' + m),
           evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: warm.sha }),
           onAbort: (message) => window.Module.onAbort(message),
         });

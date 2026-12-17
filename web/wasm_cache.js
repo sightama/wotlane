@@ -77,14 +77,22 @@ async function loadWasm({ caches, fetchWasm, sha, subtle, estimate = null, keep 
   return { response, source: 'network', stored };
 }
 
-// The page's prefetch of a build's wasm (`dir` + wotm.wasm, hash `sha`): resolves { response, sha, stored } where `response` is the cached
-// copy for the game to compile, or null once the network's copy is down (in the HTTP cache, where wotm.js's own request finds it) or
-// when `signal` was aborted meanwhile: a prefetch the page stopped hands over nothing, even a copy the cache already had. `stored`:
-// whether the network's copy was kept (loadWasm). Throws what the fetch throws.
-async function warmCopy({ caches, fetch, dir, sha, subtle, estimate = null, keep = [], signal }) {
+// The page's prefetch of a build's wasm (`dir` + wotm.wasm, hash `sha`), compiled as it comes, while the page downloads the rest: resolves
+// { response, module, sha, stored } where `module` is the compiled wasm (null when it would not compile: the game then compiles it
+// itself), `response` the cached copy (null when it came from the network: its copy is in the HTTP cache, where wotm.js's own request
+// finds it), both null when `signal` was aborted meanwhile: a prefetch the page stopped hands over nothing, even a copy the cache already
+// had. `stored`: whether the network's copy was kept (loadWasm). Throws what the fetch throws.
+async function warmCopy({ caches, fetch, dir, sha, subtle, estimate = null, keep = [], signal, wasm = WebAssembly }) {
   const got = await loadWasm({ caches, fetchWasm: () => fetch(dir + 'wotm.wasm', { signal }), sha, subtle, estimate, keep });
-  if (got.source === 'network') await got.response.arrayBuffer();
-  return { response: got.source === 'cache' && !signal?.aborted ? got.response : null, sha, stored: got.stored };
+  const cached = got.source === 'cache';
+  let module = null;
+  try {
+    module = await wasm.compileStreaming(cached ? got.response.clone() : got.response);
+  } catch (e) {
+    if (!cached) await got.response.arrayBuffer().catch(() => {});   // the bytes still go into the HTTP cache
+  }
+  if (signal?.aborted) return { response: null, module: null, sha, stored: got.stored };
+  return { response: cached ? got.response : null, module, sha, stored: got.stored };
 }
 
 // Compiles and instantiates the cached copy. One the browser will not run is evicted, so it cannot fail every later visit, and the
@@ -108,13 +116,18 @@ async function instantiateCached({ response, imports, fetchWasm, evict, wasm = W
   }
 }
 
-// The `instantiateWasm` hook Emscripten calls with its imports and a callback: compiles the cached copy (instantiateCached) and hands
-// the result to the callback. Only a failure to instantiate reaches `onAbort`; what the callback throws (Emscripten unwinds the start
-// with exceptions) is the runtime's own and goes on as it would from any callback.
-function wasmHook({ response, fetchWasm, evict, log, onAbort, wasm = WebAssembly }) {
+// The `instantiateWasm` hook Emscripten calls with its imports and a callback: instantiates the module the prefetch compiled (warmCopy),
+// else compiles the cached copy (instantiateCached), and hands the result to the callback; a module that will not instantiate falls back
+// to the copy. Only a failure to instantiate reaches `onAbort`; what the callback throws (Emscripten unwinds the start with exceptions)
+// is the runtime's own and goes on as it would from any callback.
+function wasmHook({ response, module = null, fetchWasm, evict, log, onAbort, wasm = WebAssembly }) {
+  const ahead = (imports) => wasm.instantiate(module, imports).then((instance) => ({ instance, module, source: 'ahead' }));
   return (imports, done) => {
-    instantiateCached({ response, imports, fetchWasm, evict, wasm, log }).then(
-      (r) => { log(`wasm compiled from the ${r.source}`); done(r.instance, r.module); },
+    (module ? ahead(imports).catch((e) => {
+      log(`the wasm compiled ahead did not instantiate (${e?.message ?? e})`);
+      return instantiateCached({ response, imports, fetchWasm, evict, wasm, log });
+    }) : instantiateCached({ response, imports, fetchWasm, evict, wasm, log })).then(
+      (r) => { log(r.source === 'ahead' ? 'wasm compiled while the page downloaded' : `wasm compiled from the ${r.source}`); done(r.instance, r.module); },
       (e) => onAbort(String(e?.message ?? e)),
     );
     return {};
