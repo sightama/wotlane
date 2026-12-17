@@ -1425,6 +1425,7 @@ namespace wotm_net
         w.lateCopy = w.joiner = false;
         w.referee = true;
         m.referee = static_cast<int>(wi);
+        m.refereeLate = false, m.copyGoneAt = {};   // a new copy draws the seats kept when the last one left
         for (const auto &[frame, hash] : w.joinerHashes)   // the frames not judged yet wait for the referee's hash: these are it
             m.refereeHashes[frame] = Match::SlotHash{hash, {}};
         w.joinerHashes.clear();
@@ -1437,6 +1438,15 @@ namespace wotm_net
     void Server::tickWatchers(Match &m)
     {
         const Clock::time_point now = Clock::now();
+        // ServerConfig::copyStallKeepsSeats: a copy late for copyLostMs is out; the seats kept when it left that still have not said
+        // they run their game by then go too
+        if (m.refereeLate && now - m.refereeLateSince > std::chrono::milliseconds(cfg_.copyLostMs))
+            dropReferee(m, "behind (late for " + std::to_string(cfg_.copyLostMs) + " ms)");
+        if (m.copyGoneAt != Clock::time_point{} && now - m.copyGoneAt > std::chrono::milliseconds(cfg_.copyLostMs))
+        {
+            m.copyGoneAt = {};
+            dropThinPlayers(m, "the server's drawing of this fight stopped and your game did not take over in time; join again");
+        }
         Match::Transfer &t = m.transfer;
         if (t.cached && now - t.cachedAt > stateCacheLife())
         {
@@ -1493,6 +1503,8 @@ namespace wotm_net
             m.refereeHashes.clear();
             m.refereeWaits.clear();
             m.rejudge = true;
+            m.refereeLate = false;
+            m.copyGoneAt = cfg_.copyStallKeepsSeats ? Clock::now() : Clock::time_point{};
             log("lobby %s: the server's copy of the fight is out after deciding %u frame(s) of hashes%s%s", l.code.c_str(), m.refereed,
                 why.empty() ? "" : ": ", why.c_str());
             diagEvent(l, "event=sim_gone refereed=" + std::to_string(m.refereed) + (why.empty() ? std::string() : " why=" + why.substr(0, why.find(' '))));
@@ -1503,7 +1515,8 @@ namespace wotm_net
             for (size_t ti = 0; ti < m.watchers.size(); ++ti)
                 if (m.watchers[ti].thin && !m.watchers[ti].gone)
                     dropWatcher(m, ti, "the server's drawing of this fight stopped; watch again");
-            dropThinPlayers(m, "the server's drawing of this fight stopped; join again");   // a thin player sees nothing without it
+            // a thin player sees nothing without it; with copyStallKeepsSeats a seat whose game runs stays (tickWatchers)
+            dropThinPlayers(m, "the server's drawing of this fight stopped; join again", cfg_.copyStallKeepsSeats);
             return;
         }
         log("lobby %s: %s stopped watching%s%s", l.code.c_str(), w.name.c_str(), why.empty() ? "" : ": ", why.c_str());
@@ -1604,7 +1617,7 @@ namespace wotm_net
         }
         // the server's own copy alone while it runs (its state is the server's computation: nothing to compare it with), else members
         std::vector<int> picked;
-        if (const Slot *copy = refereeOf(m); copy && copy->peer && std::find(t.tried.begin(), t.tried.end(), kRefereeDonor) == t.tried.end())
+        if (const Slot *copy = refereeOf(m); copy && copy->peer && !m.refereeLate && std::find(t.tried.begin(), t.tried.end(), kRefereeDonor) == t.tried.end())
             picked.push_back(kRefereeDonor);
         else
             for (int d; picked.size() < donors && (d = pickDonor(m, picked)) >= 0;)
@@ -3900,12 +3913,12 @@ namespace wotm_net
                (!midFight || refereeOf(m));
     }
 
-    void Server::dropThinPlayers(Match &m, const std::string &why)
+    void Server::dropThinPlayers(Match &m, const std::string &why, bool keepGames)
     {
         for (size_t si = 0; si < m.slots.size(); ++si)
         {
             Slot &s = m.slots[si];
-            if (!s.thin || (s.gone && !s.joiner))
+            if (!s.thin || (s.gone && !s.joiner) || (keepGames && s.promote))
                 continue;
             if (s.peer)
                 refuse(s.peer, why);
@@ -3980,6 +3993,17 @@ namespace wotm_net
             return nullptr;
         Slot &s = m.watchers[static_cast<size_t>(m.referee)];
         return s.referee && !s.gone ? &s : nullptr;
+    }
+
+    void Server::refereeLate(Match &m, uint32_t frame)
+    {
+        m.refereeLate = true;
+        m.refereeLateSince = Clock::now();
+        m.refereeWaits.clear();
+        const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+        log("lobby %s: the server's copy is late (no hash of frame %u within %d ms of the players'): the frames are judged without it, it "
+            "keeps drawing", l.code.c_str(), frame, cfg_.copyBehindMs);
+        diagEvent(l, "event=sim_late frame=" + std::to_string(frame));
     }
 
     void Server::dropReferee(Match &m, const std::string &why, uint32_t desyncFrame)
@@ -4360,6 +4384,26 @@ namespace wotm_net
                 r->lastHash = h.frame;
                 if (r->referee)   // the server's own copy: its hash is the referee's (checkHashes)
                 {
+                    // a late copy: its hash of a frame judged without it is checked against the room's; one of a frame near the newest
+                    // judged (kCopyCaughtUpFrames, as a copy started mid-fight) or not judged yet means it caught up: it referees again
+                    if (m->refereeLate)
+                    {
+                        const Lobby &l = lobbies_[static_cast<size_t>(m->lobby)];
+                        const bool judged = !m->agreed.empty() && h.frame <= m->agreed.rbegin()->first;
+                        if (judged)
+                        {
+                            const auto room = m->agreed.find(h.frame);
+                            if (room != m->agreed.end() && room->second != h.hash)
+                                return dropReferee(*m, "its state differs from the fight's (frame " + std::to_string(h.frame) + ")", h.frame);
+                            if (h.frame + kCopyCaughtUpFrames < m->agreed.rbegin()->first)
+                                return;
+                        }
+                        m->refereeLate = false;
+                        log("lobby %s: the server's copy caught up: it referees again from frame %u", l.code.c_str(), h.frame);
+                        diagEvent(l, "event=sim_caught_up frame=" + std::to_string(h.frame));
+                        if (judged)
+                            return;
+                    }
                     // no member to agree with (bots and thin players only): the copy's hash is the fight's, which a joiner is checked by
                     if (std::none_of(m->slots.begin(), m->slots.end(), [](const Slot &o) { return !o.gone && !o.bot && !o.thin && !o.joiner; }))
                     {
@@ -5427,7 +5471,7 @@ namespace wotm_net
             // most copyBehindMs (then the copy is out and this frame is judged again without it)
             std::optional<uint64_t> referee;
             const auto rh = m.refereeHashes.find(frame);
-            if (refereeOf(m))
+            if (refereeOf(m) && !m.refereeLate)
             {
                 if (rh == m.refereeHashes.end())
                 {
@@ -5438,11 +5482,16 @@ namespace wotm_net
                         ++it;
                         continue;
                     }
-                    dropReferee(m, "behind (no hash of frame " + std::to_string(frame) + " within " + std::to_string(cfg_.copyBehindMs) +
-                                       " ms of the players')");
-                    continue;
+                    if (!cfg_.copyStallKeepsSeats)
+                    {
+                        dropReferee(m, "behind (no hash of frame " + std::to_string(frame) + " within " + std::to_string(cfg_.copyBehindMs) +
+                                           " ms of the players')");
+                        continue;
+                    }
+                    refereeLate(m, frame);   // this frame and the ones after are judged without it until it catches up
                 }
-                referee = rh->second.hash;
+                else
+                    referee = rh->second.hash;
             }
             const quorum::Verdict q = quorum::judge(votes, referee);
             std::vector<size_t> copyBlocks;   // q.refereeOut: where the copy's state differs from the members' majority

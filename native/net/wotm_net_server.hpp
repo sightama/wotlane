@@ -172,6 +172,11 @@ namespace wotm_net
         // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
         // the room) is out and the members' quorum judges
         int copyBehindMs = 5000;
+        // --copy-stall-keeps-seats: a copy whose hash is copyBehindMs late is only late (it referees no more until it catches up, keeps
+        // drawing and donates nothing) and is out once late for copyLostMs; when it leaves, the seats whose game runs (a stream-first
+        // joiner, a demoted member) stay and run it once they say so, and only the seats that have no game (thin players) go with it
+        bool copyStallKeepsSeats = false;
+        int copyLostMs = 20000;
         // thin spectators (docs/investigacoes/2026-12-06/thin-client): with the server's copy, a spectator at proto::kWireThin that said
         // HELLO thin=1 gets the copy's drawing (proto::ScenePart, the newest frame its connection can take) instead of the inputs, and
         // runs no game during the fight; the copy records it (WOTM_THIN_STREAM=1)
@@ -471,6 +476,11 @@ namespace wotm_net
             // it reported, in frame order (a seat's holder is counted from the frames it held the seat)
             int referee = -1;
             std::map<uint32_t, SlotHash> refereeHashes;
+            // ServerConfig::copyStallKeepsSeats: the copy's hash was copyBehindMs late (since refereeLateSince): the frames are judged
+            // without it until a hash of its comes for a frame not judged yet; copyGoneAt: when it left, the seats it drew that run a
+            // game kept (they have copyLostMs to say they run it)
+            bool refereeLate = false;
+            Clock::time_point refereeLateSince{}, copyGoneAt{};
             uint32_t refereed = 0;   // the frames whose hashes the copy's decided (logged when it leaves the fight)
             // the frames every member has hashed that wait for the copy's hash, and since when (the oldest one's wait is the copy's lag)
             std::map<uint32_t, Clock::time_point> refereeWaits;
@@ -802,7 +812,9 @@ namespace wotm_net
         bool bigMapFight(const Lobby &l) const;   // the lobby's stage is one of --bigmap-stages
         bool copyCanStart() const;   // a copy of a fight can start now: in a process here (--sim-exe, or a test's simStart) or on a connected copy host
         // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too
-        void dropThinPlayers(Match &m, const std::string &why);
+        // keepGames: the seats whose game runs (a stream-first joiner's, a demoted member's: Slot::promote) stay
+        void dropThinPlayers(Match &m, const std::string &why, bool keepGames = false);
+        void refereeLate(Match &m, uint32_t frame);   // ServerConfig::copyStallKeepsSeats: the copy's hash is late
         // the thin spectators' and thin players' frames of the copy's drawing, a part at a time as each one's connection takes them
         void sendScenes(Match &m);
         void sendScene(Match &m, Slot &w);
