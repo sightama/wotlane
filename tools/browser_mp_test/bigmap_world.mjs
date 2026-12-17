@@ -8,7 +8,7 @@ import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox, startLoc
 import { envInit, sleep } from './lib/player.mjs';
 import { movedOffBigMap } from './lib/bigmap.mjs';
 
-const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome] [--out <folder>] [--json <file>]
+const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome] [--copy-env K=V]... [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city;
              the full Maua patch on CENTRAL is the dense case)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
@@ -16,6 +16,8 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder
   --seats    the world's seats, 2 to 16 (default 8; wotm_server --players, with --world-build pinned past 8), bots in the empty ones
   --c1       C1's and S1's browser: chromium (Playwright's, draws with SwiftShader) or chrome (the installed Chrome, its GPU); default
              chromium
+  --copy-env the server's copy also gets K=V (wotm_server --sim-env; repeatable), e.g. WOTM_THIN_AOI=1500 or WOTM_THIN_QPALETTE=1 to
+             measure the thin stream's switches
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, bots, the server clock and the thin stream, its copy the 128 MB
 native build (runtime/build_server) with the repo's mods and --mods; the pages' sites get the same mods (tools/web_mods.py). In order:
   1. N1, a native 128 MB thin player (tools/net_lobby.py --thin --ram 128; the same build, hidden and muted), starts the fight;
@@ -27,7 +29,7 @@ native build (runtime/build_server) with the repo's mods and --mods; the pages' 
 Exit 0 when every check passes. Run it under heavy-run.`;
 
 function args() {
-  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8 };
+  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8, copyEnv: [] };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -39,9 +41,10 @@ function args() {
     else if (k === '--json') o.json = resolve(v());
     else if (k === '--c1') o.chrome = v();
     else if (k === '--seats') o.seats = Number(v());
+    else if (k === '--copy-env') o.copyEnv.push(v());
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
-  if (!o.mods || !['chromium', 'chrome'].includes(o.chrome)) { console.error(USAGE); process.exit(2); }
+  if (!o.mods || !['chromium', 'chrome'].includes(o.chrome) || o.copyEnv.some((e) => !/^[A-Z0-9_]+=/.test(e))) { console.error(USAGE); process.exit(2); }
   return o;
 }
 
@@ -85,7 +88,7 @@ const local = await startLocal({
   site, data: join(rt, 'web_data'), server: join(REPO, 'native/net/build/wotm_server'), outDir: out, maxPlayers: o.seats,
   serverArgs: [...pin, '--world', '--world-bots', '--world-wait', '15', '--world-stages', '1,4', '--bigmap-stages', '1', '--server-clock',
     '--thin-stream', '--sim-exe', exe, '--sim-elf', join(rt, 'discroot/SCUS_971.97'), '--sim-iso', iso, '--sim-log', out,
-    '--sim-env', `WOTM_MODS=${mods}`],
+    '--sim-env', `WOTM_MODS=${mods}`, ...o.copyEnv.flatMap((e) => ['--sim-env', e])],
 });
 const web64 = await freePort();
 const children = [];
@@ -190,7 +193,7 @@ try {
   const stream = [...copyPart.matchAll(/\[thin\] stream: 300 frames recorded, ([\d.]+) KB a frame \(largest ([\d.]+)\)/g)];
   result.copy = { cpuMsPerFrame: median(headless.map((m) => Number(m[2]))), rate: median(headless.map((m) => Number(m[1]))),
     psCpuMedian: median(cpu), psCpuMax: Math.max(0, ...cpu), streamKbMedian: median(stream.map((m) => Number(m[1]))),
-    streamKbLargest: Math.max(0, ...stream.map((m) => Number(m[2]))) };
+    streamKbLargest: Math.max(0, ...stream.map((m) => Number(m[2]))), env: o.copyEnv };
   for (const [k, s] of Object.entries(result.clients))
     console.log(`${k}: ${s.n} windows, seat ${s.fpsMedian} fps (min ${s.fpsMin}), ${s.kbitMedian} kbit/s median (max ${s.kbitMax})`);
   console.log(`copy: ${result.copy.cpuMsPerFrame} ms of CPU per fight frame at ${result.copy.rate} frames/s, ps ${result.copy.psCpuMedian}% median ` +
