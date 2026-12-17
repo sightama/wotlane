@@ -789,10 +789,13 @@ namespace wotm_net
         // copy live, no spectate delay and room for one more
         bool thinFor(const Lobby &l, Match &m, const Conn &c);
         // a member from this connection is a thin player (docs/ONLINE.md "Thin players"): it runs no game and holds its seat by its samples
-        // alone, so it sends no hashes and takes no state. It asked to only draw, its build knows thin players, and the fight runs on the
+        // alone, so it sends no hashes and takes no state. It asked to only draw (or, on a big-map stage, `bigMap`, to join on the stream
+        // first: its own game could not keep a big map's pace, so it stays on the stream), its build knows thin players, and the fight runs on the
         // server clock with the copy drawing (live, for a fight in progress: `midFight`) and no spectate delay, in a seat the copy draws
         // (proto::kSceneSeats)
-        bool thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight);
+        bool thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight, bool bigMap);
+        bool bigMapFight(const Lobby &l) const;   // the lobby's stage is one of --bigmap-stages
+        bool copyCanStart() const;   // a copy of a fight can start now: in a process here (--sim-exe, or a test's simStart) or on a connected copy host
         // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too
         void dropThinPlayers(Match &m, const std::string &why);
         // the thin spectators' and thin players' frames of the copy's drawing, a part at a time as each one's connection takes them

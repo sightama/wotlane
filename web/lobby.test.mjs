@@ -119,6 +119,16 @@ test('a stream-first joiner (the default; ?WOTM_STREAMFIRST=0 turns it off) says
   assert.ok(WIRE >= 12);   // stream-first joins and demotion are wire level 12 (proto::kWireStreamFirst)
 });
 
+test('on a big map the server keeps a stream-first page thin (MATCH bigmap=1 thin=1, no promote): the game only draws, no catch-up, no repair', () => {
+  const line = 'MATCH lobby=WRLD players=8 stage=1 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,5,6,7 clock=1 you=4 token=t port=7777 bigmap=1 join=1 thin=1';
+  const env = matchEnv(parseLine(line).fields, 'wss://example.org/match', { demote: true, repair: true });
+  assert.equal(env.WOTM_BIGMAP, '1');
+  assert.equal(env.WOTM_THIN, '1');
+  assert.equal('WOTM_STREAMFIRST' in env, false);
+  assert.equal('WOTM_REPAIR' in env, false);
+});
+
 test('a repair-capable member (the default; ?WOTM_REPAIR=0 turns it off) says repair=1 in its HELLO, and matchEnv sets WOTM_REPAIR=1 for non-thin non-watch members only', () => {
   assert.equal(repairCapable('?WOTM_REPAIR=1'), true);
   assert.equal(repairCapable('?WOTM_REPAIR=0'), false);
