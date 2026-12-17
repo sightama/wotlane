@@ -477,7 +477,10 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   --sim-env LINUX_COPY_BUILD=build_linux128`. `sh tools/linux_bigmap_check.sh` checks that `build_linux128` arms the gate and that
   `build_linux` refuses the big map.
 - **Playing a big map (browser, 128 MB).** A site built with `sh tools/build_web.sh --big` carries the game's 128 MB build in `big/`.
-  Its page says `ram=128` in the HELLO (its `version.json` names the build), and a big-map stage's MATCH carries `bigmap=1`, for which
+  Its page says `ram=128` in the HELLO (its `version.json` names the build), except on a phone, a computer that says it has under 4 GB
+  (`navigator.deviceMemory`) or a browser that draws without the graphics card (software rendering: it can't keep a big map's pace).
+  Those keep to the 64 MB build, so big maps are refused to them, and the refusal's sentence says why (`web/lobby.js` `bigMapBlock`).
+  A big-map stage's MATCH carries `bigmap=1`, for which
   the page loads `big/wotm.js` instead of `wotm.js`. Both builds share one simulation id. On a big-map stage the page plays as a thin
   player without `?thin=1`: the server seats a client that asked to join on the stream first (`promote=1`, the page's default) as a
   thin player, at the fight's start and mid-fight, and never promotes it (MATCH `thin=1`, no `promote=1`), because a page's own game

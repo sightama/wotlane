@@ -176,10 +176,10 @@ try {
   let first = null, refusal = '';
   while (Date.now() < end && first === null && !refusal) {
     first = firstFrameAt(await log());
-    refusal = (/[^\n]*big map that this game can't load[^\n]*/.exec(await pageText()) ?? [''])[0];
+    refusal = (/[^\n]*(big map that this game can't load|big map, and this browser draws without the graphics card)[^\n]*/.exec(await pageText()) ?? [''])[0];
     if (first === null && !refusal) await sleep(1000);
   }
-  result.refused = refusal || null;   // the RAM gate (helloRam: a phone, or under 4 GB) keeps the page to its 64 MB build
+  result.refused = refusal || null;   // the gate (helloRam: a phone, under 4 GB or software GL) keeps the page to its 64 MB build
   if (refusal) throw new Error('refused');
   if (first === null) throw new Error(`P1 drew no frame in 300 s; its log ends:\n${(await log()).split('\n').slice(-12).join('\n')}`);
   result.firstFrameS = Number((first - clickAt).toFixed(1));
