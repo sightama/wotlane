@@ -151,7 +151,7 @@ namespace wotm_bigmap
     }
 
     // MemoryStack::clear(this) of the global stack (MemoryStack::global, before each fight's database load, TheGame::InitBeforeDbLoad):
-    // its start and end become the pool for the fight to come (bm::memStackPool: 1 MB above the layout while the gate is armed or on,
+    // its start and end become the pool for the fight to come (bm::memStackPool: 1 MB above the layout when this fight's setup armed the gate,
     // the retail 512 KB otherwise), and clear rebuilds low, mark and the high end from them. Stock fights keep the retail pool
     PS2Runtime::RecompiledFunction g_origMemClear = nullptr;
     bool g_bigPool = false;
@@ -160,8 +160,8 @@ namespace wotm_bigmap
     {
         if (ctx->pc == wotm::fn::clear__11MemoryStack && GPR_U32(ctx, 4) == wotm::sym::x_11MemoryStack_global)
         {
-            const bool big = g_gate.armed || g_gate.active;
-            const bm::Pool pool = bm::memStackPool(big);
+            const bool big = g_gate.armed;
+            const bm::Pool pool = bm::memStackPool(g_gate);
             const uint32_t self = wotm::sym::x_11MemoryStack_global;
             wotm::guestmem::put<uint32_t>(rdram, self + 0x0, pool.start);   // start
             wotm::guestmem::put<uint32_t>(rdram, self + 0xC, pool.end);     // end
