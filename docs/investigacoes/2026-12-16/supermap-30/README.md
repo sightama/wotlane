@@ -49,8 +49,8 @@ What is known:
 - pad seats skip the AI's thinking (11.9 ms at 16 humans, 12.9 ms at 4 players and 12 AIs), so 30 people cost less than 30 bots;
 - a C4D core runs this code at the M1 Max's speed: a bigger VM does not make one thread faster.
 
-The offline 30-monster number on the dense CENTRAL is in "Measured here". With it, 30 followed seats on one game thread is about
-(game) + 26 x 0.13 + 4 x 0.3 ms offline, times 1.59 online: past the 33 ms frame unless the game alone is under about 15 ms.
+Measured here: the game alone at 30 monsters on the dense CENTRAL is 20.7 ms a frame offline. 30 followed seats on one game thread
+is then about 20.7 + 26 x 0.13 + 4 x 0.3 = 25 ms offline, times 1.59 online = 40 ms: past the 33 ms frame.
 
 | Option | What | Lines (est) |
 |---|---|---|
@@ -89,11 +89,12 @@ PR #315) that is about $13.50 an hour. A frame also grows with the monsters in v
 
 ## Order
 
-1. **Measure what exists** (this slice): the copy's offline cost at 30 monsters on the dense CENTRAL, and E1's effect on the 16-seat
-   big-map world. It costs no new game code, and its numbers decide between C1, C2 and C3 and whether E1 alone holds egress.
+1. **Measure what exists** (this slice, done; "Measured here"): the copy's offline cost at 30 monsters on the dense CENTRAL, and
+   E1's effect on the 16-seat big-map world.
 2. **H1**: a 30-monster big-map world with 16 thin seats; the online copy cost and wire at 30 monsters, measured for real.
-3. **E1 on for big-map worlds** (a server default for big-map stages), if step 1 shows it holds the seat rate.
-4. **C1 or C2**, whichever step 2's numbers ask for.
+3. **E1 on for big-map worlds** (a server default for big-map stages), once a quiet run shows the seat rate's dips are load, not the
+   switch.
+4. **C1, then C2 if still needed**: the estimate above puts 30 followed seats past the frame on one thread.
 5. **H2**: seats 17 to 30 for thin players.
 6. Phase 3 (E3, then E4) when the room's egress or the phones still ask for it.
 
@@ -107,4 +108,44 @@ at 30 on a dense map, which nobody has measured. E1 may cut the egress problem i
 
 ## Measured here
 
-(filled in from the runs below)
+M1 Max, 2026-12-16 and 17. The shared Mac ran other agents' jobs throughout (a heavy-run queue of 5 to 10), so the CPU numbers carry
+that noise. The cost runs held every slot (`heavy-run --exclusive`). The world runs did not: what they measure is bytes.
+
+**The copy's game at 30 monsters on the dense CENTRAL** (`tools/headless_cost.sh`, `build_server` 128 MB, 4 players and 26 AIs,
+`WOTM_PAST16=1`, the dense mods with 40 driving cars, 30 Hz, process CPU per fight frame, median of 600-frame windows):
+
+| Monsters | ms a frame | Share of a core at 30 Hz | Build |
+|---|---|---|---|
+| 16 | 14.9 and 14.7 | 45% and 44% | wip/browser before and after #535 |
+| 30 | crashed at the start (null call from `AiActionGroup::update`'s path, 0 fight frames) | | wip/browser before #535 |
+| 30 | 20.7 (20.0 to 21.3 over 4200 frames), peak RSS 217 MB, 0 null calls | 62% | after #535 (the 1 MB pool) |
+
+- 30 monsters with the traffic ran the retail 512 KB global memory stack past its end, as 16 monsters with 80 cars did. With #535's
+  1 MB pool it runs. So #535 is a prerequisite for 30 on a dense big map.
+- The game costs 6 ms more at 30 than at 16 on this map: about 0.43 ms a monster past 16, below past-24's 0.7 on Tsunopolis.
+
+**The 16-seat world on the dense CENTRAL** (`tools/browser_mp_test/bigmap_world.mjs --seats 16 --c1 chrome --seconds 60`, the copy
+and site from wip/browser `wl-e5675496507ebe3e`, before #535; three thin players C1 Chrome, F1 Firefox and N1 native, bots in the
+other 13 seats):
+
+| Copy's switches | Wire a thin player, median (C1, F1, N1) | Seat fps, median (min) | Copy CPU a fight frame | Stream recorded a frame |
+|---|---|---|---|---|
+| none | 12.2, 12.0, 11.3 Mbit/s | 30 (29.9) | 29.3 ms (ps 85%, max 105%) | 261 KB |
+| `WOTM_THIN_AOI=1500` | 5.6, 2.8, 5.0 Mbit/s | 30 (28.5) | 25.3 ms (ps 70%) | 143 KB |
+| `WOTM_THIN_AOI=1500` + `WOTM_THIN_QPALETTE=1` | 4.6, 2.4, 6.1 Mbit/s | 30 (28.2) | 24.6 ms (ps 70%) | 155 KB |
+
+- The area of interest halves a thin player's wire on the big map, and more for a seat in a quiet corner (F1: 12.0 to 2.8). It
+  also takes 4 ms off the copy, because it records less.
+- Quantized palettes added nothing clear on top. The spread between seats (where each one stands) is larger than their effect in a
+  60-second run.
+- With the area of interest, the seat rate's minimum fell from 29.9 to 28.2 to 28.5 while the medians stayed at 30. On a loaded Mac
+  this is not yet a cost of the switch; a quiet run would tell.
+- Every run passed the harness's checks (the 64 MB page refused, then let in on stage 4).
+
+**What this says about 30 players**
+- Egress: with the area of interest, 30 thin players at 2.5 to 6 Mbit/s each is 75 to 180 Mbit/s for the room, against about
+  350 Mbit/s without it. E1 is the first lever, and it costs no code.
+- Copy CPU: the game alone takes 62% of a core at 30. The world at 16 seats cost twice its offline game (29.3 against 14.7 ms, both
+  threads, 3 followed seats). With 30 followed seats, each about 0.13 to 0.3 ms on the game thread, the game thread lands near or past
+  33 ms. So 30 players need the per-seat work off the game thread (C1) or halved (C2) before H2 opens seats 17 to 30. H1 gives the
+  real online number.
