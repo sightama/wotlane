@@ -316,12 +316,9 @@
       window.wotmGamePrefetch?.start(out, { gameStarted: true });   // a touch device that waited for a first game
       window.wotmGamePrefetch?.hold();
     }
-    // Where the game's stream reads run beside the page (the range disc: support.js mainThreadFiles), the load's prefetch is what the
-    // load reads: without the stage's music (read once the stage is on screen) and with a 3-fighter fight's sound banks. On the WASMFS
-    // fetch disc a stream read the cache can't serve holds the page until it is in, and the first frame waits for every byte, music
-    // included: there the prefetch stays the stage's whole list, music last, without the banks (fetched ahead, they pushed the music later)
-    // (the banks are the warmer's own choice per disc: match_prefetch.js), so there the boot asks what the lobby asked, one fetch
-    if (match) window.wotmMatchPrefetch.warmer.want(match.stage, match.members, 0, { music: !window.wotmMainThreadFiles?.() });
+    // the load's prefetch is what the load reads: without the stage's music (read once the stage is on screen, beside the page: the
+    // range disc, discFiles) and with a 3-fighter fight's sound banks (match_prefetch.js)
+    if (match) window.wotmMatchPrefetch.warmer.want(match.stage, match.members, 0, { music: false });
     if (isOnline) {
       // once frame 1 is reached, the fight is on screen: stop match prefetch, clear the loading overlay, and mark Running
       const loaded = setInterval(() => {
@@ -352,7 +349,7 @@
       warmed = bigWarm.warm();
     } else bigWarm.cancel();   // the list's early warm of the 128 MB build, for a match that does not need it
     let warm = noCopy;
-    const ready = [syncMods(), savesFree.then(mainThreadFiles), discWarm, warmed.then((w) => { warm = w; })];
+    const ready = [syncMods(), savesFree.then(discFiles), discWarm, warmed.then((w) => { warm = w; })];
     if (!isOnline) ready.push(displayRate);
     Promise.all(ready).finally(() => {
       // this build's prefetch has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module,
@@ -378,12 +375,11 @@
     canvas.focus();
   };
 
-  // where a worker's fetch and OPFS calls stall while the main thread waits (support.js mainThreadFiles: Firefox), the game keeps
-  // its save folder in memory (native/wotm_websave.cpp) and reads the disc in ranges itself (native/wotm_webdisc.cpp), which needs
-  // each disc file's size first
-  async function mainThreadFiles() {
-    if (!window.wotmMainThreadFiles()) return;
-    env.WOTM_SAVE_MEMORY = '1';
+  // the game reads the disc in ranges itself (native/wotm_webdisc.cpp), its reads beside the page's thread: a stream the sound engine
+  // loads never holds the page, which needs each disc file's size first. Where a worker's OPFS calls stall while the main thread waits
+  // (support.js mainThreadFiles: not Chromium), it keeps its save folder in memory too (native/wotm_websave.cpp)
+  async function discFiles() {
+    if (window.wotmMainThreadFiles()) env.WOTM_SAVE_MEMORY = '1';
     try {
       const sizes = await Promise.all(['SCUS_971.97', 'game.iso'].map(async (name) => {
         const r = await fetch('/data/' + name, { method: 'HEAD' });

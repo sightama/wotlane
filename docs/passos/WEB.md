@@ -71,13 +71,14 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   their ping and device chips, Stage and Wins side by side, the Rules group, then Start (the owner only) beside Leave, then the chat. A
   browser that cannot run the game (Safari before 27, an iPhone before iOS 27) sees only the reason, as a note, and no controls. The status bar under the panel is
   not drawn while the panel covers the stage. Colour scheme is dark (`color-scheme`), so selects, scrollbars and checkboxes match.
-- **Disc:** `/disc` is a WASMFS fetch backend over `data/`: the game's reads become 1 MiB range requests, each fetched once
-  (`native/wotm_webfs.cpp`). `web/data_retry.js` retries network and 5xx failures in every thread and reports each chunk, which
+- **Disc:** `/disc` reads `data/` in 1 MiB range requests, each fetched once: in every browser the game fetches them itself, beside
+  the page's thread (the range disc, `native/wotm_webdisc.cpp`, "Disc and saves" below); without the files' sizes (a HEAD that failed)
+  it is a WASMFS fetch backend (`native/wotm_webfs.cpp`). `web/data_retry.js` retries network and 5xx failures in every thread and reports each chunk, which
   `web/loading.js` shows as "Downloading game data 34% (9 of 27 MB). Only the first visit downloads this much." over the game.
   After boot, a stage or monster not cached yet makes the game wait on its download on a black screen: while such a download goes on
   (over a second, gaps up to 3.5 s counted as the same load) a note in the middle of the screen says "Loading game data (N MB)"
-  (`StreamActivity`; the count starts over after 10 s without a chunk). The chunks come from the disc channel: the fetch path's and, in
-  Firefox, the game worker's synchronous reads (`syncChunkReader`'s `onBytes`). Two game tabs of one site share the channel, so a
+  (`StreamActivity`; the count starts over after 10 s without a chunk). The chunks come from the disc channel: the fetch path's and
+  the game workers' synchronous reads (`syncChunkReader`'s `onBytes`). Two game tabs of one site share the channel, so a
   download in one shows the note in the other.
 - **Disc cache:** `web/disc_cache.js` (loaded by the page with a script tag and, in the game's workers, by `data_retry.js`; it is not in the `--pre-js` list, so a change to it leaves both build ids alone) keeps the disc's
   1 MiB chunks in the browser's Cache API, one cache per disc file and version (its ETag), each chunk stored with its SHA-256 and checked
@@ -90,12 +91,11 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   game's boot asks again at once for what is still missing. A fight of 3 fighters or more (a world fight) loads the low resolution
   sound banks (`SND/*_LS.BNK`, `many` in `match_chunks.json`) in place of the 2-fighter `_S` ones, and the stage's music (`music`: the
   stage chunks that only `VAG/*.VPK` streams of 2 MiB or more cover) once the stage is on screen; the music's header sectors are read
-  during the load, on demand (prefetched, a header would make the whole stream load at once, beside the load). On the range disc (`mainThreadFiles`
-  below: Firefox) the boot's prefetch is what the load reads: the banks in, the music out, so its download does not share the line with
-  the load. On the WASMFS fetch disc (Chromium) a stream read the cache cannot serve holds the page until it is in, so the first stream
-  frame waits for the music anyway: there the boot asks for the stage's whole list (music last) without the banks, which fetched ahead
-  only pushed the music later. A lobby that waits warms its match with the music and, on the range disc, the banks; the whole-game
-  prefetch has the banks. A fight's load reads the
+  during the load, on demand (prefetched, a header would make the whole stream load at once, beside the load). The boot's prefetch is
+  what the load reads: the banks in, the music out, so the music's download does not share the line with the load; the range disc reads
+  the music beside the page's thread, so the page never waits on it (on the WASMFS fetch backend a stream read the cache cannot serve
+  would hold the page until it is in). A lobby that waits warms its match with the music and the banks; the whole-game prefetch has the
+  banks. A fight's load reads the
   stage and each monster one file after another, so
   on a slow line a match waits at its first frames for the slowest player's download; the stage's two music tracks (11.5 MiB) start from
   their header sector and load on the sound engine's loader thread while the fight runs (`Engine::playStream`, silence until they are in;
@@ -148,11 +148,14 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   chunk that arrives, as it counts a range.
 - **Saves and settings:** `/save` is the browser's private file system (OPFS) and the game's working folder (`WOTM_SAVEDIR=/save`), so
   `settings.ini`, the memory card and `mods/` survive a reload.
-- **Disc and saves outside Chromium:** the WASMFS fetch and OPFS backends hand each read to a worker while the game's main thread waits;
-  Chrome services those workers meanwhile, Firefox doesn't. So everywhere but Chromium (`web/support.js` `mainThreadFiles`) the page
-  passes the disc files' sizes (`WOTM_DISC_SIZES`) and `WOTM_SAVE_MEMORY=1`: `/disc` fetches its 1 MiB chunks itself, awaiting the fetch
-  through JSPI on the main thread (`native/wotm_webdisc.cpp`), and `/save` lives in memory, loaded from OPFS at boot and compared with
-  OPFS every 60 frames, which writes back new, changed and removed files in the background (`native/wotm_websave.cpp`).
+- **Disc and saves:** the WASMFS fetch and OPFS backends hand each read to a worker while the game's main thread waits; Chrome
+  services those workers meanwhile, Firefox doesn't, and a read of the fetch backend holds the file while it downloads, so the sound
+  engine's stream loader would hold the page's next read of the disc. So in every browser the page passes the disc files' sizes
+  (`WOTM_DISC_SIZES`): `/disc` fetches its 1 MiB chunks itself, awaiting the fetch through JSPI on the main thread and with synchronous
+  requests on the game's other threads, never holding a lock across a fetch (`native/wotm_webdisc.cpp`; the disc cache's helper worker
+  serves those threads, `web/disc_cache.js`). Everywhere but Chromium (`web/support.js` `mainThreadFiles`) it also passes
+  `WOTM_SAVE_MEMORY=1`: `/save` lives in memory, loaded from OPFS at boot and compared with OPFS every 60 frames, which writes back new,
+  changed and removed files in the background (`native/wotm_websave.cpp`).
 - **Mods:** before the game starts, `web/builtin_mods.js` mirrors the dist's `mods/` into `<OPFS root>/mods/<mod>/`, as
   `tools/sync_mods.sh` does natively; other folders (the player's creations, `web/creations.js`) are left alone. With the same files the
   mods digest equals a native install's.

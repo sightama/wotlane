@@ -337,7 +337,7 @@ else if (typeof document === 'undefined' && globalThis.name === HELPER_NAME) {
   });
   globalThis.wotmDiscCache = { evictOld, prefetch, cachedChunks };
   const canBlock = typeof SharedArrayBuffer === 'function' && typeof BroadcastChannel === 'function';
-  if (typeof document !== 'undefined' && document.currentScript?.src && canBlock && typeof Worker === 'function' && globalThis.wotmMainThreadFiles?.()) {
+  if (typeof document !== 'undefined' && document.currentScript?.src && canBlock && typeof Worker === 'function') {
     globalThis.wotmDiscSyncHelper = new Worker(document.currentScript.src, { name: HELPER_NAME });
   } else if (typeof document === 'undefined' && canBlock && typeof XMLHttpRequest === 'function') {
     const channel = new BroadcastChannel(HELPER_CHANNEL);
