@@ -73,10 +73,12 @@ constexpr uint32_t kPast16ActiveEnd = kExtraHighlightsEnd;                      
 constexpr uint32_t kPast16TablePageEnd = (kPast16ActiveEnd + 0xFFFu) & ~0xFFFu;   // 0x7FEB000
 // Lowest byte of d8_sites.py's downward-step window below the table (k = 0: kExtraSlots - kSlotStride - 0xB80)
 constexpr uint32_t kExtraWindowLo = kExtraSlots - kSlotStride - 0xB80u;           // 0x7EDE2F0
-// Spilled files stay under this: under the level patch's big arena (wotm_levelpatch.hpp kBigArena, 0x6E00000, 16 MB up to the
+// Spilled files stay under this: under the global memory stack's big-map pool (wotm_bigmap.hpp kMemPool, 0x6D00000, 1 MB), under the
+// level patch's big arena (wotm_levelpatch.hpp kBigArena, 0x6E00000, 16 MB up to the
 // super map tables), under the super map tables (wotm_bigmap.hpp, 0x7E00000) and under the downward-step window, whichever is
 // lowest. Always, gate or not, so where a file lands never depends on the stage
-constexpr uint32_t kSpillLimit = std::min({levelpatch::kBigArena, bigmap::kBase, kExtraWindowLo & ~0xFFFu});
+constexpr uint32_t kSpillLimit = std::min({bigmap::kMemPool, levelpatch::kBigArena, bigmap::kBase, kExtraWindowLo & ~0xFFFu});
+static_assert(bigmap::kMemPool + bigmap::kMemPoolBytes <= levelpatch::kBigArena, "the memory stack's pool sits under the big arena");
 static_assert(kExtraMonsters == kExtraSlots + kExtraSlotCount * kSlotStride &&
               kExtraInteractives == kExtraMonsters + 4u * kExtraSlotCount, "the table is packed");
 static_assert(kPast16TablePageEnd <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
@@ -827,6 +829,14 @@ inline bool readPastRam(uint32_t buf, uint32_t sectors, uint32_t ramSize)
 inline bool readPastSpillCap(uint32_t buf, uint32_t sectors, uint32_t ramSize)
 {
     return readPastRam(buf, sectors, spillCap(ramSize));
+}
+
+// A CD read of `sectors` 2048-byte sectors into buf stays inside the global memory stack's big-map pool (wotm_bigmap.hpp memStackPool):
+// a buffer the game took from its memory stack, past the spill cap but its own (KSEG bits aside)
+inline bool readInMemPool(uint32_t buf, uint32_t sectors)
+{
+    const uint64_t a = buf & 0x1FFFFFFFu, end = a + uint64_t(sectors) * 2048u;
+    return a >= bigmap::kMemPool && end <= uint64_t(bigmap::kMemPool) + bigmap::kMemPoolBytes;
 }
 
 // A CD read of `sectors` 2048-byte sectors into buf would write over these tables' page (sceCdRead: every disc file the game loads

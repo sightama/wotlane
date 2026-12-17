@@ -161,6 +161,20 @@ inline bool rollbackRange(bool on, uint32_t &lo, uint32_t &hi)
     return on;
 }
 
+// The global memory stack's pool (MemoryStack::global, which `g_mem` points at; include/memory_stack.h). The retail one is 512 KB of
+// the ELF's data (MemoryStack::globalPool), and nothing checks its end: a fight's setup takes from it for every monster's AI and every
+// traffic car, and a 16-monster fight with 80 traffic cars (a dense big map) runs it 0xD0 bytes past its end, over the data that
+// follows. Behind the gate the stack takes 1 MB above the 64 MB layout instead, right under the level patch's big arena (0x6E00000;
+// the spilled files stop under it, wotm_bigfight.hpp kSpillLimit). The pool is chosen when the stack is cleared (MemoryStack::clear,
+// before each fight's database load), so nothing in it outlives the change.
+struct Pool { uint32_t start, end; };
+constexpr uint32_t kStockMemPool = 0x800E90u, kStockMemPoolBytes = 0x80000u;
+constexpr uint32_t kMemPool = 0x6D00000u, kMemPoolBytes = 0x100000u;
+constexpr Pool memStackPool(bool on)
+{
+    return on ? Pool{kMemPool, kMemPool + kMemPoolBytes} : Pool{kStockMemPool, kStockMemPool + kStockMemPoolBytes};
+}
+
 // The big-map gate (g_wotmBigMap). Only a runtime with RAM for the tables can arm it; it is armed for the stages that ask for it
 // (their level patch's "bigMap", or WOTM_BIGMAP=1: choose) and takes effect at the next stage load, so a fight never changes tables
 // midway.

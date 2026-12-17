@@ -326,6 +326,8 @@ namespace wotm_rollback
         const uint32_t spillEnd = std::min<uint32_t>(end, wotm::bigfight::spillCap(PS2_RAM_SIZE));
         if (spillEnd > wotm::guestmem::kLayoutTop)   // files above the 64 MB layout (wotm_bigfight.hpp loadAddr)
             r.emplace_back(wotm::guestmem::kLayoutTop, spillEnd);
+        if (wotm_bigmap::bigPool())   // the global memory stack's big-map pool (wotm_bigmap.hpp memStackPool), between the spill and the arena
+            r.emplace_back(wotm::bigmap::kMemPool, wotm::bigmap::kMemPool + wotm::bigmap::kMemPoolBytes);
         if (bigArena && arenaUsed > arena)   // the big arena (spillCap ends at it; the moved tables start where it ends)
             r.emplace_back(arena, top);
         if (uint32_t lo, hi; wotm::bigmap::rollbackRange(g_wotmBigMap, lo, hi))   // a super map's moved tables (wotm_bigmap.hpp)
