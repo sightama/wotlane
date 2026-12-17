@@ -3,6 +3,7 @@
 # ABOUTME: power-up edits (.PUP round-trip), custom stage descriptors, and LevelPatch apply on real disc data.
 import json
 import math
+import re
 import sys
 import tempfile
 import unittest
@@ -216,6 +217,36 @@ class StageMapConverterTest(unittest.TestCase):
             res_stock = conv.convert_stagemap(d_tokyo, tmp_p / "out_tokyo_stock", disc=DISC, stock=True)
             self.assertEqual(res_stock["stage_id"], "TOKYO")
             self.assertTrue((tmp_p / "out_tokyo_stock" / "levels" / "TOKYO.json").is_file())
+
+
+class ReservedIdsMatchTheRuntimeTest(unittest.TestCase):
+    """The ids the converter refuses are the ones the game refuses (native/wotm_mods.hpp: kLevelFiles, the reserved game file names in
+    scanStages' reservedCustomId, and a monster file prefix with any digits after it, kMonsters and kCustomBases); a custom monster's
+    id, also refused by the game, depends on the mods installed and is not checked here."""
+
+    HPP = (REPO / "native" / "wotm_mods.hpp").read_text(encoding="utf-8")
+
+    def block(self, pattern):
+        m = re.search(pattern, self.HPP, re.S)
+        self.assertIsNotNone(m, pattern)
+        return m.group(1)
+
+    def test_lists_are_the_runtimes(self):
+        level = re.findall(r'"([^"]+)"', self.block(r"kLevelFiles\[\d+\] = \{(.*?)\};"))
+        names = re.findall(r'"([^"]+)"', self.block(r"for \(const char \*n : \{([^}]*)\}\)\s*if \(up == n\) return \"a reserved game file name\""))
+        prefixes = re.findall(r'\{\d+, "[^"]+", "([A-Z]+)"\}',
+                              self.block(r"kMonsters\[\] = \{(.*?)\};") + self.block(r"kCustomBases\[\] = \{(.*?)\};"))
+        self.assertGreater(len(level), 20)
+        self.assertEqual(set(conv.LEVEL_FILES), set(level))
+        self.assertEqual(set(conv.RESERVED_FILE_NAMES), set(names))
+        self.assertEqual(set(conv.MONSTER_PREFIXES), set(prefixes))
+
+    def test_ids_refused_and_accepted_as_the_game_does(self):
+        for bad in ("CENTRAL", "DYLAN", "CRUSH", "MONSTER", "SHELL2", "PRESHELL", "OGRE", "SPIDER", "LIZARD", "ROBOT57", "ASSBOSS10", "FINAL0"):
+            with self.assertRaises(ValueError, msg=bad):
+                conv.validate_stage_id(bad)
+        for ok in ("MYCITY", "SPIDER0", "OGRE1", "ROBOTX", "GAMBLOR", "PLANT"):
+            self.assertEqual(conv.validate_stage_id(ok.lower()), ok)
 
 
 if __name__ == "__main__":

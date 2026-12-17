@@ -33,25 +33,38 @@ import lvl  # noqa: E402
 
 PUP_FROM_TOL = 1.0
 MAX_PUP_POINTS = 255
-# Must match native/wotm_mods.hpp (kStageBases, kLevelFiles, kLongNames, reservedCustomId, narrator check)
+# Must match native/wotm_mods.hpp (kStageBases, narrator check; the reserved ids below are tested against it)
 STAGE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]{0,7}$")
 NARRATOR_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 STAGE_BASES = (
     "CENTRAL", "VEGAS", "CANYON2", "METRO", "UFO", "CAPITOL", "CANYON1", "MINISF", "TOKYODM",
 )
-LEVEL_FILES = {
-    "CENTRAL", "VEGAS", "CANYON2", "METRO", "UFO", "CAPITOL", "CANYON1", "MINISF", "TOKYODM",
-    "SANFRAN", "AIRPORT", "TOKYO", "BIGSHOT", "VOLCANO", "3-MILE", "ISLAND", "GAMBLOR",
-    "PLANT", "FINAL", "TRAINING", "SHELL",
-}
-MONSTER_LONG_NAMES = (
-    "MONKEY", "ROBOT", "LIZARD", "SHOGUN", "MANTIS", "SPIDER", "ENERGY", "LAVA",
-    "DRAGON", "ROCK", "ALIEN", "OGRE", "ASSBOSS", "JELLY", "FINAL",
+# The ids the game refuses for a custom stage (scanStages' reservedCustomId; tools/test_stagemap_to_levelpatch.py compares these with
+# the header): GameLevelNames (kLevelFiles), other game file names, and a monster file prefix followed by digits only (ROBOT, ROBOT57).
+# The game also refuses an installed custom monster's id, which depends on the mods and is not checked here.
+LEVEL_FILES = (
+    "NULL", "CENTRAL", "VEGAS", "CANYON2", "METRO", "AIRPORT", "3-MILE", "SANFRAN", "ISLAND", "TOKYO", "UFO", "CAPITOL", "TRAINING",
+    "CANYON1", "MINISF", "VOLCANO", "TOKYODM", "DYLAN", "DAVID", "LARS", "JENN", "YEON", "JACOB", "STEVE", "PIERRE", "DBALL", "BIGSHOT",
+    "CRUSH",
 )
-MONSTER_FILE_NAMES = {
-    f"{m}{c}" for m in MONSTER_LONG_NAMES for c in ("", "0", "1", "2", "3", "4")
-}
-RESERVED_IDS = LEVEL_FILES | MONSTER_FILE_NAMES | {"NULL", "RANDOM"}
+RESERVED_FILE_NAMES = (
+    "MONSTER", "SHELL", "SHELL2", "PRESHELL", "LOAD", "UI", "ARMY", "CRATER", "QUAKE", "MONSTERS", "OGRE", "SPIDER",
+)
+MONSTER_PREFIXES = (
+    "MONKEY", "ROBOT", "LIZARD", "SHOGUN", "MANTIS", "ENERGY", "LAVA", "DRAGON", "ROCK", "ALIEN", "ASSBOSS", "JELLY", "FINAL",
+)
+
+
+def reserved_why(up: str):
+    """Why the game refuses the custom stage id `up` (upper case), or None"""
+    if up in LEVEL_FILES:
+        return "a stock stage file name"
+    if up in RESERVED_FILE_NAMES:
+        return "a reserved game file name"
+    for p in MONSTER_PREFIXES:
+        if up.startswith(p) and up[len(p):].isdigit() or up == p:
+            return "a monster file name"
+    return None
 
 
 def fnv1a_64(data: bytes) -> int:
@@ -85,8 +98,9 @@ def validate_stage_id(cand: str) -> str:
     up = cand.upper()
     if not STAGE_ID_RE.match(up):
         raise ValueError(f"invalid custom stage id {cand!r}: must be 1 to 8 letters and digits, starting with a letter")
-    if up in RESERVED_IDS:
-        raise ValueError(f"reserved custom stage id {up!r}: collides with a stock stage or monster file name; pass --id or --stock")
+    why = reserved_why(up)
+    if why:
+        raise ValueError(f"reserved custom stage id {up!r}: {why}, which the game refuses; pass --id or --stock")
     return up
 
 
