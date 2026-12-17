@@ -5088,9 +5088,12 @@ namespace wotm_net
                         for (size_t i = 0; i < m->slots.size(); ++i)
                         {
                             Slot &s = m->slots[i];
-                            // at least 2, as proto::startDelay: a browser's round trip is 0 until its first pong
-                            const uint32_t own = std::max<uint32_t>(2u, clock::adviseDelay(rtt[i], 0, proto::frameMs(m->step)));
-                            if (!s.peer || s.gone || s.bot || own >= st.delay)
+                            if (!s.peer || s.gone || s.bot)
+                                continue;
+                            // a WebSocket's round trip is measured from its first pong (ENet's always is); a forced delay wins
+                            const bool known = s.peer.enet || s.peer.ws->link->pingMs() >= 0;
+                            const uint32_t own = clock::ownStartDelay(known, rtt[i], st.delay, cfg_.forcedDelay != 0, proto::frameMs(m->step));
+                            if (own == 0)
                                 continue;
                             log("lobby %s: %s starts at its own delay %u, not the fight's %u (own round trip %u ms)", l.code.c_str(), s.name.c_str(), own,
                                 st.delay, rtt[i]);

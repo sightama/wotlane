@@ -166,6 +166,17 @@ namespace wotm_net::clock
         return static_cast<uint32_t>(std::clamp(need, 1.0, static_cast<double>(kMaxDelayFrames)));
     }
 
+    // The delay a member starts at with ServerConfig::clockOwnStart: its own (adviseDelay of its round trip, at least 2 as
+    // proto::startDelay), or 0 for the fight's `fightDelay`: when its round trip is not measured yet (a browser's reads 0 until its first
+    // pong), when a delay is forced (--forced-delay: every member plays at it), or when its own is no lower
+    inline uint32_t ownStartDelay(bool rttKnown, uint32_t rttMs, uint32_t fightDelay, bool forced, double frameMs)
+    {
+        if (!rttKnown || forced)
+            return 0;
+        const uint32_t own = std::max<uint32_t>(2u, adviseDelay(rttMs, 0, frameMs));
+        return own < fightDelay ? own : 0;
+    }
+
     // A member's slack: how long before its frame's deadline each proposal arrived (negative: late), over the last kWindow. It corrects the
     // advised delay for what the round trip does not show (the member's own frame time, its send loop, jitter on its uplink): one frame
     // more once more than kLateShare of a window's frames came late (a late proposal costs that press a frame, a frame of delay costs
