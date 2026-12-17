@@ -89,6 +89,16 @@ inline constexpr float kAspectRatio[] = {0.f, 4.f / 3.f, 16.f / 9.f, 16.f / 10.f
 inline constexpr int kAspects = 6;
 
 inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 75, 25, 1, 1, 0, 1, 0, 3};
+// A key the game's environment set for this run (applyEnv; WOTM_MODIFIERS offline): g_val plays that value, g_own keeps the player's
+// own one, which is what settings.ini gets. A change the player makes (set) is theirs again
+inline std::atomic<bool> g_fromEnv[kKeys] = {};
+inline std::atomic<int> g_own[kKeys] = {};
+inline void setForRun(Key k, int v)
+{
+    if (!g_fromEnv[k].exchange(true))
+        g_own[k].store(g_val[k].load());
+    g_val[k].store(v);
+}
 inline std::filesystem::path g_path;   // empty: no file (WOTM_SETTINGS=0 or before load)
 inline std::mutex g_fileMutex;
 inline bool g_pathPending = false;   // load found keys from an older layout or version: rewrites the file from its own values, before the environment applies
@@ -146,7 +156,7 @@ inline bool applyModifierList(const char *list)
     if (!wotm::modifiers::parse(list ? list : "", bits))
         return false;
     for (int i = 0; i < kSettingMods; ++i)
-        g_val[kModKeys[i]].store((bits >> i) & 1);
+        setForRun(kModKeys[i], (bits >> i) & 1);
     g_envMods.store(bits & ~kSettingModBits);
     return true;
 }
@@ -523,8 +533,9 @@ inline std::string iniText()
 {
     std::ostringstream f;
     f << "# Recompiled options (main menu); same keys as the environment variables\n";
-    for (int k = 0; k < kKeys; ++k)   // the player's own values: what a network match forces (get) is for that run, never for the file
-        f << kEnv[k] << '=' << format(Key(k), g_val[k].load(std::memory_order_relaxed)) << '\n';
+    // the player's own values: what a network match forces (get) or the environment sets is for that run, never for the file
+    for (int k = 0; k < kKeys; ++k)
+        f << kEnv[k] << '=' << format(Key(k), (g_fromEnv[k].load() ? g_own[k] : g_val[k]).load(std::memory_order_relaxed)) << '\n';
     f << "SETTINGS_VERSION=" << kSettingsVersion << '\n';
     f << "# Keys (KB_) and gamepad buttons for each PS2 button (PAD_ = player 1, PAD2_..PAD4_ = players 2 to 4): CONTROLS tab\n";
     f << "KB_LAYOUT=" << kKbLayout << '\n';
@@ -556,6 +567,7 @@ inline void save()
 inline void set(Key k, int v, bool write = true)
 {
     g_val[k].store(v, std::memory_order_relaxed);
+    g_fromEnv[k].store(false);   // the player's own choice now
     if (write) save();
 }
 
@@ -567,7 +579,7 @@ inline int applyEnv()
         if (const char *e = std::getenv(kEnv[k]))
             if (int v; parse(Key(k), e, v))
             {
-                g_val[k].store(v);
+                setForRun(Key(k), v);   // for this run only: the file keeps the player's value
                 ++n;
             }
     return n;
@@ -592,7 +604,10 @@ inline std::filesystem::path cardRoot(const std::filesystem::path &mcRoot, const
 inline void loadFrom(const std::filesystem::path &dir)
 {
     for (int k = 0; k < kKeys; ++k)   // without the environment g_envAtStart applied
+    {
         g_val[k].store(kDefault[k]);
+        g_fromEnv[k].store(false);
+    }
     g_pathPending = false;
     const char *off = std::getenv("WOTM_SETTINGS");
     const bool useFile = !(off && off[0] == '0');
