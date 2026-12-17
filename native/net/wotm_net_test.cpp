@@ -11569,6 +11569,107 @@ namespace
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
+    // ServerConfig::clockOwnStart: the advice no longer waits for every member's first second, only for the member's own. Ana's uplink is
+    // held back 100 ms (its slack raises its delay once advised) while Bia has not started: Ana gets another delay without Bia
+    TEST(clock_own_start_advice_waits_only_for_the_members_own_first_second)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        cfg.clockStartWaitMs = 500;
+        cfg.clockOwnStart = true;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        std::vector<std::unique_ptr<WorldMember>> ms;
+        const Due due = worldMatchDue(cfg);
+        for (const char *name : {"Ana", "Bia"})
+        {
+            lines.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*lines.back(), cfg.port, name, 3) == "JOINED WRLD");
+        }
+        for (size_t i = 0; i < 2; ++i)
+        {
+            Member mm;
+            mm.match = worldMatch(*lines[i], due);
+            ClientConfig c = clientFor(cfg.port, mm);
+            c.bots = p::seatList(matchField(mm.match, "bots"), 8);
+            c.sendDelayMs = i == 0 ? 100 : 0;
+            ms.push_back(std::make_unique<WorldMember>());
+            std::string err;
+            CHECK(ms.back()->client.start(c, err));
+        }
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(ana->client.waitStarted(5000) && bia->client.waitStarted(5000));
+        auto copy = playCopy(starts.wait());
+        const uint32_t startDelay = ana->client.delayTarget();
+        ana->play();
+        CHECK(waitFor([&] { return ana->client.delayTarget() > startDelay; }, 8000));
+        bia->play();
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // the fight's start delay covers its farthest member (proto::startDelay); with ServerConfig::clockOwnStart each member on the clock
+    // starts at its own (clock::adviseDelay of its own round trip), so a far member's start costs the others nothing. Bia is 250 ms away
+    std::pair<uint32_t, uint32_t> startDelaysWithAFarMember(bool ownStart)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        cfg.clockOwnStart = ownStart;
+        RunningServer rs(cfg);
+        rs.server.setTestRtt(250, 1);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
+        auto copy = playCopy(starts.wait());
+        const uint32_t shared = ms[1]->client.delayTarget();
+        // Ana's lowest target over 1.5 s before anyone plays: no first second, so no advice, only what the start gives
+        uint32_t least = shared;
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500); std::chrono::steady_clock::now() < until;)
+        {
+            least = std::min(least, ms[0]->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(!ms[0]->failed && !ms[1]->failed && !copy->failed);
+        return {shared, least};
+    }
+
+    TEST(clock_own_start_member_starts_at_its_own_delay)
+    {
+        const auto [shared, least] = startDelaysWithAFarMember(true);
+        CHECK(shared >= 4u);   // proto::startDelay: half of 3 + 250 ms and the margin, at 30 Hz
+        CHECK(least == 2u);    // Ana's own: the floor
+    }
+
+    TEST(clock_start_delay_is_the_farthest_members_without_own_start)
+    {
+        const auto [shared, least] = startDelaysWithAFarMember(false);
+        CHECK(shared >= 4u);
+        CHECK(least == shared);
+    }
+
+
+    // members whose games all run their first fight frames at once start the clock then, not at ServerConfig::clockStartWaitMs: the
+    // wait is for a late member only
+    TEST(clock_starts_when_every_member_ran_its_first_frame)
+    {
+        const fs::path dir = tempDir("clockready");
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.diagDir = (dir / "diag").string();
+        cfg.worldStartWaitMs = 600;
+        cfg.clockStartWaitMs = 8000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
+        auto copy = playCopy(starts.wait());
+        for (auto &m : ms)
+            m->play();
+        const std::string started = waitForDiag(dir / "diag", "event=clock_start");
+        CHECK(started.find("all=1") != std::string::npos);
+        const size_t at = started.find(" ms=");
+        CHECK(at != std::string::npos && std::atoi(started.c_str() + at + 4) < 2000);
+        CHECK(!ms[0]->failed && !ms[1]->failed && !copy->failed);
+    }
     // a member whose first fight frame takes long to draw (a page drawing in software blocks its game on its first draw) sends its
     // first proposal at once, then nothing until that frame is drawn. The clock waits for every member's first frame at most
     // ServerConfig::clockStartWaitMs (3 s; 1 s here) and then starts without the late one, so the others are not held back; the late

@@ -186,6 +186,10 @@ namespace wotm_net
         // both the frames moving and its own first frame
         bool serverClock = false;
         int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
+        // --clock-own-start: on the clock each member starts at its own delay (clock::adviseDelay of its own round trip) instead of the
+        // farthest member's, and its delay advice waits for its own first second only, not every member's (Server::pace): a far or slow
+        // member's start costs the others nothing
+        bool clockOwnStart = false;
         // a fight on the server clock tells its members (MATCH rbk) how many frames their rollback may wait to correct a prediction wrong
         // only in the sticks, the mouse or the camera settings (wotm_prediction.hpp correctNow): 1 to 3, 1 not at all
         int rollbackDefer = 1;
@@ -379,6 +383,7 @@ namespace wotm_net
             uint32_t advised = 0;            // the delay last sent to this player (Start or Pace)
             uint32_t path = 0;               // the delay its round trips call for, before the rollback cut (advised = path less the cut)
             uint32_t budget = 0;             // rollback: the frames this PC can run past its newest confirmed input (Window; 0: none)
+            bool warmedUp = false;           // ServerConfig::clockOwnStart: its game played its own first second past the start (pace)
             Clock::time_point lastSend{};
             bool dirty = false;
             // how this player's input packets arrived since the last diagnostics line (Server::diagTick)
