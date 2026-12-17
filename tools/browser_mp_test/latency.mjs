@@ -30,6 +30,7 @@ const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
                            with the server's own copy of it (--sim-exe: <runtime>/build_dev, its discroot ELF and ISO)
   --clock                  with --world: the server clock (wotm_server --server-clock, docs/ONLINE.md "The server clock")
   --thin                   with --world: the copy records its drawing for thin clients (wotm_server --thin-stream, as in prod)
+  --server-arg ARG         one more wotm_server argument for a local run (repeatable; --server-arg --clock-own-start)
   --runtime <dir>          the runtime folder the copy comes from (default <repo>/runtime)
   --url <site>             live: the tabs join that site's global world (its server, its copy and clock as deployed; nothing starts here).
                            A player whose --rtt is above 0 (default: none) reaches the site's direct WebSocket host (ws.<host>, the page's ?path=direct)
@@ -43,7 +44,7 @@ The game's AI plays every seat (WOTM_AIVSAI=1), so the match runs on its own; li
 the game like any press). Run under caffeinate -dis on a Mac (display sleep freezes tabs).`;
 
 function parseArgs(argv) {
-  const o = { players: 4, rtt: [60], jitter: [15], spikes: [], losses: [], uplinks: [], playerEnv: {}, joinAfter: 0, secs: 90, pressMs: 700, browser: 'chromium', firefox: 0, headed: false,
+  const o = { players: 4, rtt: [60], jitter: [15], spikes: [], losses: [], uplinks: [], playerEnv: {}, joinAfter: 0, serverArgs: [], secs: 90, pressMs: 700, browser: 'chromium', firefox: 0, headed: false,
     unlockFrames: false, env: {}, httpMbps: 0, lobbySecs: 0, world: false, clock: false, runtime: join(REPO, 'runtime'), url: '', vm: 'wotlane-server:us-east1-b:heylane-c6002',
     site: join(REPO, 'runtime/web_dist'), data: join(REPO, 'runtime/web_data'), server: join(REPO, 'native/net/build/wotm_server'),
     out: join(REPO, 'runtime/latency', new Date().toISOString().replace(/[:.]/g, '-')) };
@@ -73,6 +74,7 @@ function parseArgs(argv) {
     else if (a === '--world') o.world = true;
     else if (a === '--clock') o.world = o.clock = true;
     else if (a === '--thin') o.world = o.thin = true;
+    else if (a === '--server-arg') o.serverArgs.push(v());
     else if (a === '--runtime') o.runtime = v();
     else if (a === '--url') o.url = v();
     else if (a === '--vm') o.vm = v();
@@ -161,6 +163,7 @@ async function main() {
       if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
       const serverArgs = o.world ? ['--world', '--world-bots', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
         '--sim-log', o.out, '--sim-env', 'WOTM_AIVSAI=1', ...(o.clock ? ['--server-clock'] : []), ...(o.thin ? ['--thin-stream'] : [])] : [];
+      serverArgs.push(...o.serverArgs);
       target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
       // one link per tab: link i listens on proxy.ports[i]
       const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: jitterOf(i) }));
