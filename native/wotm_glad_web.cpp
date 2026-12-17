@@ -2,26 +2,10 @@
 // ABOUTME: raylib on the web links GLES3 directly and has no glad loader, so these point at the GLES3 entry points Emscripten provides.
 #ifdef __EMSCRIPTEN__
 #include <GLES3/gl3.h>
-#include <emscripten/em_js.h>
 #include <cstddef>
-
-// Binds one of the native layer's vertex arrays (VtxStream's, the mesh arenas', the GPU particles' and flares'): none holds an index
-// buffer (the native layer draws arrays only), so the index binding Emscripten tracks for client-side index arrays (FULL_ES3) is 0,
-// set here instead of asked of WebGL with a synchronous getParameter on every bind as Emscripten's glBindVertexArray does. raylib binds
-// its own arrays through Emscripten's, which asks again before its indexed draws
-EM_JS(void, wotm_bind_array_without_indices, (unsigned vao), {
-    GLctx.bindVertexArray(GL.vaos[vao]);
-    GLctx.currentElementArrayBufferBinding = 0;
-});
 
 namespace
 {
-    // the default array (0) may hold an index buffer bound by raylib: Emscripten's own bind asks for it
-    void bindVertexArray(GLuint vao)
-    {
-        if (vao) wotm_bind_array_without_indices(vao);
-        else glBindVertexArray(0);
-    }
     // desktop GL calls WebGL2 lacks, expressed with what it has
     void drawBuffer(GLenum buf) { glDrawBuffers(1, &buf); }
     void getQueryObjectui64v(GLuint id, GLenum pname, unsigned long long *out)
@@ -46,7 +30,7 @@ extern "C"
     void (*glad_glBindFramebuffer)(unsigned, unsigned) = glBindFramebuffer;
     void (*glad_glBindRenderbuffer)(unsigned, unsigned) = glBindRenderbuffer;
     void (*glad_glBindTexture)(unsigned, unsigned) = glBindTexture;
-    void (*glad_glBindVertexArray)(unsigned) = bindVertexArray;
+    void (*glad_glBindVertexArray)(unsigned) = glBindVertexArray;
     void (*glad_glBlendEquation)(unsigned) = glBlendEquation;
     void (*glad_glBlendEquationSeparate)(unsigned, unsigned) = glBlendEquationSeparate;
     void (*glad_glBlendFunc)(unsigned, unsigned) = glBlendFunc;

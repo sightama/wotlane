@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { loadWasm, dropWasm, instantiateCached, wasmHook } = createRequire(import.meta.url)('./wasm_cache.js');
+const { loadWasm, dropWasm, instantiateCached, wasmHook, onceWarm } = createRequire(import.meta.url)('./wasm_cache.js');
 
 const BYTES = Uint8Array.from({ length: 64 }, (_, i) => (i * 7) % 251);
 const hex = async (bytes) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -380,4 +380,19 @@ test('a warm prefetch hands over its cached copy with its hash, or null once the
   assert.equal(second.sha, SHA);
   assert.deepEqual(await bytesOf(second.response), [...BYTES]);
   assert.equal(urls.length, 1);
+});
+
+test('onceWarm starts its warm once, and cancel() aborts it, before it starts too', async () => {
+  const signals = [];
+  const w = onceWarm(async (signal) => { signals.push(signal); return 'copy'; });
+  const a = w.warm(), b = w.warm();
+  assert.equal(a, b);
+  assert.equal(await a, 'copy');
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, false);
+  w.cancel();
+  assert.equal(signals[0].aborted, true);
+  const late = onceWarm(async (signal) => signal.aborted);
+  late.cancel();   // a match that is no big map came before the list's warm began
+  assert.equal(await late.warm(), true);
 });
