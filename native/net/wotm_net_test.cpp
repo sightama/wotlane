@@ -7842,6 +7842,7 @@ namespace
                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 };
                 bool tookOver = false;
+                bool wasCatchingUp = true;   // a joiner starts behind: its first time out of catching up says ready
                 if (joiner)
                 {
                     pauseFor(loadDelay);
@@ -7890,11 +7891,14 @@ namespace
                                                               frame >= hashLate && hf % kHashEvery == 0)
                         client.sendHash(hf, hashOf(hf));
                     const bool catchingUp = joiner && client.firstMissing() > frame + kReadyWithin;
-                    if (joiner && !catchingUp && client.takeoverFrame() == MatchClient::kNoFrame && (!saidReady || frame % 15 == 0))
+                    // ready each time it has caught up, and again every 15 frames until seated, as the game does (wotm_dropin.inc catchUp,
+                    // then the Ready phase): one that hovers at the catch-up line, as a joiner pacing with the room does, still says it
+                    if (joiner && !catchingUp && client.takeoverFrame() == MatchClient::kNoFrame && (!saidReady || wasCatchingUp || frame % 15 == 0))
                     {
-                        client.ready(frame);   // again until seated, as the game does
+                        client.ready(frame);
                         saidReady = true;
                     }
+                    wasCatchingUp = catchingUp;
                     ++frame;
                     if (frame == 1u)
                         pauseFor(firstFrameDelay);
