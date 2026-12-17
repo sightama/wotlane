@@ -10552,6 +10552,84 @@ namespace
         CHECK(copyPortTry(cfg.copyPort, kCopySecret).rfind("COPYHOST ok ", 0) == 0u);
     }
 
+    // A refused plain-TCP connection (the copy port's caps, the lobby's) whose client already sent more than the server read gets its
+    // last line all the same: the server shuts its writing half and drains instead of closing with bytes unread, which sends a reset
+    // that can discard the line before the client reads it (#521, as #473 did for WebSockets)
+    TEST(tcp_refusals_reach_a_client_that_already_sent_more)
+    {
+        const fs::path dir = tempDir("tcprefuse");
+        // what the client sends at once, before it reads; then it waits so the server has refused and closed before it reads
+        const auto refusedAfter = [](LineSocket &s, const std::vector<std::string> &lines) {
+            for (const std::string &l : lines)
+                s.sendLine(l);
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            s.sendLine("MORE bytes the server never reads");
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            std::string line;
+            return s.readLine(line, 3000) ? line : std::string("nothing (reset or closed)");
+        };
+        {
+            ServerConfig cfg = hostedCopyConfig(dir);
+            cfg.copyMaxConnections = 1;
+            cfg.copyProofTimeoutMs = 60000;
+            RunningServer rs(cfg);
+            LineSocket idle, second;
+            CHECK(idle.connect("127.0.0.1", cfg.copyPort, 2000) && second.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(refusedAfter(second, {"COPYHOST 1 " + kHostNonce}) == "ERROR copy-host-busy");
+        }
+        {
+            ServerConfig cfg = hostedCopyConfig(dir);
+            cfg.copyProofFailures = 1;
+            cfg.copyProofWindowMs = 60000;
+            RunningServer rs(cfg);
+            CHECK(copyPortTry(cfg.copyPort, "not-the-secret-of-this-server") == "ERROR copy-host-refused");
+            LineSocket s;
+            CHECK(s.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(refusedAfter(s, {"COPYHOST 1 " + kHostNonce, "COPYPROOF early"}) == "ERROR copy-host-busy");
+        }
+        ServerConfig cfg = testConfig();
+        cfg.maxConnections = 1;
+        RunningServer rs(cfg);
+        LineSocket d, f;
+        CHECK(hello(d, cfg.port).rfind("WELCOME", 0) == 0u);
+        CHECK(f.connect("127.0.0.1", cfg.port, 2000));
+        CHECK(refusedAfter(f, {"HELLO " + std::to_string(p::kProtocol) + " b1"}).rfind("ERROR server-busy", 0) == 0u);
+    }
+
+    // a refused WebSocket whose client neither reads nor closes is let go wsCloseGraceMs after the refusal, not before: the server keeps
+    // reading (its writing half is shut) until then, so the client's sends go through, and afterwards they are reset (#521)
+    TEST(ws_refused_peer_that_never_closes_is_evicted_at_the_deadline)
+    {
+        ServerConfig cfg = wsTestConfig();
+        cfg.wsCloseGraceMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket raw;   // not a WsLink, which answers the server's Close by closing its own socket
+        CHECK(raw.connect("127.0.0.1", cfg.wsPort, 2000));
+        const std::string upgrade = wotm_net::ws::handshakeRequest("127.0.0.1:" + std::to_string(cfg.wsPort), "/match", "dGhlIHNhbXBsZSBub25jZQ==");
+        CHECK(raw.sendBytes(upgrade.data(), upgrade.size()));
+        p::Join j;
+        j.token = "a-token-nobody-holds", j.buildId = "b1", j.configHash = "cfg", j.name = "x";
+        std::vector<uint8_t> packet{p::kControl};
+        const std::vector<uint8_t> body = p::encode(j);
+        packet.insert(packet.end(), body.begin(), body.end());
+        const std::vector<uint8_t> frame = wotm_net::ws::encode(wotm_net::ws::kBinary, packet.data(), packet.size(), true);
+        CHECK(raw.sendBytes(frame.data(), frame.size()));
+        const auto refused = std::chrono::steady_clock::now();
+        // it never reads and never closes; a small masked frame every 20 ms until a send fails (the server closed and reset it)
+        const std::vector<uint8_t> more = wotm_net::ws::encode(wotm_net::ws::kBinary, packet.data(), 2, true);
+        auto failedAt = refused;
+        bool failed = false;
+        while (!failed && std::chrono::steady_clock::now() - refused < std::chrono::seconds(4))
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            failed = !raw.sendBytes(more.data(), more.size());
+            failedAt = std::chrono::steady_clock::now();
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(failedAt - refused).count();
+        CHECK(failed);
+        CHECK(ms >= cfg.wsCloseGraceMs - 100 && ms < 3500);
+    }
+
     // the host checks the server too: anything else listening at the server's address, unable to prove the secret for the host's own
     // nonce, gets no proof and starts nothing whatever it sends; and from a server that proved it the host takes only the game's own
     // variables (WOTM_*, PS2X_*), never the loader's or the shell's
@@ -14062,6 +14140,69 @@ namespace
             CHECK(copy->answered.load() == atCap && !bia->client.snapshot(got, from));
             CHECK(!ana->failed && !copy->failed);
         }
+    }
+
+    // a demoted member's fresh-state request made while another joiner's state is on its way shares that transfer: the copy is asked
+    // once, the joiner's download is not started over, and both get the state of the same frame
+    TEST(promote_state_request_shares_the_transfer_in_flight)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.clockGraceMs = 0;
+        cfg.clockBehindMs = 800;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+        WorldMember *ana = members[0].get(), *bia = members[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+        bia->pace = std::chrono::milliseconds(120);
+        CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 15000));
+        bia->pace = std::chrono::milliseconds(5);
+        copy->answerDelay = std::chrono::milliseconds(2000);   // a slow upload: the joiner's transfer stays in flight for two seconds
+        const int before = copy->answered.load();
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return copy->answered.load() == before + 1; }, 15000));   // the copy saved the state asked for Cy
+        bia->client.requestPromoteState();   // while it is on its way
+        std::vector<uint8_t> got;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return bia->client.snapshot(got, from); }, 15000));
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        CHECK(copy->answered.load() == before + 1);   // one ask for both
+        CHECK(from == copy->snapshotFrame.load() && got == copy->state);
+        CHECK(!ana->failed && !copy->failed && !cy->failed);
+    }
+
+    // a demoted member's fresh-state request whose transfer fails (no donor sends it) is dropped with it: the seat keeps its own state,
+    // so the next joiner's transfer is not sent to it too (its game already gave up waiting and stays on the stream)
+    TEST(promote_state_request_whose_transfer_fails_is_not_sent_the_next_one)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.clockGraceMs = 0;
+        cfg.clockBehindMs = 800;
+        cfg.snapshotTimeoutMs = 800;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+        WorldMember *ana = members[0].get(), *bia = members[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+        bia->pace = std::chrono::milliseconds(120);
+        CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 15000));
+        bia->pace = std::chrono::milliseconds(5);
+        copy->answerAsks = false, ana->answerAsks = false;   // nobody sends Bia's state: the copy, then Ana, miss the timeout
+        bia->client.requestPromoteState();
+        std::this_thread::sleep_for(std::chrono::milliseconds(4000));   // both timeouts and their leads: the transfer gave up
+        copy->answerAsks = true;
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        std::vector<uint8_t> got;
+        uint32_t from = 0;
+        CHECK(!bia->client.snapshot(got, from));   // Cy's state went to Cy only
+        CHECK(!ana->failed && !copy->failed && !cy->failed);
     }
 
     // A member currently being repaired must not be demoted if its proposals fall behind the server clock during the repair.

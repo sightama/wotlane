@@ -132,7 +132,7 @@ namespace wotm_net
         // minimum interval between Promote{kNoFrame} fresh-state requests from a demoted seat (~25 s; client pauses 30 s between retries)
         int promoteStateCooldownMs = 25000;
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
-        int wsCloseGraceMs = 2000;              // how long a refused/closing WebSocket drains peer bytes before hard close (avoids TCP RST on Windows)
+        int wsCloseGraceMs = 2000;              // how long a refused/closing WebSocket, or refused TCP connection, drains peer bytes before hard close (avoids TCP RST)
         // spectators (docs/ONLINE.md "Watching a fight"): at most this many watchers per lobby; a watcher's inputs are relayed only once
         // they are spectateDelayMs old (0: as they arrive); a watcher whose acks fall watchBehindMs of frames behind the newest input
         // is dropped, so it never pins the input history; the last agreed state is kept stateCacheMs for the next watcher
@@ -278,6 +278,12 @@ namespace wotm_net
             Clock::time_point deadline{};
         };
         static constexpr size_t kMaxClosingWs = 256;
+        // the same for a refused plain-TCP connection (a lobby or copy-port client told "busy"): its last line goes out, then it drains
+        struct ClosingTcp
+        {
+            std::unique_ptr<LineSocket> link;
+            Clock::time_point deadline{};
+        };
 
         // a match connection: ENet (native) or WebSocket (browser)
         struct PeerRef
@@ -889,6 +895,9 @@ namespace wotm_net
         // WebSocket: accepts, answers handshakes, and hands each connection to the lobby (/lobby) or the match (/match)
         void serviceWebSockets();
         void retireWs(std::unique_ptr<WsLink> link, Clock::time_point now);
+        // a refused plain-TCP connection: its last line goes out, its writing half is shut, and it drains until EOF or wsCloseGraceMs
+        void retireTcp(LineSocket &&s, Clock::time_point now);
+        void drainClosingTcp();   // each poll: reads and drops what the retired connections send, closes them at EOF or their deadline
         void onReceive(PeerRef peer, const std::vector<uint8_t> &data);
         void onDisconnect(PeerRef peer);
         void refuse(PeerRef peer, const std::string &why);   // sends Reject{why} and closes the connection
@@ -957,6 +966,7 @@ namespace wotm_net
         std::vector<std::unique_ptr<WsLink>> wsPending_;   // accepted, handshake not done yet
         std::vector<std::unique_ptr<WsPeer>> wsPeers_;     // browsers on /match
         std::vector<ClosingWs> wsClosing_;                 // refused/closing WebSockets draining until EOF or deadline
+        std::vector<ClosingTcp> tcpClosing_;               // refused plain-TCP connections draining the same way
         std::vector<Lobby> lobbies_;
         diag::Archive archive_;
         Clock::time_point lastPrune_{};
