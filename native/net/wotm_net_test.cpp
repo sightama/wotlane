@@ -7066,6 +7066,30 @@ namespace
         CHECK(worldMatch(b).count("bigmap") == 0);
     }
 
+    // the open-lobby list tells a page that can play big maps (ram=128) that the world's city is one, so it can warm its 128 MB build
+    // before it joins; a page without ram= never gets the field (an older page does not know it)
+    TEST(bigmap_world_listed_as_a_big_map_to_a_128_mb_page)
+    {
+        ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: starts on 9
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        RunningServer rs(cfg);
+        LineSocket big, plain;
+        hello(big, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        big.sendLine("LIST");
+        CHECK(readUntil(big, "LOBBY").find(" bigmap=1") != std::string::npos);
+        hello(plain, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        plain.sendLine("LIST");
+        CHECK(readUntil(plain, "LOBBY").find("bigmap") == std::string::npos);
+        ServerConfig small = rotatingWorldConfig();   // no big maps
+        small.port = static_cast<uint16_t>(cfg.port + 1);
+        RunningServer rsm(small);
+        LineSocket other;
+        hello(other, small.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        other.sendLine("LIST");
+        CHECK(readUntil(other, "LOBBY").find("bigmap") == std::string::npos);
+    }
+
     // the rotation and the vote never land on a big-map city when nobody in the world can play it
     TEST(bigmap_world_rotation_skips_a_big_map_city_nobody_can_play)
     {

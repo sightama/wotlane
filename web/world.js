@@ -18,6 +18,12 @@ export function worldSummary(lobbies, { canWatch = false } = {}) {
   return out(true, `${w.count} of ${w.max} waiting for the fight to start.`);
 }
 
+// whether the listed world plays a big-map city (its LOBBY row says bigmap=1, which the server sends only to a page that can play one):
+// the page then warms its 128 MB build before the player joins
+export function worldOnBigMap(lobbies) {
+  return !!lobbies.find((l) => l.code === WORLD_CODE)?.bigMap;
+}
+
 // the open lobbies a player can join by code: the world has its own button
 export function withoutWorld(lobbies) {
   return lobbies.filter((l) => l.code !== WORLD_CODE);

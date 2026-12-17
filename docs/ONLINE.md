@@ -460,7 +460,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   while a member's game has 64 MB. The world moves off a big-map city nobody in it can play: when such a client joins the waiting world,
   when the rotation or the vote would land on one (the next city of the list that is no big map and not the one being left instead; the
   vote's tally announces that city as `next`), and at once when a fight on one has no fighter whose game can play it left (a watcher's
-  does not keep it). Design:
+  does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
+  that said `ram=128` or more: only builds that know big maps say `ram=`, so the field needs no wire level, and the page warms its 128 MB
+  build on it before the player joins (`docs/passos/WEB.md`). Design:
   `docs/investigacoes/2026-12-16/supermap-phase2-arena/README.md`.
 - **Playing a big map (native, 128 MB).** The 128 MB game is the server copy's build (`sh tools/setup_server_build.sh`,
   `runtime/build_server`), a full game with a window. It plays a big-map world as a thin player: `python tools/net_lobby.py --code WRLD
