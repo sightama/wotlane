@@ -56,3 +56,10 @@ test('joinMarks leaves a mark out when its line never came', () => {
   assert.equal(r.marks.wasm, undefined);
   assert.deepEqual(r.byKind, {});
 });
+
+test('joinMarks places a member\'s own fight start (its game, no stream: a cold world\'s first fight)', () => {
+  const seen = [[600, '0.50s [web] page'], [20700, '20.60s [net] start: player 1 of 8, delay 2 frames, ping 12 ms']];
+  const r = joinMarks({ seen, samples: [[0, 0], [20000, 5000]], at: {}, perf: null, kind: () => 'page' });
+  assert.deepEqual(r.marks.ownStart, { t: 20700, bytes: 5000 });
+  assert.equal(r.marks.firstFrame, undefined);
+});

@@ -23,6 +23,7 @@ const LOG_MARKS = {
   bootReady: /\[boot\].*ready:/,
   firstFrame: /\[thin\] stream-first: first frame/,
   promoted: /\[dropin\] stream-first: promoted/,
+  ownStart: /\[net\] start: player/,   // a member's own game starts the fight (no stream: a cold world's first fight)
 };
 
 // `seen`: [ms since navigation, page log line] as the probe first read each line ("<s>s text", on the page's own clock, which starts

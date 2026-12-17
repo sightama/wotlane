@@ -21,10 +21,13 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --delay MS        one-way delay on that line (default 15: a 30 ms round trip)
   --runs N          visitors, one after the other, each in a fresh profile (default 1)
   --fight S         seconds of fight before the first visitor comes (default 20)
-  --stay S          seconds a visitor stays after its promotion, or after its first stream frame when it is not promoted (default 5)
+  --stay S          seconds a visitor stays after its promotion, or after its own fight start (--cold) (default 5)
   --dwell S         seconds a visitor stays on the front panel before it presses Join (default 0: at once), as a player who reads it
   --no-keeper       no member keeps a fight going: the visitor joins an empty world, whose fight starts with it after --world-wait
-  --world-wait S    the world's countdown before a fight (default 5)
+  --world-wait S    the world's countdown before a fight (default 5; the site's is 15)
+  --cold            a cold world, as the site is after a quiet while: the server has no copy (the copy VM asleep: it wakes only on a
+                    fighter's real input, about 20 s later) and nobody plays (implies --no-keeper); the visitor's game starts the
+                    fight as a member, and the visit ends at its own fight start ("[net] start: player", mark ownStart)
   --until runtime   end a visit at the runtime's start (the page's downloads and the wasm), not at its promotion
   --server-arg A    one more wotm_server argument (repeatable: --server-arg --bigmap-stages --server-arg 9)
   --env K=V         another WOTM_* switch on the visitor's address (repeatable; web/pageenv.js decides which reach the game)
@@ -51,7 +54,8 @@ if (!['chromium', 'firefox'].includes(browserName)) { console.error(HELP); proce
 const mbps = Number(opt('mbps', '20')), delayMs = Number(opt('delay', '15'));
 const runs = Number(opt('runs', '1')), fightSecs = Number(opt('fight', '20')), staySecs = Number(opt('stay', '5'));
 const timeoutSecs = Number(opt('timeout', '180'));
-const dwellSecs = Number(opt('dwell', '0')), worldWait = opt('world-wait', '5'), keeper = !args.includes('--no-keeper');
+const dwellSecs = Number(opt('dwell', '0')), worldWait = opt('world-wait', '5'), cold = args.includes('--cold');
+const keeper = !args.includes('--no-keeper') && !cold;
 const untilRuntime = opt('until', '') === 'runtime';
 const query = ['world=1', ...many('page-arg'), ...many('env')].join('&');
 const out = resolve(opt('out', mkdtempSync(join(tmpdir(), 'join-probe-'))));
@@ -78,9 +82,19 @@ const [tcp, ws] = [await freePort(), await freePort()];
 const site = await startProdSite({ dists: [dist], data, outDir: join(out, 'site'), tls: true, sockets: ws });
 const exe = join(runtime, 'build_dev/ps2xRuntime/wotm');
 const serverLog = openSync(join(out, 'server.log'), 'w');
+// the copy: the runtime's game in a process here, or (--cold) a copy port no host has dialed, as the site's server has while the copy
+// VM sleeps
+let copy;
+if (cold) {
+  const secret = join(out, 'copy.secret');
+  writeFileSync(secret, 'cold-world-probe-secret\n');
+  copy = ['--copy-secret-file', secret, '--copy-listen', `127.0.0.1:${await freePort()}`];
+} else {
+  copy = ['--sim-exe', exe, '--sim-elf', join(runtime, 'discroot/SCUS_971.97'), '--sim-iso', readFileSync(join(runtime, '.wotm_iso'), 'utf8').trim(),
+    '--sim-log', out];
+}
 children.push(spawn(serverExe, ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-bots',
-  '--world-wait', worldWait, '--server-clock', '--thin-stream', '--diag-dir', join(out, 'diag'), '--sim-exe', exe,
-  '--sim-elf', join(runtime, 'discroot/SCUS_971.97'), '--sim-iso', readFileSync(join(runtime, '.wotm_iso'), 'utf8').trim(), '--sim-log', out,
+  '--world-wait', worldWait, '--server-clock', '--thin-stream', '--diag-dir', join(out, 'diag'), ...copy,
   ...many('server-arg')],
 { stdio: ['ignore', serverLog, serverLog] }));
 children.push(spawn('caffeinate', ['-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' }));   // no display wake (hands off)
@@ -146,6 +160,7 @@ async function visit(n) {
       if (/\[thin\] stream-first: first frame/.test(text)) mark('firstFrame', t);
       if (/\[dropin\] stream-first: promoted/.test(text)) mark('promoted', t);
       if (at.promoted && endAt === Infinity) endAt = Date.now() + staySecs * 1000;
+      if (/\[net\] start: player/.test(text) && endAt === Infinity) endAt = Date.now() + staySecs * 1000;   // its own game started the fight
       if (untilRuntime && /starting the runtime/.test(text) && endAt === Infinity) endAt = Date.now() + 500;
     }
     await sleep(100);
@@ -190,7 +205,7 @@ else {
   lines.push('mark (s since navigation, MiB over the line by then: site and WebSockets)');
   for (const r of rows) {
     lines.push(`visitor ${r.n}:`);
-    for (const k of ['html', 'front', 'button', 'click', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted'])
+    for (const k of ['html', 'front', 'button', 'click', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted', 'ownStart'])
       lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
     lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
     lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
