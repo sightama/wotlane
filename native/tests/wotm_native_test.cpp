@@ -1136,10 +1136,13 @@ namespace
         CHECK(st::get(st::SuperJump) == 1 && st::get(st::FastMonsters) == 1);   // forced for this match
         CHECK(st::get(st::LockToggle) == 0 && st::get(st::CloseCam) == 1);
         st::set(st::Display, st::get(st::Display) ? 0 : 1);   // F11 in the fight
-        std::ifstream f(dir / "settings.ini");
-        std::stringstream s;
-        s << f.rdbuf();
-        const std::string t = "\n" + s.str();
+        std::string t = "\n";
+        {   // closed before remove_all below: Windows does not delete a file that is still open (remove_all throws)
+            std::ifstream f(dir / "settings.ini");
+            std::stringstream s;
+            s << f.rdbuf();
+            t += s.str();
+        }
         auto has = [&](const std::string &line) { return t.find("\n" + line + "\n") != std::string::npos; };
         CHECK(has("WOTM_SUPERJUMP=0") && has("WOTM_FASTMONSTERS=0"));
         CHECK(has("WOTM_LOCKTOGGLE=1") && has("WOTM_CLOSECAM=0") && has("WOTM_VERSUSWINS=0"));
