@@ -2519,6 +2519,8 @@ namespace
             const int64_t pending = nowMs() - lastMs_.load() - kLateMs;
             return stalledMs_.load() + std::max<int64_t>(0, pending);
         }
+        // when the last stall ended (nowMs), or 0 with none yet
+        int64_t lastStallEndMs() const { return lastStallEndMs_.load(); }
         static int64_t nowMs()
         {
             return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -2536,6 +2538,7 @@ namespace
                     if (gap > kLateMs + kTickMs)
                     {
                         stalledMs_ += gap - kTickMs;
+                        lastStallEndMs_ = now;
                         if (gap >= kSayMs)
                             std::printf("  STALL this process did not run for %lld ms (in %s)\n", static_cast<long long>(gap), g_testName.load());
                     }
@@ -2543,7 +2546,7 @@ namespace
                 }
             }).detach();
         }
-        std::atomic<int64_t> lastMs_{0}, stalledMs_{0};
+        std::atomic<int64_t> lastMs_{0}, stalledMs_{0}, lastStallEndMs_{0};
     };
 
     // A deadline `ms` from now that counts only the time this process could run: a stall moves it later by as long (a line the server,
@@ -11455,19 +11458,23 @@ namespace
         return c;
     }
 
-    // the frames a member runs per second, over `ms` from now. A window a stall of the machine fell in (StallClock: the frames it missed
-    // come in a burst after it) is measured again a second later, 4 times at most
+    // the frames a member runs per second, over `ms` from now. After a stall of the machine (StallClock) the server seals the frames it
+    // missed in a burst and the members catch up, so the window starts kSettleMs after the last stall, and one a stall fell in is
+    // measured again, 4 times at most
     double framesPerSecond(const WorldMember &w, int ms)
     {
+        constexpr int64_t kSettleMs = 1500;
         for (int tries = 0;; ++tries)
         {
+            const int64_t settled = StallClock::get().lastStallEndMs() + kSettleMs - StallClock::nowMs();
+            if (StallClock::get().lastStallEndMs() != 0 && settled > 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(settled));
             const int64_t stalled = StallClock::get().stalledMs();
             const uint32_t a = w.frame;
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             const double fps = (w.frame - a) * 1000.0 / ms;
             if (StallClock::get().stalledMs() == stalled || tries == 4)
                 return fps;
-            std::this_thread::sleep_for(std::chrono::seconds(1));
         }
     }
 
