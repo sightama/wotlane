@@ -3,7 +3,7 @@
 import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam } from './lobby.js';
-import { ServerPath, openLobby } from './server_path.js';
+import { ServerPath, openLobby, openMatchSocket } from './server_path.js';
 import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
@@ -53,6 +53,10 @@ function fill(select, items, chosen) {
 const serverPath = new ServerPath({ location, WebSocketCtor: WebSocket, fetchFn: (url, init) => fetch(url, init), storage: safeLocalStorage() });
 serverPath.ready();
 const serverUrl = (path) => serverPath.url(path);
+// the game's match socket (wotm_net_transport_web.cpp): its own open timeout and one retry on the other path, each try in the page log;
+// a match that only opened on the proxied site leaves the direct hostname for the session, as a failed recheck does
+window.wotmMatchSocket = (url) => openMatchSocket(url, { alternate: serverPath.alternate(url), log: (t) => window.wotmOut?.(t),
+  onFellBack: (to) => { if (!to.startsWith(serverPath.directBase + '/')) serverPath.markFailed(); } });
 
 function safeLocalStorage() {
   try { return localStorage; } catch { return null; }   // blocked site data

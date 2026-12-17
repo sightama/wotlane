@@ -5993,6 +5993,49 @@ namespace
         CHECK(b.status() == Status::Waiting);
     }
 
+    // The page's match socket retries once on the other path when its first socket does not open in time (web/server_path.js
+    // MatchSocket): the abandoned socket may still have reached the server, but it never sent a Join (the game sends it only on the socket
+    // that opened). Such a socket holds no seat, so the retry is the same member; a second Join with a token already in the match is refused
+    TEST(ws_match_socket_dropped_before_its_join_leaves_the_seat_to_the_retry)
+    {
+        ServerConfig cfg = wsTestConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        std::string err;
+        {
+            wotm_net::WsLink abandoned;   // Bia's first path: it opened on the server's side, the page gave up on it before its Join
+            CHECK(abandoned.connect(wsUrl(cfg, "/match"), 2000, err));
+            abandoned.pump();
+            abandoned.close();
+        }
+        MatchClient a, b;
+        ClientConfig cb = clientFor(cfg.port, *ms[1]);
+        cb.host = wsUrl(cfg, "/match");
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(cb, err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+        // the same member joining again on another socket gets no second seat
+        wotm_net::WsLink again;
+        CHECK(again.connect(wsUrl(cfg, "/match"), 2000, err));
+        p::Join j;
+        j.token = ms[1]->match["token"], j.buildId = "b1", j.configHash = "cfg", j.name = "Bia";
+        std::vector<uint8_t> packet{p::kControl};
+        const std::vector<uint8_t> body = p::encode(j);
+        packet.insert(packet.end(), body.begin(), body.end());
+        again.sendPacket(packet);
+        bool refused = false;
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2); !refused && std::chrono::steady_clock::now() < until;)
+        {
+            again.pump();
+            std::vector<uint8_t> in;
+            while (again.nextPacket(in))
+                refused = refused || (in.size() > 1 && p::typeOf(std::vector<uint8_t>(in.begin() + 1, in.end())) == p::Type::Reject);
+            again.waitReadable(10);
+        }
+        CHECK(refused);
+        CHECK(b.status() == Status::Running);
+    }
+
     TEST(ws_match_client_is_lost_when_the_server_stops)
     {
         ServerConfig cfg = wsTestConfig();

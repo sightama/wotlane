@@ -61,8 +61,10 @@ namespace wotm_net
 {
     namespace
     {
+        // the page makes the socket when it offers one (web/server_path.js openMatchSocket: its own open timeout and one retry on the
+        // other path, behind a WebSocket's own interface), else a plain WebSocket
         EM_JS(void, wotm_net_web_open, (int id, const char *url), {
-            const ws = new WebSocket(UTF8ToString(url));
+            const ws = (globalThis.wotmMatchSocket || ((u) => new WebSocket(u)))(UTF8ToString(url));
             ws.binaryType = 'arraybuffer';
             (globalThis.wotmSockets = globalThis.wotmSockets || {})[id] = ws;
             ws.onopen = () => _wotm_net_web_event(id, 0, 0, 0);

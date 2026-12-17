@@ -2,7 +2,7 @@
 // ABOUTME: direct hostname), the fallback when the direct one does not answer, and the country read from Cloudflare's trace. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DIRECT_SHARE, ServerPath, chooseArm, countryFromTrace, directHost, openLobby } from './server_path.js';
+import { DIRECT_SHARE, ServerPath, chooseArm, countryFromTrace, directHost, openLobby, openMatchSocket } from './server_path.js';
 import { CLOSED_BY_PAGE, LOST_CONNECTION } from './lobby.js';
 
 const PROD = { protocol: 'https:', hostname: 'playwotm.com', host: 'playwotm.com', search: '' };
@@ -369,4 +369,130 @@ test('the country read ends at once when it is aborted, even if the fetch ignore
   const t0 = Date.now();
   assert.equal(await read, '');
   assert.ok(Date.now() - t0 < 1000);
+});
+
+// ---- the game's match socket: its own open timeout and one retry on the other path (MatchSocket) ----
+
+// WebSockets the test opens, errors or closes by hand (`opened`, `failed`), recording what the page did with them
+function manualSockets() {
+  const made = [];
+  class ManualWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.sent = [];
+      this.closed = false;
+      this.readyState = 0;
+      made.push(this);
+    }
+    opened() { this.readyState = 1; this.onopen?.({}); }
+    failed() { this.readyState = 3; this.onerror?.({}); this.onclose?.({ code: 1006, wasClean: false }); }
+    send(data) { this.sent.push(data); }
+    close() { this.closed = true; this.readyState = 3; }
+  }
+  return { ManualWebSocket, made };
+}
+const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, ms = 2000) {
+  for (const end = Date.now() + ms; !cond() && Date.now() < end;) await settle(2);
+}
+
+function matchSocket({ alternate = 'wss://playwotm.com/match', timeoutMs = 40 } = {}) {
+  const s = manualSockets();
+  const lines = [], fellBack = [];
+  const ws = openMatchSocket('wss://ws.playwotm.com/match', { alternate, WebSocketCtor: s.ManualWebSocket, timeoutMs, log: (t) => lines.push(t),
+    onFellBack: (url) => fellBack.push(url) });
+  const events = [];
+  ws.onopen = () => events.push('open');
+  ws.onmessage = (e) => events.push(`message ${e.data}`);
+  ws.onclose = (e) => events.push(`close ${e.code}`);
+  ws.onerror = () => events.push('error');
+  return { ws, made: s.made, lines, fellBack, events };
+}
+
+test('MatchSocket: a first socket that opens in time is the socket, as before: no second one, its events and sends go straight through', async () => {
+  const m = matchSocket();
+  m.ws.binaryType = 'arraybuffer';
+  assert.equal(m.made.length, 1);
+  assert.equal(m.made[0].url, 'wss://ws.playwotm.com/match');
+  assert.equal(m.made[0].binaryType, 'arraybuffer');
+  assert.equal(m.ws.readyState, 0);
+  m.made[0].opened();
+  assert.equal(m.ws.readyState, 1);
+  m.ws.send('join');
+  m.made[0].onmessage({ data: 'welcome' });
+  await settle(120);   // well past the timeout: nothing more happens to an open socket
+  assert.equal(m.made.length, 1);
+  assert.deepEqual(m.made[0].sent, ['join']);
+  m.made[0].onclose({ code: 1000, wasClean: true });
+  assert.deepEqual(m.events, ['open', 'message welcome', 'close 1000']);
+  assert.deepEqual(m.fellBack, []);
+  assert.match(m.lines[0], /^\[net\] match connection: trying wss:\/\/ws\.playwotm\.com\/match \(1 of 2\)$/);
+  assert.match(m.lines[1], /^\[net\] match connection: open on wss:\/\/ws\.playwotm\.com\/match after \d+ ms$/);
+});
+
+test('MatchSocket: a first socket that does not open within the timeout is dropped and the other path is tried once', async () => {
+  const m = matchSocket();
+  await until(() => m.made.length === 2);
+  assert.equal(m.made.length, 2);
+  assert.equal(m.made[0].closed, true);
+  assert.equal(m.made[1].url, 'wss://playwotm.com/match');
+  m.made[0].onopen?.({});   // a late open of the dropped socket is nobody's
+  assert.deepEqual(m.events, []);
+  m.made[1].opened();
+  assert.deepEqual(m.events, ['open']);
+  m.ws.send('join');
+  assert.deepEqual(m.made[0].sent, []);   // the Join only ever goes on the socket that opened: one member, one seat
+  assert.deepEqual(m.made[1].sent, ['join']);
+  assert.deepEqual(m.fellBack, ['wss://playwotm.com/match']);
+  assert.ok(m.lines.some((l) => /^\[net\] match connection: wss:\/\/ws\.playwotm\.com\/match did not open within \d+ ms; trying wss:\/\/playwotm\.com\/match \(2 of 2\)$/.test(l)), m.lines.join('\n'));
+  assert.ok(m.lines.some((l) => /^\[net\] match connection: open on wss:\/\/playwotm\.com\/match after \d+ ms$/.test(l)));
+});
+
+test('MatchSocket: a first socket that fails at once goes to the other path at once, without waiting for the timeout', async () => {
+  const m = matchSocket({ timeoutMs: 5000 });
+  m.made[0].failed();
+  assert.equal(m.made.length, 2);
+  assert.deepEqual(m.events, []);   // the game does not hear about the first path
+  m.made[1].opened();
+  assert.deepEqual(m.events, ['open']);
+  assert.ok(m.lines.some((l) => /did not open \(closed\); trying wss:\/\/playwotm\.com\/match \(2 of 2\)$/.test(l)), m.lines.join('\n'));
+});
+
+test('MatchSocket: when the other path does not open either the game hears one close, in its own timeout, instead of waiting for the server to give up', async () => {
+  const m = matchSocket();
+  await settle(250);
+  assert.equal(m.made.length, 2);
+  assert.equal(m.made[1].closed, true);
+  assert.deepEqual(m.events, ['error', 'close 1006']);   // as a WebSocket that fails: an error, then its close
+  assert.equal(m.ws.readyState, 3);
+  assert.ok(m.lines.some((l) => /^\[net\] match connection: wss:\/\/playwotm\.com\/match did not open within \d+ ms; no path left$/.test(l)), m.lines.join('\n'));
+});
+
+test('MatchSocket: with no other path the one socket is left as it was, with no timeout of its own', async () => {
+  const m = matchSocket({ alternate: '' });
+  await settle(150);
+  assert.equal(m.made.length, 1);
+  assert.equal(m.made[0].closed, false);
+  assert.deepEqual(m.events, []);
+  m.made[0].opened();
+  assert.deepEqual(m.events, ['open']);
+});
+
+test('MatchSocket: the game closing the socket while the first path is still trying ends it: no retry afterwards', async () => {
+  const m = matchSocket();
+  m.ws.close();
+  await settle(120);
+  assert.equal(m.made.length, 1);
+  assert.equal(m.made[0].closed, true);
+  assert.deepEqual(m.events, []);
+});
+
+test('ServerPath.alternate: the same path on the other host, or nothing when the page has one host only', () => {
+  const both = new ServerPath({ location: { ...PROD, search: '?path=direct' }, WebSocketCtor: class {}, fetchFn: trace('DE'), storage: memoryStorage() });
+  assert.equal(both.alternate('wss://ws.playwotm.com/match'), 'wss://playwotm.com/match');
+  assert.equal(both.alternate('wss://playwotm.com/match'), 'wss://ws.playwotm.com/match');
+  assert.equal(both.alternate('wss://elsewhere.example/match'), '');
+  const local = new ServerPath({ location: { protocol: 'http:', hostname: 'localhost', host: 'localhost:8080', search: '' }, WebSocketCtor: class {},
+    fetchFn: trace('DE'), storage: memoryStorage() });
+  assert.equal(local.alternate('ws://localhost:8080/match'), '');
 });
