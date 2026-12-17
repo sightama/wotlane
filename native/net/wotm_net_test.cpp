@@ -2513,20 +2513,28 @@ namespace
             static StallClock c;
             return c;
         }
-        // the stalled time so far, the stall going on now included (the thread may not have woken since)
+        // the stalled time so far, the stall going on now included (the thread may not have woken since), counted as the thread will
+        // count it on waking: it never steps back
         int64_t stalledMs() const
         {
-            const int64_t pending = nowMs() - lastMs_.load() - kLateMs;
-            return stalledMs_.load() + std::max<int64_t>(0, pending);
+            std::lock_guard<std::mutex> lk(mu_);
+            return stalledMs_ + stalledPart(nowMs() - lastMs_);
         }
         // when the last stall ended (nowMs), or 0 with none yet
-        int64_t lastStallEndMs() const { return lastStallEndMs_.load(); }
+        int64_t lastStallEndMs() const
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            return lastStallEndMs_;
+        }
         static int64_t nowMs()
         {
             return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
 
     private:
+        // of a gap between two wakes, the time the process could not run: past its tick, once it is more than kLateMs late
+        static int64_t stalledPart(int64_t gap) { return gap > kLateMs + kTickMs ? gap - kTickMs : 0; }
+
         StallClock()
         {
             lastMs_ = nowMs();
@@ -2534,19 +2542,22 @@ namespace
                 for (;;)
                 {
                     std::this_thread::sleep_for(std::chrono::milliseconds(kTickMs));
-                    const int64_t now = nowMs(), gap = now - lastMs_.load();
-                    if (gap > kLateMs + kTickMs)
+                    int64_t gap = 0;
                     {
-                        stalledMs_ += gap - kTickMs;
-                        lastStallEndMs_ = now;
-                        if (gap >= kSayMs)
-                            std::printf("  STALL this process did not run for %lld ms (in %s)\n", static_cast<long long>(gap), g_testName.load());
+                        std::lock_guard<std::mutex> lk(mu_);
+                        const int64_t now = nowMs();
+                        gap = now - lastMs_;
+                        if (stalledPart(gap) > 0)
+                            stalledMs_ += stalledPart(gap), lastStallEndMs_ = now;
+                        lastMs_ = now;
                     }
-                    lastMs_ = now;
+                    if (gap >= kSayMs)
+                        std::printf("  STALL this process did not run for %lld ms (in %s)\n", static_cast<long long>(gap), g_testName.load());
                 }
             }).detach();
         }
-        std::atomic<int64_t> lastMs_{0}, stalledMs_{0}, lastStallEndMs_{0};
+        mutable std::mutex mu_;
+        int64_t lastMs_ = 0, stalledMs_ = 0, lastStallEndMs_ = 0;   // (mu_) the last wake, the stalled time counted, the last stall's end
     };
 
     // A deadline `ms` from now that counts only the time this process could run: a stall moves it later by as long (a line the server,
