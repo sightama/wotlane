@@ -792,7 +792,8 @@ With `--server-clock`, a world fight whose members are all at wire level 6 runs 
   than a twentieth of an 8 s window's frames came late (none while its round trip rises: that part covers it), 2 frames over the path
   at most. Proposals count as slack only while the member's game keeps the sealed frames' pace (`clock::Pace`): not while its
   `clock_lag` is past its delay plus its window (a slow stage load, a hitch, a background tab), nor while it slips behind (the least
-  `clock_lag` of the last half second a frame or more above the least of the half second 3 s before: a game just under real time). No
+  `clock_lag` of the last half second a frame or more above the least of the half second 3 s before, or of the oldest half second of a
+  younger history from its first second on: a game just under real time, from the fight's first seconds). No
   delay helps either. After its delay changes, the member gets there a frame at a time (many seconds in a busy fight), and its
   `clock_lag` by the new delay reads off by the frames it has to go, so the slip starts over and is measured from the lag before the
   change until the lag 3 s back is there again. After a full 8 s whose 1st percentile of proposals came with more than a frame plus the margin to spare, as many
