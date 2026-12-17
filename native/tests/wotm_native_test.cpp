@@ -1158,6 +1158,70 @@ namespace
         fs::remove_all(dir);
     }
 
+    // a value the game's environment sets for this run (the page's light drawing for a slow device's match: WOTM_HZ=60,
+    // WOTM_RENDERSCALE=75; WOTM_MODIFIERS offline) applies to the run and is never saved: a later save keeps the player's own value,
+    // and a change the player makes to that same option is theirs and is saved (#543)
+    TEST(settings_from_the_environment_apply_to_the_run_and_are_not_saved)
+    {
+        namespace st = wotm::settings;
+        namespace fs = std::filesystem;
+        CHECK(std::string(st::kEnv[st::Rate]) == "WOTM_HZ" && std::string(st::kEnv[st::RenderScale]) == "WOTM_RENDERSCALE");
+        int before[st::kKeys];
+        for (int k = 0; k < st::kKeys; ++k)
+            before[k] = st::g_val[k].load();
+        auto env = [](const char *k, const char *v) {
+#ifdef _WIN32
+            _putenv_s(k, v ? v : "");
+#else
+            v ? setenv(k, v, 1) : unsetenv(k);
+#endif
+        };
+        const fs::path dir = fs::temp_directory_path() / "wotm_test_settings_env_save";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        auto read = [&] {   // the stream closes before the next write and before remove_all (Windows deletes no open file)
+            std::ifstream f(dir / "settings.ini");
+            std::stringstream s;
+            s << f.rdbuf();
+            return "\n" + s.str();
+        };
+        auto has = [](const std::string &t, const std::string &line) { return t.find("\n" + line + "\n") != std::string::npos; };
+        std::ofstream(dir / "settings.ini", std::ios::trunc) << "SETTINGS_VERSION=1\nWOTM_HZ=120\nWOTM_RENDERSCALE=100\nWOTM_SUPERJUMP=0\n";
+        env("WOTM_SETTINGS", nullptr);
+        env("WOTM_NET", "127.0.0.1:7811");   // an online match on a slow device: the page gives the game its light drawing
+        env("WOTM_HZ", "60");
+        env("WOTM_RENDERSCALE", "75");
+        st::loadFrom(dir);
+        CHECK(st::get(st::Rate) == 60 && st::get(st::RenderScale) == 75);   // the run draws light
+        st::set(st::Display, st::get(st::Display) ? 0 : 1);   // an option changed during the match
+        std::string t = read();
+        CHECK(has(t, "WOTM_HZ=120") && has(t, "WOTM_RENDERSCALE=100"));
+        st::set(st::Rate, 30);   // the player picks the rate itself: that one is theirs
+        t = read();
+        CHECK(has(t, "WOTM_HZ=30") && has(t, "WOTM_RENDERSCALE=100") && st::get(st::Rate) == 30);
+        env("WOTM_NET", nullptr);
+        env("WOTM_HZ", nullptr);
+        env("WOTM_RENDERSCALE", nullptr);
+        st::g_netProfile.store(false);
+        st::g_netMods.store(0);
+
+        env("WOTM_MODIFIERS", "jump");   // offline, the launcher's or a test's modifiers for this run
+        st::loadFrom(dir);
+        CHECK(st::get(st::SuperJump) == 1);
+        st::set(st::Display, st::get(st::Display) ? 0 : 1);
+        CHECK(has(read(), "WOTM_SUPERJUMP=0"));
+        env("WOTM_MODIFIERS", nullptr);
+        st::g_envMods.store(0);
+        env("WOTM_SETTINGS", "0");   // a load with no file and no environment: nothing of this test stays for the next one
+        st::loadFrom(dir);
+        env("WOTM_SETTINGS", nullptr);
+        st::g_path.clear();
+        st::g_pathPending = false;
+        for (int k = 0; k < st::kKeys; ++k)
+            st::g_val[k].store(before[k]);
+        fs::remove_all(dir);
+    }
+
     // Wide HUD (FEATURES tab): the HUD at the edges of a wide window, on by default; off keeps the game's 4:3 placement. Drawing only, so
     // never forced by the network profile
     TEST(wide_hud_setting_defaults_on_and_is_per_pc)
