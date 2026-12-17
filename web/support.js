@@ -15,8 +15,9 @@ function supportProblem({ chromium, firefox, safari, jspi, isolated, ios }) {
   return null;
 }
 
-// the disc and the save folder read without blocking the main thread (native/wotm_webdisc.cpp, wotm_websave.cpp) everywhere but
-// Chromium, whose workers' fetches and OPFS calls go on while the main thread waits (WASMFS's fetch and OPFS backends, the proven path)
+// the save folder kept without blocking the main thread (native/wotm_websave.cpp) and the whole-game prefetch one chunk at a time,
+// everywhere but Chromium, whose workers' OPFS calls go on while the main thread waits (WASMFS's OPFS backend). The disc reads in
+// ranges in every browser (boot.js)
 function mainThreadFiles({ chromium }) {
   return !chromium;
 }
