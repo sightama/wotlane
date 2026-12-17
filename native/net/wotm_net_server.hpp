@@ -488,6 +488,9 @@ namespace wotm_net
             // the frames every member has hashed that wait for the copy's hash, and since when (the oldest one's wait is the copy's lag)
             std::map<uint32_t, Clock::time_point> refereeWaits;
             bool rejudge = false;   // the copy left the fight outside checkHashes: the frames that waited for it are judged on the next tick
+            // the members being repaired wait for the late copy's state (no member can send it): the transfer begins on the tick the copy
+            // caught up, or left (ServerConfig::copyStallKeepsSeats)
+            bool transferWaitsForCopy = false;
             // since the last diagnostics line: how long the frames every member had hashed waited for the copy's (event=copy_view)
             struct CopyWait
             {

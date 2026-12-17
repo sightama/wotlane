@@ -1202,10 +1202,11 @@ namespace wotm_net
         const Clock::time_point now = Clock::now();
         const bool seated = std::any_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot; });
         // seated joiners with no member left to check them against are the fight's players now: trusted, as a lone member is, so one
-        // of them can send its state to the next joiner
+        // of them can send its state to the next joiner (not one being repaired while the copy is there: the copy's state is its way back)
+        const bool copy = refereeOf(m) != nullptr;
         if (std::none_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot && !s.joiner; }))
             for (Slot &s : m.slots)
-                if (s.joiner && !s.bot && !s.gone)
+                if (s.joiner && !s.bot && !s.gone && !(s.repairing && copy))
                 {
                     s.joiner = false;
                     s.repairing = false, s.loadBy = {};
@@ -1626,6 +1627,15 @@ namespace wotm_net
         if (picked.empty())   // every member is past the clock's limit (slow devices, an upload just ended): one of them rather than nobody
             if (const int d = pickDonor(m, picked, true); d >= 0)
                 picked.push_back(d);
+        // members being repaired with the copy's state while it is late (a returning copy upheld against a lone member): its state, once it
+        // caught up
+        const bool repairsOnly = std::all_of(waiting.begin(), waiting.end(), [](const Slot *s) { return s->repairing; });
+        if (picked.empty() && repairsOnly && m.refereeLate && refereeOf(m) && refereeOf(m)->peer)
+        {
+            m.transferWaitsForCopy = true;
+            log("lobby %s: the state for %zu member(s) being repaired waits for the server's copy to catch up", l.code.c_str(), waiting.size());
+            return;
+        }
         if (picked.empty())
         {
             log("lobby %s: no member can send the fight's state to %zu joiner(s)", l.code.c_str(), waiting.size());
@@ -4088,6 +4098,13 @@ namespace wotm_net
                 l.match->rejudge = false;
                 checkHashes(*l.match);
             }
+        for (Lobby &l : lobbies_)   // a state that waited for the late copy: the copy caught up (it sends it) or left (a member, or nobody)
+            if (l.match && l.match->transferWaitsForCopy && (!l.match->refereeLate || !refereeOf(*l.match)))
+            {
+                l.match->transferWaitsForCopy = false;
+                if (!l.match->transfer.active)
+                    beginTransfer(*l.match);
+            }
         for (Lobby &l : lobbies_)   // a copy whose process ended in the middle of its fight is out of it at once
             if (l.match && l.match->copy && !l.match->copy->running())
             {
@@ -4404,8 +4421,8 @@ namespace wotm_net
                                 if (held == m->lateHolders.end() || held->second.size() >= 2u)
                                     return dropReferee(*m, "its state differs from the fight's (frame " + std::to_string(h.frame) + ")", h.frame);
                                 room->second = h.hash;
-                                for (const int si : held->second)
-                                    if (!m->slots[static_cast<size_t>(si)].gone)
+                                for (const int si : held->second)   // (one being repaired already gets the copy's state)
+                                    if (!m->slots[static_cast<size_t>(si)].gone && !m->slots[static_cast<size_t>(si)].repairing)
                                     {
                                         log("lobby %s: the server's copy, back from late, differs from %s alone on frame %u: the copy's state stands",
                                             l.code.c_str(), m->slots[static_cast<size_t>(si)].name.c_str(), h.frame);

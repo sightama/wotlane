@@ -13966,8 +13966,8 @@ namespace
 
     // a late copy that comes back with a state that differs from frames the members judged without it: two members or more that agreed
     // on those frames are right and the copy is out; one alone is not corroborated, and the copy (it refereed the room before) stays
-    // and the member is out
-    std::string lateCopyMeetsADivergedRoom(int divergedMembers)
+    // and the member is out, or repaired with the copy's state when its client can take it (`repairable`: HELLO repair=1)
+    std::string lateCopyMeetsADivergedRoom(int divergedMembers, bool repairable = false)
     {
         const fs::path dir = tempDir("copylatediverged");
         CopyStarts starts;
@@ -13979,7 +13979,7 @@ namespace
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
         const std::vector<std::string> names = divergedMembers == 1 ? std::vector<std::string>{"Ana"} : std::vector<std::string>{"Ana", "Bia"};
-        auto ms = startWorldMembers(cfg, names, lines);
+        auto ms = startWorldMembers(cfg, names, lines, {}, true, {repairable ? "repair=1" : ""});
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return copy->frame > 60; }));
         copy->halt();
@@ -13992,8 +13992,10 @@ namespace
         copy->pace = std::chrono::milliseconds(1);
         copy->play();
         CHECK(waitFor([&] { return readDiagDir(dir).find("event=sim_gone") != std::string::npos ||
+                                   readDiagDir(dir).find("event=repair ") != std::string::npos ||
                                    ms[0]->client.status() != MatchClient::Status::Running; }, 15000));
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        // the copy's later hashes of the frames judged without it differ too (it catches up within this)
+        std::this_thread::sleep_for(std::chrono::milliseconds(repairable ? 1500 : 300));
         return readDiagDir(dir);
     }
 
@@ -14002,6 +14004,17 @@ namespace
         const std::string diag = lateCopyMeetsADivergedRoom(1);
         CHECK(diag.find("event=sim_upheld") != std::string::npos && diag.find("event=desync_out player=Ana") != std::string::npos);
         CHECK(diag.find("why=its") == std::string::npos);   // (the copy leaves only with the fight, Ana its last member)
+    }
+
+    // a lone member its client can repair is repaired once, with the copy's state once the copy caught up (a late copy donates nothing),
+    // and the copy's next hashes that differ from it (its state is on its way) take it out no more
+    TEST(copy_stall_returning_copy_repairs_a_lone_diverged_member)
+    {
+        const std::string diag = lateCopyMeetsADivergedRoom(1, true);
+        CHECK(diag.find("event=sim_upheld") != std::string::npos && diag.find("event=repair player=Ana") != std::string::npos);
+        CHECK(diag.find("event=drop_in_state_asked donors=(server)") != std::string::npos);
+        CHECK(diag.find("event=desync_out") == std::string::npos && diag.find("why=its") == std::string::npos);
+        CHECK(diag.find("event=left player=Ana") == std::string::npos);
     }
 
     TEST(copy_stall_returning_copy_is_out_against_two_members_that_agree)

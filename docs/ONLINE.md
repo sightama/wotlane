@@ -643,7 +643,8 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   frames are judged by the members, it is asked for no state, and it keeps drawing for the thin seats; its hashes of the frames judged
   meanwhile are checked against the room's: where two members or more held the room's hash, one that differs takes the copy out; where
   one member alone did, the copy's state stands (it refereed the room before it was late) and that member is the one out, repaired if
-  it can be (`event=sim_upheld`). One within `kCopyCaughtUpFrames` of the newest judged frame means it caught up: it referees again
+  it can be (`event=sim_upheld`): once, with the copy's state once the copy caught up (no member can send it: the state waits), and the
+  copy's later hashes that differ from that member take it out no more. One within `kCopyCaughtUpFrames` of the newest judged frame means it caught up: it referees again
   (`event=sim_caught_up`). Late for `copyLostMs` (20 s) it is out. Meanwhile a joiner that runs the game joins with a member's state, not
   on the late copy's stream (no stream-first seat). When it leaves, the seats
   whose game runs stay: a stream-first joiner and a demoted member run the game from their Promote as with the copy, and one that has
