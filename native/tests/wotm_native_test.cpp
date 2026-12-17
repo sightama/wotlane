@@ -1744,6 +1744,31 @@ namespace
         CHECK(joiner.st.load(got) && joiner.sameAs(a));
     }
 
+    // a joiner whose own download of a held stream is not done yet rebuilds the state at once: the stream is named by its place in the
+    // first frame, which both PCs hold alike, not by its samples, and the joiner's buffer fills in place as the loader goes on (a stream's
+    // samples are what it sounds like, never game state)
+    TEST(dropin_state_rebuilds_while_the_joiners_stream_still_loads)
+    {
+        DropInPc donor, joiner;
+        auto joinerBytes = std::make_shared<std::vector<uint8_t>>(5000, 0);   // the joiner's loader has not filled it yet
+        joiner.stream = joinerBytes;
+        rb::Snapshot donorBase, joinerBase, now;
+        donor.st.save(donorBase, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+        donor.ctx[10] = 7;
+        donor.st.save(now, 900);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, baseline);
+        CHECK(data.size() < 600u);   // the stream is held: it does not travel
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && joiner.st.load(got));
+        CHECK(joiner.stream.get() == joinerBytes.get());   // its own buffer, still loading
+        std::fill(joinerBytes->begin(), joinerBytes->end(), 9);   // the loader finishes
+        CHECK(joiner.sameAs(donor));
+    }
+
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
     TEST(dropin_state_carries_pages_outside_the_baseline_ranges)
     {

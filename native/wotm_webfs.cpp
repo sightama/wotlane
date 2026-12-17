@@ -161,8 +161,8 @@ extern "C"
 
 void wotmWebMount()
 {
-    // WOTM_DISC_SIZES (the page sets it where a worker's fetch stalls while the main thread waits: Firefox): range reads that
-    // never block the main thread (wotm_webdisc.cpp). Otherwise the WASMFS fetch backend
+    // WOTM_DISC_SIZES (the page sets it in every browser, web/boot.js discFiles): range reads that never block the main thread
+    // (wotm_webdisc.cpp). Without it (the page could not read the sizes) the WASMFS fetch backend
     uint64_t sizes[2] = {};
     if (wotm::discchunks::parseSizes(std::getenv("WOTM_DISC_SIZES"), kDiscFiles, 2, sizes))
     {

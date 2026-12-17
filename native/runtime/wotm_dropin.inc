@@ -323,7 +323,7 @@ namespace wotm_dropin
             bool got = false;
             wotm_net::StateWaitWatch waitWatch;
             waitWatch.reset(0.0, wotm_sync::g_net->snapshotBytesReceived());
-            while (!(got = got || wotm_sync::g_net->snapshot(bytes, stateFrame)) || !wotmSoundStreamsLoaded())
+            while (!(got = got || wotm_sync::g_net->snapshot(bytes, stateFrame)))
             {
                 if (wotm_sync::stopRequested())
                     return;
@@ -433,12 +433,12 @@ namespace wotm_dropin
         std::vector<uint8_t> bytes;
         uint32_t frame = 0;
         const auto t0 = clk::now();
-        // the state's streams match this PC's own by the hash of all their samples: its downloads finish first (polled: in the browser
-        // this is the main thread, which must not block on the sound engine's loader)
+        // the state names the streams this PC's first frame held by their place there (wotm_dropin.hpp), so it is rebuilt while their samples
+        // still load: the music is only what the fight sounds like
         bool got = false;   // the state, copied once
         wotm_net::StateWaitWatch waitWatch;
         waitWatch.reset(0.0, wotm_sync::g_net->snapshotBytesReceived());
-        while (!(got = got || wotm_sync::g_net->snapshot(bytes, frame)) || !wotmSoundStreamsLoaded())
+        while (!(got = got || wotm_sync::g_net->snapshot(bytes, frame)))
         {
             if (wotm_sync::stopRequested())
                 return;
@@ -793,7 +793,7 @@ namespace wotm_dropin
             {
                 std::vector<uint8_t> snapBytes;
                 uint32_t snapFrame = 0;
-                const bool snapReady = wotmSoundStreamsLoaded() && wotm_sync::g_net->snapshot(snapBytes, snapFrame);
+                const bool snapReady = wotm_sync::g_net->snapshot(snapBytes, snapFrame);
                 const auto rev = g_repairWatch.poll(repAt, snapReady, ms(g_firstFrameAt, clk::now()), wotm_sync::g_net->snapshotBytesReceived());
                 if (rev == wotm_net::RepairWatch::Event::Wait)
                 {
