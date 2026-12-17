@@ -610,6 +610,36 @@ namespace
         CHECK(!drop.keeping(t0 + ms(t - 33), 8, 0));
     }
 
+    // a slip shows before the history holds a kSpan: from the fight's first seconds (the history starts at the warmup) and from just
+    // after a change of delay (it starts over), measured over the history there is once it holds two kRecent. A game that slows down
+    // there is late within half a second, so waiting for a full kSpan would count those proposals as slack
+    TEST(clock_pace_sees_a_slip_before_its_history_holds_a_span)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Pace start, steady, jitter, young, changed;
+        for (int t = 0; t <= 2475; t += 33)
+        {
+            start.add(t0 + ms(t), t < 1000 ? 1 : 1 + (t - 1000) / 500);   // a second at its pace, then a frame of slip every half second
+            steady.add(t0 + ms(t), 1);
+            jitter.add(t0 + ms(t), (t / 33) % 4 == 3 ? 3 : 1);
+        }
+        CHECK(!start.keeping(t0 + ms(2475), 8, 0));
+        CHECK(steady.keeping(t0 + ms(2475), 8, 0));
+        CHECK(jitter.keeping(t0 + ms(2475), 8, 0));
+        for (int t = 0; t <= 900; t += 33)   // under two kRecent: too young to measure, and within its delay
+            young.add(t0 + ms(t), 1 + t / 300);
+        CHECK(young.keeping(t0 + ms(900), 8, 0));
+
+        for (int t = 0; t <= 4000; t += 33)
+            changed.add(t0 + ms(t), 1);
+        changed.restart(t0 + ms(4000));   // a rise of its delay it already got to: the lag reads as before
+        for (int t = 4033; t <= 6475; t += 33)
+            changed.add(t0 + ms(t), t < 5000 ? 1 : 1 + (t - 5000) / 500);
+        CHECK(!changed.keeping(t0 + ms(6475), 8, 0));
+    }
+
     // the fall goes by the window's 1st percentile of slack, not its least: one late outlier in a window of early proposals (a phone's
     // network hiccup) no longer holds a delay that a burst raised
     TEST(clock_slack_lowers_past_one_outlier_in_the_window)
@@ -7801,6 +7831,7 @@ namespace
         MatchClient client;
         std::vector<uint8_t> state;
         std::chrono::milliseconds pace{5};
+        std::chrono::milliseconds period{0};   // nonzero: a frame every this long from play() on, in place of `pace` (a game at a fixed rate)
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
         // a slow uplink that the upload fills: its game sends nothing (no proposals) for this long before the state goes, as a page's
         // inputs wait behind the state's bytes on its one connection
@@ -7855,6 +7886,8 @@ namespace
                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 };
                 bool tookOver = false;
+                const auto started = std::chrono::steady_clock::now();
+                uint32_t paced = 0;
                 bool wasCatchingUp = true;   // a joiner starts behind: its first time out of catching up says ready
                 if (joiner)
                 {
@@ -7920,7 +7953,9 @@ namespace
                         tookOver = true;
                         pauseFor(takeoverDelay);
                     }
-                    if (!catchingUp)
+                    if (!catchingUp && period.count() > 0)
+                        std::this_thread::sleep_until(started + period * ++paced);
+                    else if (!catchingUp)
                         std::this_thread::sleep_for(pace);
                 }
             });
@@ -11500,6 +11535,37 @@ namespace
         bia->play();
         uint32_t most = before;
         for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip, past the frames its delay had to spare
+        {
+            most = std::max(most, bia->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most == before);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // the same slip in the fight's first seconds, half a second past the warmup (the server's history of her lag is that young), at an
+    // exact rate (a frame every 35 ms against 33.3: 95%, a frame of slip every 0.7 s), so her lag passes through the frames where her
+    // proposals are late but she is not yet behind while that history is still short. The server sees the slip on the history it has, so
+    // her delay still does not move
+    TEST(clock_game_slowing_in_the_first_seconds_raises_no_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return bia->frame > 45; }, 15000));   // the warmup is every member's first second (30 frames and the delay)
+        const uint32_t before = bia->client.delayTarget();
+        bia->halt();
+        bia->stop = false;
+        bia->period = std::chrono::milliseconds(35);
+        bia->play();
+        uint32_t most = before;
+        for (int k = 0; k < 400; ++k)   // 8 s: about 11 frames of slip
         {
             most = std::max(most, bia->client.delayTarget());
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
