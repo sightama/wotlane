@@ -132,7 +132,7 @@ namespace wotm_net
         // minimum interval between Promote{kNoFrame} fresh-state requests from a demoted seat (~25 s; client pauses 30 s between retries)
         int promoteStateCooldownMs = 25000;
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
-        int wsCloseGraceMs = 2000;              // how long a refused/closing WebSocket drains peer bytes before hard close (avoids TCP RST on Windows)
+        int wsCloseGraceMs = 2000;              // how long a refused/closing WebSocket, or refused TCP connection, drains peer bytes before hard close (avoids TCP RST)
         // spectators (docs/ONLINE.md "Watching a fight"): at most this many watchers per lobby; a watcher's inputs are relayed only once
         // they are spectateDelayMs old (0: as they arrive); a watcher whose acks fall watchBehindMs of frames behind the newest input
         // is dropped, so it never pins the input history; the last agreed state is kept stateCacheMs for the next watcher

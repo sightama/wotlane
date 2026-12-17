@@ -53,7 +53,8 @@ the README says how).
    Players create the lobbies themselves from the launcher (up to 16 at a time, `--lobbies N` to change; `--players 2..8` per lobby, 8 by default;
    `--spectators N` watchers per lobby, 8 by default, and `--spectate-delay <seconds>` to show them the fight late, see "Watching a fight").
    The server holds at most 300 connections, 16 from one address (a send it can't get out yet waits in the connection, up to 256 KB);
-   past that a new one gets `ERROR server-busy`.
+   past that a new one gets `ERROR server-busy`. A refused connection, a lobby's or a copy host's, is not closed at once: the server sends
+   the line, shuts its writing half and reads what the client still sends until it closes, or 2 s, so the line is not lost to a reset.
 3. The first time, Windows Firewall asks about `wotm_server.exe`: allow it on private networks (and public if your network is marked
    public).
 4. If UPnP did not open the port, let your friends reach it, one of:
@@ -367,7 +368,8 @@ from before it), so the wire changes only by adding, and every addition is negot
   seat retrying promotion after a pause on the stream may send `Promote{kNoFrame}` (`0xFFFFFFFF`, `MatchClient::requestPromoteState`) to
   ask the copy for a fresh state instead of resuming 30 s+ behind: accepted only from seats with `demotedAt` set (never from a
   never-demoted stream-first joiner), at most once per `promoteStateCooldownMs` (25 s) and `kMaxPromoteStateRetries` (10) times per
-  demotion, and it shares any active incomplete transfer rather than restarting other waiters' downloads. An older server ignores
+  demotion, and it shares any active incomplete transfer rather than restarting other waiters' downloads. When that transfer fails (no
+  donor sends the state) the request goes with it: the seat keeps its own state and is not sent the next one, made for someone else. An older server ignores
   `Promote{kNoFrame}` (its frame looks past the seal), so a newer client against an older server waits out `StateWaitWatch` (25 s) and
   stays on the stream.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
