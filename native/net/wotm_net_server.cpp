@@ -3869,12 +3869,13 @@ namespace wotm_net
     }
 
     bool Server::bigMapFight(const Lobby &l) const { return wotm::worldstages::isBigMap(bigMapList_, l.stage); }
+    bool Server::copyCanStart() const { return cfg_.simStart || !cfg_.simExe.empty() || copyHost_ >= 0; }
 
     bool Server::thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight, bool bigMap)
     {
         // a device that only draws, or one that runs the game and joins a fight in progress on the stream first (on a big map, at the
-        // start too: it stays on the stream)
-        const bool streamFirst = (midFight || bigMap) && c.promote && c.wire >= proto::kWireStreamFirst;
+        // start too, when a copy can start to draw it: it stays on the stream; with none, as off a big map, it keeps its game)
+        const bool streamFirst = (midFight || (bigMap && copyCanStart())) && c.promote && c.wire >= proto::kWireStreamFirst;
         return (c.thin || streamFirst) && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
                seat < static_cast<size_t>(c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte) &&
                (!midFight || refereeOf(m));

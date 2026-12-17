@@ -13386,6 +13386,25 @@ namespace
         const auto match = worldMatch(a);
         CHECK(match.at("bigmap") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("promote"));
     }
+    // ...but only when a copy can start to draw the fight: with the copy on a copy host and none connected (the VM asleep or booting), a
+    // thin page would be taken out at frame 0 with the copy's failure, so the stream-first member keeps its game, as off a big map
+    TEST(stream_first_member_keeps_its_game_on_a_big_map_with_no_copy_to_start)
+    {
+        const fs::path dir = tempDir("bigmapnocopy");
+        ServerConfig cfg = hostedCopyConfig(dir);   // the copy only from a copy host: none here
+        cfg.serverClock = true;
+        cfg.thinStream = true;
+        cfg.worldStages = "1,4";   // starts on 1, the big map
+        cfg.bigMapStages = "1";
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "promote=1 demote=1 ram=128") == "JOINED WRLD");
+        auto ana = playWorldMember(cfg, a, fight);
+        CHECK(fight.at("bigmap") == "1" && !fight.count("thin"));
+        CHECK(waitFor([&] { return ana->frame > 100; }, 15000));   // the fight runs
+        CHECK(!ana->failed);
+    }
 
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
     // being sealed when it came: its inputs then start at the state's frame, so its game can run from there

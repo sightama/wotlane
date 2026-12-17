@@ -789,6 +789,7 @@ namespace wotm_net
         // (proto::kSceneSeats)
         bool thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight, bool bigMap);
         bool bigMapFight(const Lobby &l) const;   // the lobby's stage is one of --bigmap-stages
+        bool copyCanStart() const;   // a copy of a fight can start now: in a process here (--sim-exe, or a test's simStart) or on a connected copy host
         // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too
         void dropThinPlayers(Match &m, const std::string &why);
         // the thin spectators' and thin players' frames of the copy's drawing, a part at a time as each one's connection takes them

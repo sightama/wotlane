@@ -479,7 +479,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   thin player, at the fight's start and mid-fight, and never promotes it (MATCH `thin=1`, no `promote=1`), because a page's own game
   falls behind a big map's fight (`node tools/browser_mp_test/bigmap_join.mjs --mods <folder> --join thin|stream` measures both
   joins; `docs/investigacoes/2026-12-16/bigmap-join/README.md`). A client that did not ask for the stream (a native member without
-  `--stream-first`) keeps playing its own game. The copy sends a signature of its loaded level with each frame, and a thin client whose level differs draws nothing.
+  `--stream-first`) keeps playing its own game, and so does a stream-first member at the start when no copy can start to draw the fight
+  (no `--sim-exe` and no copy host connected: the copy VM asleep or booting). The fight on a big map then rests on the copy: a copy
+  that leaves mid-fight takes those thin pages out with it ("the server could not draw this fight"). The copy sends a signature of its loaded level with each frame, and a thin client whose level differs draws nothing.
   `node tools/browser_mp_test/bigmap_thin_page.mjs --mods <folder> [--browser firefox]` checks it end to end. Design and measurements:
   `docs/investigacoes/2026-12-16/supermap-thin-client/README.md`. `node tools/browser_mp_test/bigmap_world.mjs --mods <folder>` runs a
   whole big-map world: a native and two browser 128 MB thin players, a 64 MB page refused and then let in once the world moves off the

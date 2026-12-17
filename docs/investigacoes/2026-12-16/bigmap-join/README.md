@@ -51,11 +51,15 @@ What it shows:
 On a big-map stage (`--bigmap-stages`) the server seats a client that asked to join on the stream first (HELLO `promote=1`, the
 page's default) as a thin player and never promotes it: MATCH `thin=1`, no `promote=1`. This holds mid-fight (`Server::reserveSeat`)
 and at the fight's start (`Server::startMatch`), where a stream-first member used to start as a full member.
-- **Server:** `Server::thinPlayerFor` takes `bigMap` (`Server::bigMapFight`); a joiner's `s.promote` stays false on one.
+- **Server:** `Server::thinPlayerFor` takes `bigMap` (`Server::bigMapFight`); a joiner's `s.promote` stays false on one. At the start
+  the rule holds only when a copy can start (`Server::copyCanStart`: `--sim-exe` or a connected copy host). With none (the copy VM
+  asleep or booting) a thin page would be taken out at frame 0 by the copy's failure, so the member keeps its game as before. A copy
+  that leaves mid-fight takes the thin pages out with it, where before they had been promoted.
 - **Clients:** a client that did not ask for the stream keeps its game: a native member without `--stream-first`, or a page opened
   with `?WOTM_STREAMFIRST=0`. The page needs no change, since a MATCH `thin=1` without `promote=1` already runs it as a thin player
   with no catch-up and no repair (`web/lobby.js` `matchEnv`).
-- **Tests:** `stream_first_joiner_stays_thin_on_a_big_map` and `stream_first_member_starts_thin_on_a_big_map` (`native/net`), and the
+- **Tests:** `stream_first_joiner_stays_thin_on_a_big_map`, `stream_first_member_starts_thin_on_a_big_map` and
+  `stream_first_member_keeps_its_game_on_a_big_map_with_no_copy_to_start` (`native/net`), and the
   big-map case in `web/lobby.test.mjs`.
 
 ## Slow devices and phones on the 128 MB page
