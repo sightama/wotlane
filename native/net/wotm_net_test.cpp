@@ -11496,10 +11496,9 @@ namespace
         auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
         auto copy = playCopy(starts.wait());
         const uint32_t shared = ms[1]->client.delayTarget();
-        for (auto &m : ms)
-            m->play();
-        uint32_t least = shared;   // Ana's lowest target over the fight's first second (before the advice's own first second ends)
-        for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000); std::chrono::steady_clock::now() < until;)
+        // Ana's lowest target over 1.5 s before anyone plays: no first second, so no advice, only what the start gives
+        uint32_t least = shared;
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500); std::chrono::steady_clock::now() < until;)
         {
             least = std::min(least, ms[0]->client.delayTarget());
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
