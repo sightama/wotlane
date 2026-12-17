@@ -13966,8 +13966,10 @@ namespace
 
     // a late copy that comes back with a state that differs from frames the members judged without it: two members or more that agreed
     // on those frames are right and the copy is out; one alone is not corroborated, and the copy (it refereed the room before) stays
-    // and the member is out, or repaired with the copy's state when its client can take it (`repairable`: HELLO repair=1)
-    std::string lateCopyMeetsADivergedRoom(int divergedMembers, bool repairable = false)
+    // and the member is out, or repaired with the copy's state when its client can take it (`repairable`: HELLO repair=1).
+    // `copyPaceMs`: the copy comes back running a frame in that many ms, slower than the room (30 Hz), so it never catches up and is
+    // lost after copyLostMs (15 s here); 0: it comes back unpaced and catches up
+    std::string lateCopyMeetsADivergedRoom(int divergedMembers, bool repairable = false, int copyPaceMs = 0)
     {
         const fs::path dir = tempDir("copylatediverged");
         CopyStarts starts;
@@ -13976,6 +13978,8 @@ namespace
         cfg.copyBehindMs = 1000;
         cfg.copyStallKeepsSeats = true;
         cfg.worldStartWaitMs = 600;
+        if (copyPaceMs > 0)
+            cfg.copyLostMs = 15000;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
         const std::vector<std::string> names = divergedMembers == 1 ? std::vector<std::string>{"Ana"} : std::vector<std::string>{"Ana", "Bia"};
@@ -13989,8 +13993,15 @@ namespace
             m->wrongFrom = from;   // the members' state goes wrong alike while the copy is late
         CHECK(waitFor([&] { return ms[0]->frame > from + 4u * WorldMember::kHashEvery; }, 10000));
         copy->stop = false;
-        copy->pace = std::chrono::milliseconds(1);
+        copy->pace = std::chrono::milliseconds(copyPaceMs > 0 ? copyPaceMs : 1);
         copy->play();
+        if (copyPaceMs > 0)   // the copy upheld once, then lost: the member being repaired plays on
+        {
+            CHECK(waitFor([&] { return readDiagDir(dir).find("event=sim_gone") != std::string::npos; }, 30000));
+            CHECK(readDiagDir(dir).find("why=behind") != std::string::npos);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            return readDiagDir(dir);
+        }
         CHECK(waitFor([&] { return readDiagDir(dir).find("event=sim_gone") != std::string::npos ||
                                    readDiagDir(dir).find("event=repair ") != std::string::npos ||
                                    ms[0]->client.status() != MatchClient::Status::Running; }, 15000));
@@ -14015,6 +14026,15 @@ namespace
         CHECK(diag.find("event=drop_in_state_asked donors=(server)") != std::string::npos);
         CHECK(diag.find("event=desync_out") == std::string::npos && diag.find("why=its") == std::string::npos);
         CHECK(diag.find("event=left player=Ana") == std::string::npos);
+    }
+
+    // a copy lost (copyLostMs) while a lone member's repair waits for its state leaves that member playing on with its own state: nobody
+    // can send it one, and the copy that said it differs is gone
+    TEST(copy_stall_member_waiting_for_a_lost_copys_state_plays_on)
+    {
+        const std::string diag = lateCopyMeetsADivergedRoom(1, true, 40);
+        CHECK(diag.find("event=sim_upheld") != std::string::npos && diag.find("event=repair player=Ana") != std::string::npos);
+        CHECK(diag.find("event=desync_out") == std::string::npos && diag.find("event=left player=Ana") == std::string::npos);
     }
 
     TEST(copy_stall_returning_copy_is_out_against_two_members_that_agree)

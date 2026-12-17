@@ -1202,8 +1202,9 @@ namespace wotm_net
         const Clock::time_point now = Clock::now();
         const bool seated = std::any_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot; });
         // seated joiners with no member left to check them against are the fight's players now: trusted, as a lone member is, so one
-        // of them can send its state to the next joiner (not one being repaired while the copy is there: the copy's state is its way back)
-        const bool copy = refereeOf(m) != nullptr;
+        // of them can send its state to the next joiner (with copyStallKeepsSeats, not one being repaired while the copy is there: the
+        // copy's state is its way back)
+        const bool copy = cfg_.copyStallKeepsSeats && refereeOf(m) != nullptr;
         if (std::none_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot && !s.joiner; }))
             for (Slot &s : m.slots)
                 if (s.joiner && !s.bot && !s.gone && !(s.repairing && copy))
@@ -4098,12 +4099,29 @@ namespace wotm_net
                 l.match->rejudge = false;
                 checkHashes(*l.match);
             }
-        for (Lobby &l : lobbies_)   // a state that waited for the late copy: the copy caught up (it sends it) or left (a member, or nobody)
+        // a state that waited for the late copy: the copy caught up (it sends it) or left. Gone, nobody can send it and the copy that said
+        // those members differ is out: they play on with their own state, members as before
+        for (Lobby &l : lobbies_)
             if (l.match && l.match->transferWaitsForCopy && (!l.match->refereeLate || !refereeOf(*l.match)))
             {
-                l.match->transferWaitsForCopy = false;
-                if (!l.match->transfer.active)
-                    beginTransfer(*l.match);
+                Match &m = *l.match;
+                m.transferWaitsForCopy = false;
+                if (refereeOf(m))
+                {
+                    if (!m.transfer.active)
+                        beginTransfer(m);
+                    continue;
+                }
+                for (Slot &s : m.slots)
+                    if (s.repairing && !s.gone)
+                    {
+                        s.joiner = s.repairing = false;
+                        s.hasState = true;
+                        s.loadBy = {};
+                        s.checkFrom = 0;
+                        s.hashFrom = s.lastHash + 1u;
+                        log("lobby %s: the server's copy left before it could repair %s: it plays on with its own state", l.code.c_str(), s.name.c_str());
+                    }
             }
         for (Lobby &l : lobbies_)   // a copy whose process ended in the middle of its fight is out of it at once
             if (l.match && l.match->copy && !l.match->copy->running())
