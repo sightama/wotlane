@@ -18,6 +18,7 @@
 #include "wotm_custommoves.hpp"
 #include "wotm_firecolor.hpp"
 #include "wotm_mecha.hpp"
+#include "wotm_training.h"
 #include "wotm_detmath.hpp"
 #include "wotm_freecam.h"
 #include "wotm_glsl.hpp"
@@ -15407,4 +15408,14 @@ TEST(shadowpkt_object_cost_and_room_per_blocker)
     CHECK(sp::roomMask(0x1u, idx, 65535) == 0x0u);
     // bits past the 10 blockers the game has are left as they are (psObjectCull never reads them)
     CHECK(sp::roomMask(0x400u, idx, 0) == 0x400u);
+}
+
+// Damage numbers over the monsters follow the DAMAGE NUMBERS option in training mode too: training no longer turns them on by itself
+// (Yan Moura's upstream 1e09c5a7; the training damage panel is a separate option)
+TEST(training_damage_numbers_follow_the_option)
+{
+    using wotm_training::damageNumbersShown;
+    CHECK(!damageNumbersShown(true, false));
+    CHECK(damageNumbersShown(true, true));
+    CHECK(damageNumbersShown(false, true) && !damageNumbersShown(false, false));
 }
