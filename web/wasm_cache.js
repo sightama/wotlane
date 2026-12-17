@@ -99,11 +99,13 @@ async function warmCopy({ caches, fetch, dir, sha, subtle, estimate = null, keep
 // build's own wasm is used instead (fetched once: streamed, and from its clone as an array buffer when streaming fails). Resolves
 // { instance, module, source: 'cache' | 'network' }; rejects when nothing compiles.
 async function instantiateCached({ response, imports, fetchWasm, evict, wasm = WebAssembly, log }) {
-  try {
-    return { ...await wasm.instantiateStreaming(response, imports), source: 'cache' };
-  } catch (e) {
-    log(`the cached wasm did not load (${e.message}), downloading it`);
-    await evict();
+  if (response) {   // no copy (the module came from the network): nothing in the cache to doubt
+    try {
+      return { ...await wasm.instantiateStreaming(response, imports), source: 'cache' };
+    } catch (e) {
+      log(`the cached wasm did not load (${e.message}), downloading it`);
+      await evict();
+    }
   }
   const fresh = await fetchWasm();
   if (!fresh.ok) throw new Error(`wotm.wasm: HTTP ${fresh.status}`);
@@ -139,7 +141,16 @@ function wasmHook({ response, module = null, fetchWasm, evict, log, onAbort, was
 function onceWarm(start) {
   const ctl = new AbortController();
   let warming = null;
-  return { warm: () => (warming ??= start(ctl.signal)), cancel: () => ctl.abort() };
+  return {
+    warm: () => (warming ??= start(ctl.signal)),
+    cancel: () => { ctl.abort(); warming?.then(releaseCopy, () => {}); },   // a warm that already finished lets go of what it holds too
+  };
+}
+
+// A warm the match does not use (the other build's) lets go of its compiled module and its copy: tens of MB of machine code that would
+// otherwise stay beside the running game for the page's life
+function releaseCopy(warm) {
+  if (warm && typeof warm === 'object') warm.module = warm.response = null;
 }
 
 // Which build a match loads (version.json): the 128 MB one from big/ (tools/build_web.sh --big) for a big-map stage, the 64 MB one
@@ -150,5 +161,5 @@ function gameFiles(version, bigMap) {
   return { dir: '', sha: version?.wasm ?? '' };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles, onceWarm };
-else globalThis.wotmWasmCache = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles, onceWarm };
+if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles, onceWarm, releaseCopy };
+else globalThis.wotmWasmCache = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles, onceWarm, releaseCopy };

@@ -439,3 +439,28 @@ test('the hook instantiates a module compiled ahead without fetching or compilin
   await settle();
   assert.deepEqual(got2, [['i', 'm']]);   // the cached copy, compiled the old way
 });
+
+test('a warm the match does not use lets go of its compiled module and copy, finished or not', async () => {
+  const { releaseCopy } = createRequire(import.meta.url)('./wasm_cache.js');
+  const w = onceWarm(async () => ({ response: 'copy', module: 'module1', sha: SHA }));
+  const done = await w.warm();
+  assert.equal(done.module, 'module1');
+  w.cancel();   // the match plays the other build
+  assert.equal((await w.warm()).module, null);
+  assert.equal((await w.warm()).response, null);
+  const plain = { response: 'copy', module: 'module2', sha: SHA };
+  releaseCopy(plain);   // the 64 MB build's warm, for a big-map match
+  assert.deepEqual(plain, { response: null, module: null, sha: SHA });
+});
+
+test('a module compiled from the network that will not instantiate fetches again without evicting the cache\'s good copy', async () => {
+  const w = compilingWasm({ badInstance: true });
+  const net = fakeNetwork();
+  let evicted = 0;
+  const got = [];
+  wasmHook({ response: null, module: 'module1', fetchWasm: net, evict: async () => { evicted++; }, log: () => {}, wasm: w, onAbort: () => got.push('abort') })({}, (i, m) => got.push([i, m]));
+  await settle();
+  assert.deepEqual(got, [['i', 'm']]);
+  assert.equal(evicted, 0);
+  assert.equal(net.calls, 1);
+});

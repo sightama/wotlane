@@ -364,8 +364,9 @@
     let warmed = wasmWarm;
     if (bigMap) {
       wasmPrefetch.abort();
+      wasmWarm.then(window.wotmWasmCache.releaseCopy);   // the 64 MB build's module and copy, which this match does not use
       warmed = bigWarm.warm();
-    } else bigWarm.cancel();   // the list's early warm of the 128 MB build, for a match that does not need it
+    } else bigWarm.cancel();   // the list's early warm of the 128 MB build, for a match that does not need it (and its module)
     let warm = noCopy;
     const ready = [syncMods(), savesFree.then(discFiles), discWarm, warmed.then((w) => { warm = w; })];
     if (!isOnline) ready.push(displayRate);
