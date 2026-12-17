@@ -295,6 +295,7 @@ struct Hook
     uint32_t addr;
     PS2Runtime::RecompiledFunction orig;
 };
+Hook g_loadScreen{fn::DisplayLoadBackground__5Shellb};
 Hook g_resolveArgs{fn::ResolveCommandLineArguments__FiPPc}, g_lives{fn::InitPlayerLives__5Shell}, g_aiGlobal{fn::globalInit__2Ai},
     g_lifeDeath{fn::gameResolveLifeAndDeath__7TheGame}, g_evalCh{fn::EvaluateOnePlayerChallengeStatus__5Shelli},
     g_evalAi{fn::EvaluateMultiPlayerBattleStatusAI__5Shelli}, g_evalStory{fn::EvaluateOnePlayerStoryStatus__5Shelli},
@@ -349,6 +350,29 @@ void resolveArgsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         }
     }
     g_resolveArgs.orig(rdram, ctx, runtime);
+}
+
+// Shell::DisplayLoadBackground: the loading screen's poster comes from m_levelNum, and the game shows it before
+// ResolveCommandLineArguments, where writeFight sets the fight's stage: at the end of EvaluateGameStatus (m_restart: the next fight and
+// CONTINUE) and on menu screen 99 (the first fight, with the run only armed: it is drawn here, and resolveArgsHook finds it on). So the
+// fight's stage goes in first. Ported from Yan Moura's upstream ac568e13
+void loadScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (ctx->pc == g_loadScreen.addr && GPR_U32(ctx, 5) == 0u)
+    {
+        if (!on() && g_armed.exchange(false))
+        {
+            draw(rdram, uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()), 0);
+            g_on = true;
+        }
+        if (on())
+        {
+            const uint32_t was = rd32(rdram, kLevelNum);
+            wr32(rdram, kLevelNum, uint32_t(g_run.f[g_run.fight].level));
+            std::fprintf(stderr, "[arcade] loading screen of fight %d: stage %d (was %u)\n", g_run.fight + 1, g_run.f[g_run.fight].level, was);
+        }
+    }
+    g_loadScreen.orig(rdram, ctx, runtime);
 }
 
 // Shell::InitPlayerLives (leaf): 2 lives per player, 1 respawn per fight
@@ -598,7 +622,7 @@ void wotmArcadeInstall(PS2Runtime &runtime)
 {
     using namespace wotm_arcade;
     const std::pair<Hook *, PS2Runtime::RecompiledFunction> hooks[] = {
-        {&g_resolveArgs, &resolveArgsHook}, {&g_lives, &livesHook},       {&g_aiGlobal, &aiGlobalHook},
+        {&g_loadScreen, &loadScreenHook}, {&g_resolveArgs, &resolveArgsHook}, {&g_lives, &livesHook}, {&g_aiGlobal, &aiGlobalHook},
         {&g_lifeDeath, &lifeDeathHook},     {&g_evalCh, &evalChHook},     {&g_evalAi, &evalAiHook},
         {&g_evalStory, &evalStoryHook},     {&g_takeDamage, &takeDamageHook}, {&g_userint, &userintHook}};
     for (const auto &[h, f] : hooks)

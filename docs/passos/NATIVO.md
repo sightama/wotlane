@@ -693,6 +693,11 @@ thousandths (`growPowerMilli`, `growSizeMilli`, `growCameraMilli`, `glassTakenMi
 
 The ARCADE row of screens 2 and 5 arms a run of 5 fights without going back to the menus: four fights on random stages (the challenge for 1 player, the free-for-all for 2 to 4) with 1 to ARCADE CPUS CPUs (FEATURES tab, `WOTM_ARCADE_CPUS`, 1 to 7, never more than 8 monsters in all) growing with each fight, then the boss, Goliath Prime (stage 3) or Cerebulon (stage 11), on its own stage. A defeat opens the adventure's dialog (CONTINUE repeats the fight, QUIT goes to the menu with the tokens earned); tokens (per fight the token manager's total plus 200 to 800 times the difficulty, the boss 1500 times the difficulty plus 3000 plus 3000 times the difficulty, with 10, 15 or 20 for the difficulty), the victory pose and no friendly fire (player does not hurt player, CPU does not hurt CPU); bots in an arcade fight (`WOTM_AIVSAI`) take the adventure's sides. 1 player picks their monster alone (screen 3, no CPU choice), 2 to 4 share the adventure's selection. `WOTM_ARCADE=<seed>[,<fight 1-5>]` starts a run for a `WOTM_MATCH` fight. Offline only (`WOTM_ARCADE` is ignored in a network match; its state is not in the rollback snapshot).
 
+**Loading screen:** `Shell::DisplayLoadBackground` picks its poster from `m_levelNum` before `ResolveCommandLineArguments` writes the
+fight (at the end of `EvaluateGameStatus`, with `m_restart`, for the next fight and CONTINUE; on menu screen 99 for the first fight), so
+the hook at its entry writes the stage of the fight being loaded first, and draws the run there if it is only armed. Log:
+`[arcade] loading screen of fight <n>: stage <s> (was <previous>)`.
+
 ## Stage selection (`wotm_levelsel.inc`)
 - **Lists:** the `screenLevelSelect` hook (screen 8) swaps the `g_levelList` of retail's four lists (`PO_1PFreeForAll`,
   `PO_MPFreeForAll`, `PO_1PEndurance`, `PO_MPElimination`) for a copy at the top of RAM (`PS2_RAM_SIZE - 0x300`): retail's stages
