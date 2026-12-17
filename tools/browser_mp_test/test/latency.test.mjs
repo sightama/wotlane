@@ -17,7 +17,7 @@ test('per player: presses, the press-weighted mean of each stage, the worst p95 
   const s = latencySummary(lines);
   assert.deepEqual(s.players.P1, {
     reports: 2, presses: 40, total: 165, p95: 200, max: 260, sample: 9.5, delay: 124.75, stall: 1.5, sim: 3, present: 13.5, blend: 33,
-    delays: [3, 4], pingMs: [61, 63], gfps: [29, 30],
+    delays: [3, 4], pingMs: [61, 63], gfps: [29, 30], waits: 0, waitMs: 0, rbFrames: 0, rafP95: 0,
   });
   assert.equal(s.players.P2.presses, 0);
   assert.deepEqual(s.delayChanges, [{ player: 'P1', from: 3, to: 4 }]);
@@ -33,4 +33,18 @@ test('the total and the sample stage are weighted by the presses that had a page
   assert.equal(s.players.P1.total, 150);
   assert.equal(s.players.P1.sample, 10);
   assert.equal(s.players.P1.delay, (100 * 10 + 130 * 4) / 14);
+});
+
+test('per player: the game thread\'s waits for the network, the frames rollback redid and the worst frame pacing, summed over the windows', () => {
+  const s = latencySummary([
+    '2026-11-18T01:31:00Z src=client lobby=ABCD player=P1 v=1 why=periodic seq=1 waits=2 wait_ms=40 rb_n=3 rb_frames=9 raf_p95_ms=17.5',
+    '2026-11-18T01:31:05Z src=client lobby=ABCD player=P1 v=1 why=periodic seq=2 waits=1 wait_ms=25 rb_frames=4 raf_p95_ms=33.0',
+    '2026-11-18T01:31:05Z src=client lobby=ABCD player=P2 v=1 why=periodic seq=1 gfps=30.0',
+  ].join('\n'));
+  assert.equal(s.players.P1.waits, 3);
+  assert.equal(s.players.P1.waitMs, 65);
+  assert.equal(s.players.P1.rbFrames, 13);
+  assert.equal(s.players.P1.rafP95, 33);
+  assert.equal(s.players.P2.waits, 0);
+  assert.equal(s.players.P2.rafP95, 0);
 });

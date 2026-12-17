@@ -12,8 +12,12 @@ import { latencySummary } from './lib/latency.mjs';
 const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
   --players 4              tabs in the match (2 to 8; 3 or more play at 30 Hz)
   --rtt 60,60,60,70        each player's round trip to the server, ms (one value: everyone)
-  --jitter 15              jitter of every link, ms (spread evenly around the round trip)
+  --jitter 15,15,15,300    each player's link jitter, ms, spread evenly around the round trip (one value: everyone)
   --spike 4:6:160:400      player 4 (1-based) gets +160 ms for 400 ms every 6 s (repeatable)
+  --loss 4:3               player 4's link loses 3% of what it carries, each way (TCP: a retransmission later; repeatable)
+  --uplink 4:256           player 4's uplink sends 256 kbit/s at most (a slow upload; repeatable)
+  --player-env 4:NAME=VALUE  a game environment variable for player 4 only (WOTM_FRAMESPIN=<ms>: a starved CPU; repeatable)
+  --join-after S           with --world: the last tab joins S seconds after the fight starts (a drop-in joiner)
   --secs 90                seconds of play once every tab has started
   --press-ms 700           mean time between one tab's presses (each a 120 ms tap of Space, the cross button)
   --browser chromium|chrome|brave  --firefox K (the last K tabs use Playwright's Firefox)  --headed  --unlock-frames
@@ -25,6 +29,8 @@ const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
   --world                  the tabs join the global world instead of a lobby: a world fight (8 seats, bots in the free ones, 30 Hz)
                            with the server's own copy of it (--sim-exe: <runtime>/build_dev, its discroot ELF and ISO)
   --clock                  with --world: the server clock (wotm_server --server-clock, docs/ONLINE.md "The server clock")
+  --thin                   with --world: the copy records its drawing for thin clients (wotm_server --thin-stream, as in prod)
+  --server-arg ARG         one more wotm_server argument for a local run (repeatable; --server-arg --clock-own-start)
   --runtime <dir>          the runtime folder the copy comes from (default <repo>/runtime)
   --url <site>             live: the tabs join that site's global world (its server, its copy and clock as deployed; nothing starts here).
                            A player whose --rtt is above 0 (default: none) reaches the site's direct WebSocket host (ws.<host>, the page's ?path=direct)
@@ -38,7 +44,7 @@ The game's AI plays every seat (WOTM_AIVSAI=1), so the match runs on its own; li
 the game like any press). Run under caffeinate -dis on a Mac (display sleep freezes tabs).`;
 
 function parseArgs(argv) {
-  const o = { players: 4, rtt: [60], jitter: 15, spikes: [], secs: 90, pressMs: 700, browser: 'chromium', firefox: 0, headed: false,
+  const o = { players: 4, rtt: [60], jitter: [15], spikes: [], losses: [], uplinks: [], playerEnv: {}, joinAfter: 0, serverArgs: [], secs: 90, pressMs: 700, browser: 'chromium', firefox: 0, headed: false,
     unlockFrames: false, env: {}, httpMbps: 0, lobbySecs: 0, world: false, clock: false, runtime: join(REPO, 'runtime'), url: '', vm: 'wotlane-server:us-east1-b:heylane-c6002',
     site: join(REPO, 'runtime/web_dist'), data: join(REPO, 'runtime/web_data'), server: join(REPO, 'native/net/build/wotm_server'),
     out: join(REPO, 'runtime/latency', new Date().toISOString().replace(/[:.]/g, '-')) };
@@ -47,8 +53,12 @@ function parseArgs(argv) {
     if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0); }
     else if (a === '--players') o.players = Number(v());
     else if (a === '--rtt') { o.rtt = v().split(',').map(Number); o.rttGiven = true; }
-    else if (a === '--jitter') o.jitter = Number(v());
+    else if (a === '--jitter') o.jitter = v().split(',').map(Number);
     else if (a === '--spike') o.spikes.push(v());
+    else if (a === '--loss') o.losses.push(v());
+    else if (a === '--uplink') o.uplinks.push(v());
+    else if (a === '--player-env') { const [p, ...kv] = v().split(':'); const [k, ...rest] = kv.join(':').split('='); (o.playerEnv[Number(p) - 1] ??= {})[k] = rest.join('='); }
+    else if (a === '--join-after') o.joinAfter = Number(v());
     else if (a === '--secs') o.secs = Number(v());
     else if (a === '--press-ms') o.pressMs = Number(v());
     else if (a === '--browser') o.browser = v();
@@ -63,6 +73,8 @@ function parseArgs(argv) {
     else if (a === '--lobby-secs') o.lobbySecs = Number(v());
     else if (a === '--world') o.world = true;
     else if (a === '--clock') o.world = o.clock = true;
+    else if (a === '--thin') o.world = o.thin = true;
+    else if (a === '--server-arg') o.serverArgs.push(v());
     else if (a === '--runtime') o.runtime = v();
     else if (a === '--url') o.url = v();
     else if (a === '--vm') o.vm = v();
@@ -70,7 +82,11 @@ function parseArgs(argv) {
     else { console.error(`unknown option ${a}\n${USAGE}`); process.exit(2); }
   }
   if (!(o.players >= 2 && o.players <= 8)) { console.error('--players: 2 to 8'); process.exit(2); }
-  if (o.url && (o.firefox > 0 || o.spikes.length || o.httpMbps > 0 || o.clock)) { console.error('--url: --firefox, --spike, --http-mbps and --clock are local only'); process.exit(2); }
+  if (o.url && (o.firefox > 0 || o.spikes.length || o.losses.length || o.uplinks.length || o.joinAfter > 0 || o.httpMbps > 0 || o.clock)) {
+    console.error('--url: --firefox, --spike, --loss, --uplink, --join-after, --http-mbps and --clock are local only');
+    process.exit(2);
+  }
+  if (o.joinAfter > 0 && !o.world) { console.error('--join-after needs --world'); process.exit(2); }
   if (o.url) {
     o.world = true;
     if (!o.rttGiven) o.rtt = [0];   // live: everyone on their own path unless a round trip is added
@@ -107,6 +123,7 @@ async function main() {
   const pw = await loadPlaywright();
   // a world fight: the server's copy runs it headless (and the clock, with --clock); the countdown leaves every tab time to join
   const rttOf = (i) => o.rtt[Math.min(i, o.rtt.length - 1)];
+  const jitterOf = (i) => o.jitter[Math.min(i, o.jitter.length - 1)];
   let target = null, proxy = null, siteProxy = null, chromium = null, firefox = null;
   const farBrowsers = [], tag = Math.random().toString(16).slice(2, 6);
   const urlOf = [];   // each tab's page
@@ -120,7 +137,7 @@ async function main() {
       const site = new URL(o.url), wsHost = `ws.${site.hostname}`;
       far = Array.from({ length: o.players }, (_, i) => i).filter((i) => rttOf(i) > 0);
       if (far.length) {
-        const farLinks = far.map((i) => ({ rtt: rttOf(i), jitter: o.jitter }));
+        const farLinks = far.map((i) => ({ rtt: rttOf(i), jitter: jitterOf(i) }));
         proxy = await startLagProxy({ to: `${(await lookup(wsHost, { family: 4 })).address}:443`, links: farLinks, logPath: join(o.out, 'proxy.log') });
         siteProxy = await startLagProxy({ to: `${(await lookup(site.hostname, { family: 4 })).address}:443`, links: farLinks,
           logPath: join(o.out, 'proxy-site.log') });
@@ -145,11 +162,12 @@ async function main() {
       const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
       if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
       const serverArgs = o.world ? ['--world', '--world-bots', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
-        '--sim-log', o.out, '--sim-env', 'WOTM_AIVSAI=1', ...(o.clock ? ['--server-clock'] : [])] : [];
+        '--sim-log', o.out, '--sim-env', 'WOTM_AIVSAI=1', ...(o.clock ? ['--server-clock'] : []), ...(o.thin ? ['--thin-stream'] : [])] : [];
+      serverArgs.push(...o.serverArgs);
       target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
       // one link per tab: link i listens on proxy.ports[i]
-      const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: o.jitter }));
-      proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, logPath: join(o.out, 'proxy.log') });
+      const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: jitterOf(i) }));
+      proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, losses: o.losses, uplinks: o.uplinks, logPath: join(o.out, 'proxy.log') });
       [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
       firefox = o.firefox > 0 ? await launchFirefox(pw, { headed: o.headed }) : null;
       for (let i = 0; i < o.players; i++)
@@ -157,19 +175,32 @@ async function main() {
     }
     for (let i = 0; i < o.players; i++) {
       const browser = farBrowsers[i] ?? (i >= o.players - o.firefox ? firefox : chromium);
-      players.push(await Player.open(browser, { name: o.url ? `P${i + 1}-${tag}` : `P${i + 1}`, index: i, monster: MONSTER_IDS[i], url: urlOf[i], env: o.env,
+      players.push(await Player.open(browser, { name: o.url ? `P${i + 1}-${tag}` : `P${i + 1}`, index: i, monster: MONSTER_IDS[i], url: urlOf[i], env: { ...o.env, ...(o.playerEnv[i] ?? {}) },
         viewport: { width: 640, height: 900 }, gameViewport: { width: 640, height: 400 } }));
     }
     if (o.httpMbps > 0) await Promise.all(players.filter((p, i) => i < o.players - o.firefox).map((p) => throttle(p.page, o.httpMbps)));
     let code = 'WRLD';
+    const joiner = o.joinAfter > 0 ? players[players.length - 1] : null;   // --join-after: drops in later
+    const starters = players.filter((p) => p !== joiner);
     if (o.world) {   // every tab joins the world; its countdown starts the fight
-      for (const p of players) {
+      for (const p of starters) {
         await p.page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
         await p.page.click('#joinWorld');
       }
-      await Promise.all(players.map((p) => p.toGameViewport()));
-      const started = await waitAll(players, (p) => hasStart(p) || stopped(p), { timeoutMs: 240000 });
+      await Promise.all(starters.map((p) => p.toGameViewport()));
+      const started = await waitAll(starters, (p) => hasStart(p) || stopped(p), { timeoutMs: 240000 });
       if (!started.ok) throw new Error(`world fight did not start on ${started.missing.join(', ')}`);
+      if (joiner)
+        setTimeout(async () => {   // the joiner drops into the running fight; its presses start with everyone's and reach the game once seated
+          try {
+            await joiner.page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
+            await joiner.page.click('#joinWorld');
+            await joiner.toGameViewport();
+            console.log(`${joiner.name} joined the fight in progress`);
+          } catch (e) {
+            console.error(`WARNING: ${joiner.name} could not join: ${e.message}`);
+          }
+        }, o.joinAfter * 1000);
     } else {
       const lobby = await formLobby(players);
       if (!lobby.ok) throw new Error(`lobby: ${lobby.detail}`);
@@ -225,10 +256,11 @@ async function main() {
   writeFileSync(join(o.out, 'summary.json'), JSON.stringify(summary, null, 2));
   console.log(`start delay ${summary.startDelay}, ${summary.delayChanges.length} delay changes`);
   console.log("each stage: the mean of the windows' medians weighted by presses; p95 and max: the worst window's");
-  console.log('player  presses  total  p95  max | sample delay stall sim present | blend | delays  ping ms  gfps');
+  console.log('player  presses  total  p95  max | sample delay stall sim present | blend | delays  ping ms  gfps | waits wait_ms rb_frames raf_p95');
   for (const [name, p] of Object.entries(summary.players))
     console.log(`${name.padEnd(7)} ${String(p.presses).padStart(7)}  ${fmt(p.total)}  ${fmt(p.p95)}  ${fmt(p.max)} | ${fmt(p.sample)} ${fmt(p.delay)} ${fmt(p.stall)} ` +
-      `${fmt(p.sim)} ${fmt(p.present)} | ${fmt(p.blend)} | ${p.delays.join(',')}  ${p.pingMs.join('-')}  ${p.gfps.join('-')}`);
+      `${fmt(p.sim)} ${fmt(p.present)} | ${fmt(p.blend)} | ${p.delays.join(',')}  ${p.pingMs.join('-')}  ${p.gfps.join('-')} | ` +
+      `${p.waits} ${p.waitMs} ${p.rbFrames} ${fmt(p.rafP95)}`);
   console.log(`results: ${o.out}`);
 }
 

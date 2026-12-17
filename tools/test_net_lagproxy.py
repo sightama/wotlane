@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUTME: Tests for the latency proxy (tools/net_lagproxy.py): round trip near the asked one, jitter within its spread, order kept, UDP and TCP, spikes.
+# ABOUTME: Tests for the latency proxy (tools/net_lagproxy.py): round trip near the asked one, jitter within its spread, order kept, UDP and TCP, spikes, loss, uplink cap.
 # ABOUTME: Run: python tools/test_net_lagproxy.py
 import socket
 import subprocess
@@ -64,8 +64,8 @@ class ProxyTest(unittest.TestCase):
                 continue
             self.echo.sendto(data, addr)
 
-    def start_proxy(self, link):
-        p = subprocess.Popen([sys.executable, str(PROXY), '--to', f'127.0.0.1:{self.echo.getsockname()[1]}', '--link', link],
+    def start_proxy(self, link, *extra):
+        p = subprocess.Popen([sys.executable, str(PROXY), '--to', f'127.0.0.1:{self.echo.getsockname()[1]}', '--link', link, *extra],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.proxies.append(p)
         self.assertIn('listening', p.stdout.readline())
@@ -99,6 +99,14 @@ class ProxyTest(unittest.TestCase):
         got = [int(c.recvfrom(2048)[0]) for _ in range(60)]
         self.assertEqual(got, list(range(60)))
 
+    def test_loss_drops_datagrams(self):
+        self.start_proxy(f'{self.listen}:10:0', '--loss', f'{self.listen}:100')
+        c = self.client()
+        c.settimeout(0.5)
+        c.sendto(b'gone', ('127.0.0.1', self.listen))
+        with self.assertRaises(socket.timeout):
+            c.recvfrom(2048)
+
 
 
 class SpikeSpecTest(unittest.TestCase):
@@ -111,6 +119,24 @@ class SpikeSpecTest(unittest.TestCase):
         self.assertEqual(net_lagproxy.spike_extra_ms(spike, 5.1), 150.0)
         self.assertEqual(net_lagproxy.spike_extra_ms(spike, 5.5), 0.0)
         self.assertEqual(net_lagproxy.spike_extra_ms(None, 5.1), 0.0)
+
+
+class LossAndUplinkSpecTest(unittest.TestCase):
+    def test_loss_spec_is_port_and_percent(self):
+        self.assertEqual(net_lagproxy.parse_loss('9001:3'), (9001, 0.03))
+
+    def test_uplink_spec_is_port_and_kbits(self):
+        self.assertEqual(net_lagproxy.parse_uplink('9001:256'), (9001, 256.0))
+
+    def test_retransmit_wait_is_tcps_least_or_the_path(self):
+        self.assertEqual(net_lagproxy.retransmit_ms(60, 10), 200.0)    # a short path: TCP's least retransmission timeout
+        self.assertEqual(net_lagproxy.retransmit_ms(250, 50), 450.0)   # a long one: its round trip plus four times its jitter
+
+    def test_uplink_sends_one_chunk_after_another_at_its_rate(self):
+        # 1000 bytes at 80 kbit/s take 0.1 s; the second chunk waits for the first
+        self.assertAlmostEqual(net_lagproxy.uplink_done(0.0, 5.0, 1000, 80), 5.1)
+        self.assertAlmostEqual(net_lagproxy.uplink_done(5.1, 5.0, 1000, 80), 5.2)
+        self.assertEqual(net_lagproxy.uplink_done(0.0, 5.0, 1000, 0), 5.0)   # no cap
 
 
 class TcpProxyTest(unittest.TestCase):
@@ -172,6 +198,33 @@ class TcpProxyTest(unittest.TestCase):
         while len(got) < 150:
             got += c.recv(4096)
         self.assertEqual(got, b''.join(b'%03d' % i for i in range(50)))
+
+    def start_tcp_proxy(self, *extra):
+        p = subprocess.Popen([sys.executable, str(PROXY), '--tcp', '--to', f'127.0.0.1:{self.echo.getsockname()[1]}',
+                              '--link', f'{self.listen}:20:0', *extra], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.proxies.append(p)
+        self.assertIn('listening', p.stdout.readline())
+        c = socket.create_connection(('127.0.0.1', self.listen), timeout=5)
+        self.addCleanup(c.close)
+        return c
+
+    def test_loss_holds_the_stream_a_retransmission_each_way(self):
+        c = self.start_tcp_proxy('--loss', f'{self.listen}:100')   # every chunk lost once: each way waits 200 ms more
+        t0 = time.monotonic()
+        c.sendall(b'a')
+        self.assertEqual(c.recv(16), b'a')
+        self.assertGreaterEqual((time.monotonic() - t0) * 1000, 420)
+
+    def test_uplink_cap_paces_what_the_client_sends_only(self):
+        c = self.start_tcp_proxy('--uplink', f'{self.listen}:160')   # 20 KB/s up, the replies uncapped
+        t0 = time.monotonic()
+        c.sendall(b'x' * 10000)
+        got = 0
+        while got < 10000:
+            got += len(c.recv(65536))
+        took = (time.monotonic() - t0) * 1000
+        self.assertGreaterEqual(took, 480)   # 10000 bytes at 160 kbit/s: 500 ms, less a chunk's rounding
+        self.assertLess(took, 1500)
 
 
 if __name__ == '__main__':
