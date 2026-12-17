@@ -968,6 +968,9 @@ test('a page with the 128 MB build says ram=128 in its HELLO, and a MATCH on a b
   assert.equal(plain.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE}`);
   assert.equal(matchEnv(parseLine(MATCH_LINE + ' bigmap=1').fields, 'wss://example.org/match').WOTM_BIGMAP, '1');
   assert.equal('WOTM_BIGMAP' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
+  // a fight past 16 monsters (MATCH past16=1, wotm_server --world-bigmap-monsters): the game forms it on the past-16 tables to draw it
+  assert.equal(matchEnv(parseLine(MATCH_LINE + ' bigmap=1 thin=1 past16=1').fields, 'wss://example.org/match').WOTM_PAST16, '1');
+  assert.equal('WOTM_PAST16' in matchEnv(parseLine(MATCH_LINE + ' bigmap=1').fields, 'wss://example.org/match'), false);
 });
 
 test('LobbyClient: a connection lost before the welcome is still reported as lost afterwards, not as closed by the page', async () => {

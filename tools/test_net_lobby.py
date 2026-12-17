@@ -61,6 +61,9 @@ class MatchEnvTest(unittest.TestCase):
         self.assertNotIn('WOTM_BIGMAP', env)
         match['bigmap'] = '1'   # a big-map stage: the game arms the big-map gate (only a 128 MB game is let in)
         self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_BIGMAP'], '1')
+        self.assertNotIn('WOTM_PAST16', net_lobby.match_env(match, '127.0.0.1'))
+        match['past16'] = '1'   # a fight past 16 monsters (--world-bigmap-monsters): the game forms it on the past-16 tables to draw it
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_PAST16'], '1')
 
     def test_parked_fight_passes_the_games_players(self):
         # park=<n>: a bots-off world fight that parks its free seats, whose game has n players (the starters, from seat 1)

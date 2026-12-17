@@ -187,6 +187,8 @@ def match_env(match, host, demote=False, repair=False):
         env['WOTM_THIN'] = '1'
     if match.get('bigmap') == '1':   # a big-map stage (docs/ONLINE.md "Big maps"): the game arms the big-map gate
         env['WOTM_BIGMAP'] = '1'
+    if match.get('past16') == '1':   # a fight past 16 monsters (--world-bigmap-monsters, only for games that draw): the past-16 tables
+        env['WOTM_PAST16'] = '1'
     if match.get('promote') == '1' or (demote and match.get('clock') == '1' and match.get('thin') != '1' and match.get('watch') != '1'):
         env['WOTM_STREAMFIRST'] = '1'
     if repair and match.get('watch') != '1' and (match.get('thin') != '1' or match.get('promote') == '1'):

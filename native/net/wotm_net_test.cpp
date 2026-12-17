@@ -13308,6 +13308,101 @@ namespace
         CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }
 
+    // ---- a big-map world whose players all draw the server's copy (thin): monsters past 16 (--world-bigmap-monsters;
+    // docs/investigacoes/2026-12-16/supermap-30, H1) ----
+
+    // a world on the big-map city 9 whose fights hold `monsters` when every player in them is thin (0: the setting off)
+    ServerConfig past16Config(CopyStarts &starts, int monsters)
+    {
+        ServerConfig c = thinPlayerConfig(starts);
+        c.bigMapStages = "9";
+        c.worldBuild = "b1";
+        c.worldBigMapMonsters = monsters;
+        return c;
+    }
+
+    // how many monsters of each species a MATCH's monsters list has (costumes aside: "3:1" is a 3)
+    std::map<int, int> speciesCounts(const std::vector<std::string> &monsters)
+    {
+        std::map<int, int> out;
+        for (const std::string &m : monsters)
+            ++out[std::atoi(m.c_str())];
+        return out;
+    }
+
+    // with --world-bigmap-monsters 30, a fight on a big-map city whose players are all thin holds 30 monsters: the seats, then the
+    // game's own AIs past slot 16, no species more than 4 times. The players' MATCH and the copy's WOTM_MATCH list the same 30 (one
+    // configuration hash), MATCH says past16=1 for the players' games to form the fight, and the copy runs with WOTM_PAST16=1
+    TEST(bigmap_world_of_thin_players_fights_past_16_monsters)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1 ram=128") == "JOINED WRLD");
+        const auto match = worldMatch(t);
+        CHECK(match.count("bigmap") && match.count("thin") && match.count("past16") && match.at("past16") == "1");
+        const std::vector<std::string> monsters = splitList(match.at("monsters"));
+        CHECK(monsters.size() == 30u && match.at("players") == std::to_string(cfg.maxPlayers));
+        CHECK(monsters.front() == "2");
+        for (const auto &[species, n] : speciesCounts(monsters))
+            CHECK(species >= 1 && n <= wotm_monsters::kMaxOfOne);
+        const auto env = starts.wait();
+        CHECK(env.count("WOTM_PAST16") && env.at("WOTM_PAST16") == "1");
+        CHECK(env.at("WOTM_MATCH") == match.at("monsters") + "," + match.at("stage"));
+    }
+
+    // off by default, off a big-map city, and in a fight with a player whose game runs it (it could not hold past 16): the fight has
+    // its seats' monsters and no past16, and the copy no WOTM_PAST16
+    TEST(bigmap_world_past_16_only_on_a_big_map_with_every_player_thin)
+    {
+        const auto plain = [](int monsters, const std::string &bigMaps, const std::string &anaHello) {
+            CopyStarts starts;
+            ServerConfig cfg = past16Config(starts, monsters);
+            cfg.bigMapStages = bigMaps;
+            RunningServer rs(cfg);
+            LineSocket a, t;
+            CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", anaHello) == "JOINED WRLD");
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1 ram=128") == "JOINED WRLD");
+            const Due due = worldMatchDue(cfg);
+            const auto am = worldMatch(a, due), tm = worldMatch(t, due);
+            CHECK(!am.count("past16") && !tm.count("past16"));
+            CHECK(splitList(tm.at("monsters")).size() == static_cast<size_t>(cfg.maxPlayers));
+            CHECK(!starts.wait().count("WOTM_PAST16"));
+        };
+        plain(0, "9", "thin=1 ram=128");   // the setting off
+        plain(30, "4", "thin=1 ram=128");  // city 9 is no big map
+        plain(30, "9", "ram=128");         // Ana's game runs the fight
+    }
+
+    // once a fight holds past 16, a player or a spectator whose game would run it is refused (it cannot hold the monsters); one that
+    // only draws takes a seat or watches, its MATCH with past16=1
+    TEST(bigmap_world_past_16_fight_takes_only_players_and_spectators_that_draw)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).at("past16") == "1");
+        LineSocket b;
+        const std::string refused = joinWorld(b, cfg.port, "Bia", 4, "b1", "ram=128");
+        CHECK(refused.rfind("ERROR past16 ", 0) == 0);
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 5, "b1", "thin=1 ram=128") == "JOINED WRLD");
+        const auto cm = p::keyValues(p::words(readUntil(c, "MATCH")));
+        CHECK(cm.count("join") && cm.count("thin") && cm.count("past16") && cm.at("past16") == "1");
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR watch-unsupported ", 0) == 0);
+        LineSocket v;
+        hello(v, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        v.sendLine("WATCH WRLD Val");
+        const auto vm = p::keyValues(p::words(readUntil(v, "MATCH")));
+        CHECK(vm.count("watch") && vm.count("thin") && vm.count("past16") && vm.at("past16") == "1");
+    }
+
     // a thin player joining a fight in progress takes a bot's seat with no state: the copy is asked for none, and its seat is its own from
     // the takeover the server gives it once it says it is ready
     TEST(thin_player_joins_a_fight_in_progress_without_state)
