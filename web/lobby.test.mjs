@@ -924,6 +924,18 @@ test('a refused SET voice= answers the SET, not the voice errors', async () => {
   assert.deepEqual(voiceErrors, ['voice is off in this lobby']);
 });
 
+test('bigMapBlock says why a page keeps to its 64 MB build: no 128 MB build, a phone, under 4 GB, or software rendering', async () => {
+  const { bigMapBlock } = await import('./lobby.js');
+  const desktop = { navigator: { userAgent: 'Mozilla/5.0 (Macintosh)' }, matchMedia: () => ({ matches: false }), wotmSoftwareGl: 0 };
+  const v = { wasm: 'aa', big: { wasm: 'bb', ram: 128 } };
+  assert.equal(bigMapBlock(v, desktop), '');
+  assert.equal(bigMapBlock({ wasm: 'aa' }, desktop), 'none');
+  assert.equal(bigMapBlock(v, { ...desktop, navigator: { userAgent: 'Mozilla/5.0 (iPhone)' } }), 'phone');
+  assert.equal(bigMapBlock(v, { ...desktop, navigator: { ...desktop.navigator, deviceMemory: 2 } }), 'memory');
+  assert.equal(bigMapBlock(v, { ...desktop, wotmSoftwareGl: 1 }), 'gl');
+  assert.equal(bigMapBlock(v, { ...desktop, wotmSoftwareGl: undefined, document: undefined }), '');   // no WebGL to ask: not refused for it
+});
+
 test('a page with the 128 MB build says ram=128 in its HELLO, and a MATCH on a big map (bigmap=1) asks the game for it (WOTM_BIGMAP)', async () => {
   const { helloRam } = await import('./lobby.js');
   const desktop = { navigator: { userAgent: 'Mozilla/5.0 (Macintosh)' }, matchMedia: () => ({ matches: false }) };
@@ -935,6 +947,9 @@ test('a page with the 128 MB build says ram=128 in its HELLO, and a MATCH on a b
   // a phone, or a computer that says it has under 4 GB (navigator.deviceMemory), keeps to the 64 MB build: it says nothing
   assert.equal(helloRam(v, { navigator: { userAgent: 'Mozilla/5.0 (iPhone)' }, matchMedia: () => ({ matches: true }) }), 0);
   assert.equal(helloRam(v, { ...desktop, navigator: { ...desktop.navigator, deviceMemory: 2 } }), 0);
+  // a browser that draws without the graphics card (software rendering, readSoftwareGl) cannot keep a big map's pace: 64 MB too
+  assert.equal(helloRam(v, { ...desktop, wotmSoftwareGl: 1 }), 0);
+  assert.equal(helloRam(v, { ...desktop, wotmSoftwareGl: 0 }), 128);
   const ws = new FakeSocket();
   new LobbyClient(ws, 'wl-1', { thin: true, ram: 128 });
   ws.open();

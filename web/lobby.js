@@ -4,6 +4,7 @@
 import { rememberedSlow } from './rate.js';
 import { siteRoot } from './builds.js';
 import { parseHold } from './hold_note.js';
+import { readSoftwareGl } from './diag.js';
 
 export const PROTOCOL = 5;   // native/net/wotm_net_proto.hpp kProtocol (5: map ids as the stage, <monster>:<skin> members)
 // the additive wire level this page knows (kWire, docs/ONLINE.md "Wire versions"): the server sends it nothing newer
@@ -234,14 +235,22 @@ export function repairCapable(search) {
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice). `thin`: as a spectator it only draws the server's
 // frames (thinSpectator).
 // The guest RAM in MB the HELLO says (ram=), from the page's version.json: its 128 MB build's (`big`, tools/build_web.sh --big), which
-// it loads for a big-map stage, or 0 (unsaid: the server takes it as the 64 MB every page has). A phone, or a computer that says it has
-// under 4 GB (navigator.deviceMemory; Firefox and Safari do not say), keeps to the 64 MB build: big maps are refused to it.
-// `win`: the page's window
+// it loads for a big-map stage, or 0 (unsaid: the server takes it as the 64 MB every page has) when bigMapBlock gives a reason: big maps
+// are then refused to it. `win`: the page's window
 export function helloRam(version, win) {
-  const ram = Number(version?.big?.ram) || 0;
-  if (!ram || phoneDevice(win)) return 0;
+  return bigMapBlock(version, win) ? 0 : Number(version.big.ram);
+}
+
+// Why this page keeps to its 64 MB build ('' when it can play big maps): 'none' (the site has no 128 MB build), 'phone', 'memory' (a
+// computer that says it has under 4 GB: navigator.deviceMemory; Firefox and Safari do not say) or 'gl' (the browser draws without the
+// graphics card, readSoftwareGl: it can't keep a big map's pace, and the server takes such a page out of the fight). web/messages.js
+// words the big-map refusal by it (window.wotmBigMapBlock)
+export function bigMapBlock(version, win) {
+  if (!(Number(version?.big?.ram) > 0)) return 'none';
+  if (phoneDevice(win)) return 'phone';
   const gb = win.navigator?.deviceMemory;
-  return gb !== undefined && gb < 4 ? 0 : ram;
+  if (gb !== undefined && gb < 4) return 'memory';
+  return readSoftwareGl(win) === 1 ? 'gl' : '';
 }
 
 // what a request is refused with when the socket closes under it
