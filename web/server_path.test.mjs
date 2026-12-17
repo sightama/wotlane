@@ -496,3 +496,33 @@ test('ServerPath.alternate: the same path on the other host, or nothing when the
     fetchFn: trace('DE'), storage: memoryStorage() });
   assert.equal(local.alternate('ws://localhost:8080/match'), '');
 });
+
+test('MatchSocket: a second socket that cannot even be made ends it at once, with the reason, instead of leaving the game to wait', async () => {
+  const made = [];
+  class Picky {
+    constructor(url) {
+      if (url.startsWith('wss://playwotm.com')) throw new Error('blocked by the page');
+      this.url = url;
+      made.push(this);
+    }
+    close() { this.closed = true; }
+  }
+  const lines = [], events = [];
+  const ws = openMatchSocket('wss://ws.playwotm.com/match', { alternate: 'wss://playwotm.com/match', WebSocketCtor: Picky, timeoutMs: 40,
+    log: (t) => lines.push(t) });
+  ws.onerror = () => events.push('error');
+  ws.onclose = (e) => events.push(`close ${e.code}`);
+  await until(() => events.length === 2, 1000);
+  assert.deepEqual(events, ['error', 'close 1006']);   // in the timer's turn, not the server's 90 s
+  assert.equal(ws.readyState, 3);
+  assert.ok(lines.some((l) => /^\[net\] match connection: wss:\/\/playwotm\.com\/match could not be made \(blocked by the page\); no path left$/.test(l)), lines.join('\n'));
+});
+
+test('MatchSocket: when no socket can be made at all the game still hears its close, once it has set its handlers', async () => {
+  class Never { constructor() { throw new Error('no sockets here'); } }
+  const events = [];
+  const ws = openMatchSocket('wss://ws.playwotm.com/match', { alternate: 'wss://playwotm.com/match', WebSocketCtor: Never, timeoutMs: 40 });
+  ws.onclose = (e) => events.push(`close ${e.code}`);   // set right after, as wotm_net_transport_web.cpp does
+  await settle(10);
+  assert.deepEqual(events, ['close 1006']);
+});

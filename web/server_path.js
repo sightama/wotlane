@@ -205,8 +205,10 @@ class MatchSocket {
     try {
       ws = new this.WebSocketCtor(url);
     } catch (e) {
-      if (i + 1 < this.urls.length) return this.next(i, '(could not be made)');
-      throw e;
+      // the second try runs in a timer or an event, where a throw would reach nobody and the game would wait for the server's 90 s:
+      // it ends here instead. A page with one path throws as a WebSocket does
+      if (!several) throw e;
+      return this.next(i, `could not be made (${e?.message ?? e})`);
     }
     this.ws = ws;
     ws.binaryType = this.binaryTypeValue;
@@ -214,7 +216,7 @@ class MatchSocket {
     const notOpen = (why) => {
       if (open || this.ws !== ws) return;
       this.drop(ws);
-      this.next(i, why);
+      this.next(i, `did not open ${why}`);
     };
     if (several) this.cancel = patientTimeout(() => notOpen(`within ${this.timeoutMs} ms`), this.timeoutMs);
     ws.onopen = (e) => {
@@ -241,17 +243,21 @@ class MatchSocket {
   }
 
   // the next path, or the end when none is left: one close for the game, as when its socket drops
-  next(i, why) {
+  // `failure`: what happened to path i, as the page log says it ("did not open within 10000 ms", "could not be made (...)")
+  next(i, failure) {
     const url = this.urls[i];
     if (i + 1 < this.urls.length) {
-      this.log(`[net] match connection: ${url} did not open ${why}; trying ${this.urls[i + 1]} (${i + 2} of ${this.urls.length})`);
+      this.log(`[net] match connection: ${url} ${failure}; trying ${this.urls[i + 1]} (${i + 2} of ${this.urls.length})`);
       return this.attempt(i + 1);
     }
-    this.log(`[net] match connection: ${url} did not open ${why}; no path left`);
+    this.log(`[net] match connection: ${url} ${failure}; no path left`);
     this.ws = null;
     this.readyState = 3;
-    this.onerror?.({});
-    this.onclose?.({ code: 1006, wasClean: false });
+    // after the current task: when every socket failed while the game was still making this one, its handlers are not set yet
+    queueMicrotask(() => {
+      this.onerror?.({});
+      this.onclose?.({ code: 1006, wasClean: false });
+    });
   }
 
   drop(ws) {
