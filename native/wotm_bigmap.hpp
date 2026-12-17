@@ -202,6 +202,10 @@ struct Gate
     }
 };
 
+// The pool of the fight whose setup armed (or left unarmed) the gate. Its clear runs before its stage load, while the gate may still be
+// on from the fight before, so the choice is `armed`'s, never `active`'s
+constexpr Pool memStackPool(const Gate &g) { return memStackPool(g.armed); }
+
 // Moves a stage image loaded at `img` instead of the address it is linked for (kStockStage): what dbsRelocateViaPtrListFile does
 // for a monster's image, which the game never does for the stage. The image's header roots (words 1..N, N = word 0) and the words
 // its .PTR's first list names (byte offsets into the image) move by img - kStockStage; the .PTR's other two lists (texIds, GS words)

@@ -14056,6 +14056,26 @@ TEST(bigmap_memstack_pool_is_retail_off_and_a_bigger_one_above_the_spill_on)
     CHECK(on.start % 16u == 0u);
 }
 
+// The pool a fight's clear takes is its own setup's choice (armed), never the gate left on by the fight before: a stock fight after a
+// big one in the same process gets the pool a fresh process gets
+TEST(bigmap_memstack_pool_follows_the_fight_to_come)
+{
+    const bm::Pool stock = bm::memStackPool(false), big = bm::memStackPool(true);
+    bm::Gate fresh{0x8000000u};
+    CHECK(fresh.arm(false));
+    CHECK(bm::memStackPool(fresh).start == stock.start && bm::memStackPool(fresh).end == stock.end);
+    bm::Gate g{0x8000000u};
+    CHECK(g.arm(true));
+    CHECK(bm::memStackPool(g).start == big.start);   // the clear comes before the stage load: armed, not yet on
+    CHECK(g.onStageLoad() == bm::Gate::kOn);
+    CHECK(bm::memStackPool(g).start == big.start);
+    CHECK(g.arm(false));   // the next fight's setup: a stock stage
+    CHECK(g.active);       // still on until its stage load
+    CHECK(bm::memStackPool(g).start == stock.start && bm::memStackPool(g).end == stock.end);
+    CHECK(g.onStageLoad() == bm::Gate::kOff);
+    CHECK(bm::memStackPool(g).start == stock.start);
+}
+
 TEST(bigmap_gate_arms_only_with_room_and_changes_at_a_stage_load)
 {
     bm::Gate g;   // 64 MB
