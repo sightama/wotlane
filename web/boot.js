@@ -364,8 +364,9 @@
     let warmed = wasmWarm;
     if (bigMap) {
       wasmPrefetch.abort();
+      wasmWarm.then(window.wotmWasmCache.releaseCopy);   // the 64 MB build's module and copy, which this match does not use
       warmed = bigWarm.warm();
-    } else bigWarm.cancel();   // the list's early warm of the 128 MB build, for a match that does not need it
+    } else bigWarm.cancel();   // the list's early warm of the 128 MB build, for a match that does not need it (and its module)
     let warm = noCopy;
     const ready = [syncMods(), savesFree.then(discFiles), discWarm, warmed.then((w) => { warm = w; })];
     if (!isOnline) ready.push(displayRate);
@@ -379,9 +380,9 @@
         return;
       }
       if (files.dir) out(`[web] big-map stage: the ${pageVersion.big.ram} MB build (${files.dir})`);
-      if (warm.response) {
+      if (warm.response || warm.module) {   // the module compiled while the page downloaded, else the cached copy
         window.Module.instantiateWasm = window.wotmWasmCache.wasmHook({
-          response: warm.response, fetchWasm: () => fetch(files.dir + 'wotm.wasm'), log: (m) => out('[web] ' + m),
+          response: warm.response, module: warm.module, fetchWasm: () => fetch(files.dir + 'wotm.wasm'), log: (m) => out('[web] ' + m),
           evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: warm.sha }),
           onAbort: (message) => window.Module.onAbort(message),
         });

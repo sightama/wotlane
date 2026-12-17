@@ -396,3 +396,71 @@ test('onceWarm starts its warm once, and cancel() aborts it, before it starts to
   late.cancel();   // a match that is no big map came before the list's warm began
   assert.equal(await late.warm(), true);
 });
+
+// a WebAssembly that compiles any response into a module named by its call, and instantiates a module into an instance
+function compilingWasm({ badCompile = false, badInstance = false } = {}) {
+  const w = { compiled: 0, instantiated: [] };
+  w.compileStreaming = async (r) => { await (await r).arrayBuffer(); if (badCompile) throw new TypeError('wrong content type'); return `module${++w.compiled}`; };
+  w.instantiate = async (m, imports) => { w.instantiated.push([m, imports]); if (badInstance) throw new WebAssembly.LinkError('import'); return m instanceof Object ? { instance: 'i2', module: 'm2' } : `instance of ${m}`; };
+  w.instantiateStreaming = async () => ({ instance: 'i', module: 'm' });
+  return w;
+}
+
+test('a warm prefetch compiles the wasm it got while the page downloads the rest, from the network and from the cache', async () => {
+  const { warmCopy } = createRequire(import.meta.url)('./wasm_cache.js');
+  const caches = fakeCaches();
+  const w = compilingWasm();
+  const net = fakeNetwork();
+  const first = await warmCopy({ caches, fetch: net, dir: '', sha: SHA, subtle: crypto.subtle, estimate: roomy, wasm: w });
+  assert.equal(first.module, 'module1');
+  assert.equal(await first.stored, true);   // the network's copy is kept all the same
+  const second = await warmCopy({ caches, fetch: net, dir: '', sha: SHA, subtle: crypto.subtle, estimate: roomy, wasm: w });
+  assert.equal(second.module, 'module2');
+  assert.deepEqual(await bytesOf(second.response), [...BYTES]);   // the cached copy stays for a fallback
+  assert.equal(net.calls, 1);
+  const failing = await warmCopy({ caches: fakeCaches(), fetch: fakeNetwork(), dir: '', sha: SHA, subtle: crypto.subtle, estimate: roomy, wasm: compilingWasm({ badCompile: true }) });
+  assert.equal(failing.module, null);   // the game compiles it itself, as before
+});
+
+test('the hook instantiates a module compiled ahead without fetching or compiling, and falls back to the copy when that fails', async () => {
+  const w = compilingWasm();
+  const net = fakeNetwork();
+  const got = [];
+  const logs = [];
+  wasmHook({ response: null, module: 'module1', fetchWasm: net, evict: async () => {}, log: (m) => logs.push(m), wasm: w, onAbort: () => got.push('abort') })({ env: 1 }, (i, m) => got.push([i, m]));
+  await settle();
+  assert.deepEqual(got, [['instance of module1', 'module1']]);
+  assert.deepEqual(w.instantiated, [['module1', { env: 1 }]]);
+  assert.equal(net.calls, 0);
+  assert.ok(logs.some((l) => /compiled while the page downloaded/.test(l)));
+  const bad = compilingWasm({ badInstance: true });
+  const got2 = [];
+  wasmHook({ response: wasmResponse(), module: 'module1', fetchWasm: fakeNetwork(), evict: async () => {}, log: () => {}, wasm: bad, onAbort: () => got2.push('abort') })({}, (i, m) => got2.push([i, m]));
+  await settle();
+  assert.deepEqual(got2, [['i', 'm']]);   // the cached copy, compiled the old way
+});
+
+test('a warm the match does not use lets go of its compiled module and copy, finished or not', async () => {
+  const { releaseCopy } = createRequire(import.meta.url)('./wasm_cache.js');
+  const w = onceWarm(async () => ({ response: 'copy', module: 'module1', sha: SHA }));
+  const done = await w.warm();
+  assert.equal(done.module, 'module1');
+  w.cancel();   // the match plays the other build
+  assert.equal((await w.warm()).module, null);
+  assert.equal((await w.warm()).response, null);
+  const plain = { response: 'copy', module: 'module2', sha: SHA };
+  releaseCopy(plain);   // the 64 MB build's warm, for a big-map match
+  assert.deepEqual(plain, { response: null, module: null, sha: SHA });
+});
+
+test('a module compiled from the network that will not instantiate fetches again without evicting the cache\'s good copy', async () => {
+  const w = compilingWasm({ badInstance: true });
+  const net = fakeNetwork();
+  let evicted = 0;
+  const got = [];
+  wasmHook({ response: null, module: 'module1', fetchWasm: net, evict: async () => { evicted++; }, log: () => {}, wasm: w, onAbort: () => got.push('abort') })({}, (i, m) => got.push([i, m]));
+  await settle();
+  assert.deepEqual(got, [['i', 'm']]);
+  assert.equal(evicted, 0);
+  assert.equal(net.calls, 1);
+});
