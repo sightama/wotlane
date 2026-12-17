@@ -1108,6 +1108,56 @@ namespace
         fs::remove_all(dir);
     }
 
+    // a setting changed during a network match (F11's display mode, the pause menu's options) saves the file with the player's own values:
+    // the lobby's modifiers and the match profile are forced for this run only and never land in settings.ini (#523)
+    TEST(settings_saved_in_a_network_match_keep_the_players_own_values)
+    {
+        namespace st = wotm::settings;
+        namespace fs = std::filesystem;
+        int before[st::kKeys];
+        for (int k = 0; k < st::kKeys; ++k)
+            before[k] = st::g_val[k].load();
+        auto env = [](const char *k, const char *v) {
+#ifdef _WIN32
+            _putenv_s(k, v ? v : "");
+#else
+            v ? setenv(k, v, 1) : unsetenv(k);
+#endif
+        };
+        const fs::path dir = fs::temp_directory_path() / "wotm_test_settings_net_save";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        std::ofstream(dir / "settings.ini", std::ios::trunc)
+            << "SETTINGS_VERSION=1\nWOTM_SUPERJUMP=0\nWOTM_FASTMONSTERS=0\nWOTM_LOCKTOGGLE=1\nWOTM_CLOSECAM=0\nWOTM_VERSUSWINS=0\n";
+        env("WOTM_SETTINGS", nullptr);
+        env("WOTM_NET", "127.0.0.1:7811");
+        env("WOTM_MODIFIERS", "jump,fast");
+        st::loadFrom(dir);
+        CHECK(st::get(st::SuperJump) == 1 && st::get(st::FastMonsters) == 1);   // forced for this match
+        CHECK(st::get(st::LockToggle) == 0 && st::get(st::CloseCam) == 1);
+        st::set(st::Display, st::get(st::Display) ? 0 : 1);   // F11 in the fight
+        std::string t = "\n";
+        {   // closed before remove_all below: Windows does not delete a file that is still open (remove_all throws)
+            std::ifstream f(dir / "settings.ini");
+            std::stringstream s;
+            s << f.rdbuf();
+            t += s.str();
+        }
+        auto has = [&](const std::string &line) { return t.find("\n" + line + "\n") != std::string::npos; };
+        CHECK(has("WOTM_SUPERJUMP=0") && has("WOTM_FASTMONSTERS=0"));
+        CHECK(has("WOTM_LOCKTOGGLE=1") && has("WOTM_CLOSECAM=0") && has("WOTM_VERSUSWINS=0"));
+        CHECK(st::get(st::SuperJump) == 1 && st::get(st::LockToggle) == 0);   // and the match still plays the forced values
+        env("WOTM_NET", nullptr);
+        env("WOTM_MODIFIERS", nullptr);
+        st::g_netProfile.store(false);
+        st::g_netMods.store(0);
+        st::g_path.clear();
+        st::g_pathPending = false;
+        for (int k = 0; k < st::kKeys; ++k)
+            st::g_val[k].store(before[k]);
+        fs::remove_all(dir);
+    }
+
     // Wide HUD (FEATURES tab): the HUD at the edges of a wide window, on by default; off keeps the game's 4:3 placement. Drawing only, so
     // never forced by the network profile
     TEST(wide_hud_setting_defaults_on_and_is_per_pc)

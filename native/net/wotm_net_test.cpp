@@ -6023,16 +6023,21 @@ namespace
         const std::vector<uint8_t> body = p::encode(j);
         packet.insert(packet.end(), body.begin(), body.end());
         again.sendPacket(packet);
-        bool refused = false;
-        for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2); !refused && std::chrono::steady_clock::now() < until;)
+        std::string refused;   // the Reject's reason
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2); refused.empty() && std::chrono::steady_clock::now() < until;)
         {
             again.pump();
             std::vector<uint8_t> in;
             while (again.nextPacket(in))
-                refused = refused || (in.size() > 1 && p::typeOf(std::vector<uint8_t>(in.begin() + 1, in.end())) == p::Type::Reject);
+            {
+                const std::vector<uint8_t> msg(in.begin() + std::min<size_t>(1, in.size()), in.end());
+                p::Reject r;
+                if (in.size() > 1 && p::typeOf(msg) == p::Type::Reject && p::decode(msg, r))
+                    refused = r.reason;
+            }
             again.waitReadable(10);
         }
-        CHECK(refused);
+        CHECK(refused == "token already used");   // the same member, not another refusal (a bad build, a full fight)
         CHECK(b.status() == Status::Running);
     }
 
