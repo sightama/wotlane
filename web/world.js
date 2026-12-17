@@ -40,15 +40,14 @@ export function canToggleWorldBots(w, { myName = '', firstFighter = '', watching
   return !!(w && !w.fighting && !w.rotating && !watching && w.startIn !== null && !w.botsLocked && firstFighter && firstFighter === myName);
 }
 
-// wires the world waiting card's bots button to `setBots(nextBots)` and updates its visibility and label: Enable bots while the world
-// has none (its default), Disable bots once the starter turned them on
-export function bindWorldBots({ button, isActive, getWorld, setBots, onError }) {
+// a waiting card button only the countdown's starter sees (canToggleWorldBots): `act(world)` on click, disabled while it runs, its
+// error to onError; `label(world)` its text
+function bindStarterButton({ button, isActive, getWorld, act, label, onError }) {
   button.addEventListener('click', async () => {
     if (!isActive()) return;
-    const nextBots = getWorld()?.bots === false;
     button.disabled = true;
     try {
-      await setBots(nextBots);
+      await act(getWorld());
     } catch (e) {
       onError?.(e);
     } finally {
@@ -58,9 +57,22 @@ export function bindWorldBots({ button, isActive, getWorld, setBots, onError }) 
   return {
     sync(w, state) {
       button.hidden = !isActive() || !canToggleWorldBots(w, state);
-      button.textContent = w?.bots === false ? 'Enable bots' : 'Disable bots';
+      button.textContent = label(w);
     },
   };
+}
+
+// wires the world waiting card's bots button to `setBots(nextBots)` and updates its visibility and label: Enable bots while the world
+// has none (its default), Disable bots once the starter turned them on
+export function bindWorldBots({ button, isActive, getWorld, setBots, onError }) {
+  return bindStarterButton({ button, isActive, getWorld, onError, act: (w) => setBots(w?.bots === false),
+    label: (w) => (w?.bots === false ? 'Enable bots' : 'Disable bots') });
+}
+
+// wires the waiting card's Start now button to `startNow()`: the starter ends the countdown at once instead of waiting it out (later
+// players drop in to the fight)
+export function bindWorldStartNow({ button, isActive, getWorld, startNow, onError }) {
+  return bindStarterButton({ button, isActive, getWorld, onError, act: () => startNow(), label: () => 'Start now' });
 }
 
 // the waiting card's line, from a WORLD line (parseWorld); `watching`: this page watches rather than fights

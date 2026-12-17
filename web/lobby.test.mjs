@@ -558,6 +558,14 @@ test('LobbyClient.set sends bots=0 or 1 and SETTINGS keeps botsOff while bots ar
   assert.equal('botsOff' in (await on), false);
 });
 
+test('LobbyClient.set sends start=1: the world\'s countdown starter starts the fight now', async () => {
+  const { ws, client } = await connected();
+  const now = client.set({ start: true });
+  assert.equal(ws.sent.at(-1), 'SET start=1');
+  ws.reply('SETTINGS WRLD stage=9 wins=0 mods=jump');
+  await now;
+});
+
 test('worldRefusal tells a full world from a fight that takes no one in yet, and passes other errors', () => {
   assert.equal(worldRefusal('world-full all 8 places in the world are taken'), 'full');
   assert.equal(worldRefusal('world-busy a fight is on (3/8); joining mid-fight is not possible yet'), 'busy');
