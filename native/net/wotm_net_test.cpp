@@ -45,6 +45,7 @@
 #include <stdexcept>
 #include <memory>
 #include <mutex>
+#include <limits>
 #include <thread>
 #include <functional>
 #include <string>
@@ -2467,16 +2468,105 @@ namespace
 #endif
     }
 
-    // the first line starting with `prefix` within `ms` in all, or "" (a lobby's PINGS every second must not keep a missing line
-    // waiting forever)
+    // ---- a loaded machine stops a whole process now and then for seconds (the server's thread under test with it) ----
+
+    std::atomic<const char *> g_testName{""};   // the test running now (main), for the stall line
+
+    // The time this test process could not run: a thread wakes every kTickMs and counts, of each wake more than kLateMs late, the time
+    // past its tick. A stall of a second or more is said with the test it hit (STALL lines), so a flake on a loaded machine shows it
+    class StallClock
+    {
+    public:
+        static constexpr int kTickMs = 10, kLateMs = 100, kSayMs = 1000;
+        static StallClock &get()
+        {
+            static StallClock c;
+            return c;
+        }
+        // the stalled time so far, the stall going on now included (the thread may not have woken since)
+        int64_t stalledMs() const
+        {
+            const int64_t pending = nowMs() - lastMs_.load() - kLateMs;
+            return stalledMs_.load() + std::max<int64_t>(0, pending);
+        }
+        static int64_t nowMs()
+        {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+    private:
+        StallClock()
+        {
+            lastMs_ = nowMs();
+            std::thread([this] {
+                for (;;)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(kTickMs));
+                    const int64_t now = nowMs(), gap = now - lastMs_.load();
+                    if (gap > kLateMs + kTickMs)
+                    {
+                        stalledMs_ += gap - kTickMs;
+                        if (gap >= kSayMs)
+                            std::printf("  STALL this process did not run for %lld ms (in %s)\n", static_cast<long long>(gap), g_testName.load());
+                    }
+                    lastMs_ = now;
+                }
+            }).detach();
+        }
+        std::atomic<int64_t> lastMs_{0}, stalledMs_{0};
+    };
+
+    // A deadline `ms` from now that counts only the time this process could run: a stall moves it later by as long (a line the server,
+    // stopped with the process, sends on waking, still counts as on time)
+    class RunDeadline
+    {
+    public:
+        explicit RunDeadline(int ms) : endMs_(StallClock::nowMs() + ms), stalledAt_(StallClock::get().stalledMs()) {}
+        int leftMs() const
+        {
+            const int64_t left = endMs_ + (StallClock::get().stalledMs() - stalledAt_) - StallClock::nowMs();
+            return static_cast<int>(std::clamp<int64_t>(left, 0, std::numeric_limits<int>::max()));
+        }
+        bool passed() const { return leftMs() <= 0; }
+        RunDeadline operator+(std::chrono::milliseconds later) const
+        {
+            RunDeadline d = *this;
+            d.endMs_ += later.count();
+            return d;
+        }
+
+    private:
+        int64_t endMs_, stalledAt_;
+    };
+
+    // MatchClient::waitFrame for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no frame missing
+    bool waitFrameRunning(MatchClient &client, uint32_t frame, int ms)
+    {
+        const RunDeadline until(ms);
+        while (!until.passed())
+            if (client.waitFrame(frame, std::min(until.leftMs(), 100)))
+                return true;
+        return false;
+    }
+
+    // the first line starting with `prefix` within `ms` in all (of the time this process runs: RunDeadline), or "" (a lobby's PINGS
+    // every second must not keep a missing line waiting forever)
     std::string readUntil(wotm_net::LineLink &s, const std::string &prefix, int ms = 5000)
     {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        const RunDeadline until(ms);
         std::string line;
-        for (auto left = ms; left > 0; left = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count()))
+        for (int left = ms; left > 0; left = until.leftMs())
         {
-            if (!s.readLine(line, left))
-                break;
+            // in slices: a stall of the process inside one runs out that read's own time, not the deadline's. A read that fails at
+            // once is a closed link: no line will come
+            const int slice = std::min(left, 200);
+            const auto asked = std::chrono::steady_clock::now();
+            if (!s.readLine(line, slice))
+            {
+                if (std::chrono::steady_clock::now() - asked < std::chrono::milliseconds(slice / 2))
+                    break;
+                continue;
+            }
             if (line.rfind(prefix, 0) == 0)
                 return line;
         }
@@ -6823,21 +6913,21 @@ namespace
         return c;
     }
 
-    // When a world's MATCH lines are due at the latest, counted from its first member's join (`joined`): the world starts
-    // worldStartWaitMs after it (at most a minute counted: a test that sets more expects the room to fill first), and a machine under
-    // load sends the line late, so a line read's 5 s more. One time for every member of a room, so each waits only until then
-    using Due = std::chrono::steady_clock::time_point;
-    Due worldMatchDue(const ServerConfig &cfg, Due joined = std::chrono::steady_clock::now())
+    // When a world's MATCH lines are due at the latest, counted from its first member's join (now): the world starts worldStartWaitMs
+    // after it (at most a minute counted: a test that sets more expects the room to fill first), and a machine under load sends the
+    // line late, so a line read's 5 s more, of the time this process runs (RunDeadline). One time for every member of a room, so each
+    // waits only until then
+    using Due = RunDeadline;
+    Due worldMatchDue(const ServerConfig &cfg)
     {
-        return joined + std::chrono::milliseconds(std::clamp<int64_t>(cfg.worldStartWaitMs, 0, 60000) + 5000);
+        return RunDeadline(static_cast<int>(std::clamp<int64_t>(cfg.worldStartWaitMs, 0, 60000) + 5000));
     }
 
     // a world's MATCH line, as key=value pairs, read until `due`; none by then throws (the test stops there, its reason named, instead of
     // going on with an empty line)
     std::map<std::string, std::string> worldMatch(wotm_net::LineLink &s, Due due)
     {
-        const int64_t left = std::chrono::duration_cast<std::chrono::milliseconds>(due - std::chrono::steady_clock::now()).count();
-        const int ms = static_cast<int>(std::clamp<int64_t>(left, 1, 65000));
+        const int ms = std::clamp(due.leftMs(), 1, 65000);
         const std::string line = readUntil(s, "MATCH ", ms);
         if (line.empty())
             throw std::runtime_error("no MATCH line within " + std::to_string(ms) + " ms");
@@ -6846,7 +6936,7 @@ namespace
     // the same for a fight that is made at once (a room that filled, or one already running): a line read's 5 s
     std::map<std::string, std::string> worldMatch(wotm_net::LineLink &s)
     {
-        return worldMatch(s, std::chrono::steady_clock::now() + std::chrono::milliseconds(5000));
+        return worldMatch(s, RunDeadline(5000));
     }
 
     // a MATCH field, "" when the line has none (a fight with no bots has no bots=)
@@ -6989,12 +7079,13 @@ namespace
         return c;
     }
 
-    // the lines up to and including the first one starting with `prefix`, all joined with newlines ("" when it never came)
+    // the lines up to and including the first one starting with `prefix`, all joined with newlines ("" when it never came within `ms`
+    // of the time this process runs: RunDeadline)
     std::string linesUntil(wotm_net::LineLink &s, const std::string &prefix, int ms = 5000)
     {
         std::string all, line;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-        while (std::chrono::steady_clock::now() < until)
+        const RunDeadline until(ms);
+        while (!until.passed())
         {
             line = readUntil(s, "", 500);
             if (line.empty())
@@ -7888,7 +7979,7 @@ namespace
                         ++answered;
                     }
                     const auto t0 = std::chrono::steady_clock::now();
-                    if (!client.waitFrame(frame > ahead ? frame - ahead : 0u, 3000))
+                    if (!waitFrameRunning(client, frame > ahead ? frame - ahead : 0u, 3000))
                     {
                         failed = true;
                         return;
@@ -8282,7 +8373,7 @@ namespace
         std::string why;
         try
         {
-            worldMatch(a, started + std::chrono::milliseconds(200));
+            worldMatch(a, RunDeadline(200));
         }
         catch (const std::runtime_error &e)
         {
@@ -10292,9 +10383,9 @@ namespace
         // the server's next line with its MAC taken off ("" for none within `ms`, or one that fails); the server's pings are skipped
         std::string next(int ms)
         {
-            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            const RunDeadline until(ms);
             std::string line;
-            while (std::chrono::steady_clock::now() < until)
+            while (!until.passed())
             {
                 if (!s.readLine(line, 50))
                     continue;
@@ -16014,6 +16105,7 @@ int main(int argc, char **argv)
         if (!only.empty() && std::string(t.name).find(only) == std::string::npos)
             continue;
         const int before = g_failures;
+        g_testName = t.name;
         try
         {
             t.run();
