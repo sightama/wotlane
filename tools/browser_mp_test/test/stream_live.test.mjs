@@ -15,6 +15,11 @@ test('seats-full against a server of its own needs --lobby', () => {
   assert.equal(lobbyRefusal({ scenario: 'seats-full', url: 'http://127.0.0.1:8080/', serverLog: 'server.log', lobby: '127.0.0.1:17777' }), '');
 });
 
+test('park-fill sends lobby-only joiners too: --lobby against a server of its own, none on the live site', () => {
+  assert.match(lobbyRefusal({ scenario: 'park-fill', url: 'http://127.0.0.1:8080/', serverLog: 'server.log' }), /--lobby/);
+  assert.equal(lobbyRefusal({ scenario: 'park-fill', url: 'https://playwotm.com/' }), '');
+});
+
 test('the other scenarios send no lobby-only joiners and need no --lobby', () => {
   assert.equal(lobbyRefusal({ scenario: 'join', url: 'http://127.0.0.1:8080/', serverLog: 'server.log' }), '');
 });
