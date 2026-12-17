@@ -638,7 +638,14 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   unpaced), so it trails the members' frontier by its loopback hop. `--spectate-delay` does not apply to it. Nobody waits for it: it is
   out of the delay, the holdback and the pace note. Its connection acks every input even when its game is slow, so its lag is read from
   its hashes: a frame every member has hashed waits at most `copyBehindMs` (5 s) for the copy's hash, then the copy is out (`why=behind`)
-  and the frame is judged by the members. Like any watcher it is also dropped if its game never reaches the match.
+  and the frame is judged by the members. Like any watcher it is also dropped if its game never reaches the match. With
+  `--copy-stall-keeps-seats` (`ServerConfig::copyStallKeepsSeats`, off by default) a copy that late is only late (`event=sim_late`): the
+  frames are judged by the members, it is asked for no state, and it keeps drawing for the thin seats; its hashes of the frames judged
+  meanwhile are checked against the room's (one that differs takes it out), and one within `kCopyCaughtUpFrames` of the newest judged
+  frame means it caught up: it referees again (`event=sim_caught_up`). Late for `copyLostMs` (20 s) it is out. When it leaves, the seats
+  whose game runs stay: a stream-first joiner and a demoted member run the game from their Promote as with the copy, and one that has
+  not said so within `copyLostMs` goes ("your game did not take over in time"); only the seats with no game (thin players, thin
+  spectators) go with the copy. Without the flag, every thin seat goes with it.
 - **Donor.** A joiner's (and a watcher's) state comes from the copy alone while it is in the fight: one copy, taken as it is (the server's
   own computation), so no member uploads a state from home. A copy that does not send it in time is left out and two members are asked,
   as without it.

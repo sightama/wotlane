@@ -12258,22 +12258,24 @@ namespace
     struct DemoteFight
     {
         CopyStarts starts;
-        ServerConfig cfg = demoteConfig(starts);
-        RunningServer rs{cfg};
+        ServerConfig cfg;
+        RunningServer rs;
         std::vector<std::unique_ptr<LineSocket>> lines;
         std::vector<std::unique_ptr<WorldMember>> members;
         WorldMember *ana = nullptr, *bia = nullptr;
         std::unique_ptr<WorldMember> copy;
-        static ServerConfig demoteConfig(CopyStarts &s)
+        static ServerConfig demoteConfig(CopyStarts &s, bool keepSeats = false)
         {
             ServerConfig c = clockConfig(s);
+            c.copyStallKeepsSeats = keepSeats;
             c.thinStream = true;
             c.worldStartWaitMs = 600;
             c.clockBehindMs = 1000;
             c.clockGraceMs = 0;
             return c;
         }
-        explicit DemoteFight(const std::string &anaHello = "")   // Ana's HELLO extras
+        // anaHello: Ana's HELLO extras; keepSeats: ServerConfig::copyStallKeepsSeats
+        explicit DemoteFight(const std::string &anaHello = "", bool keepSeats = false) : cfg(demoteConfig(starts, keepSeats)), rs(cfg)
         {
             members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {anaHello, "demote=1"});
             ana = members[0].get(), bia = members[1].get();
@@ -13753,14 +13755,15 @@ namespace
     struct StreamFirstJoin
     {
         CopyStarts starts;
-        ServerConfig cfg = thinPlayerConfig(starts);
-        RunningServer rs{cfg};
+        ServerConfig cfg;
+        RunningServer rs;
         LineSocket a, t;
         std::map<std::string, std::string> fight;
         std::unique_ptr<WorldMember> ana, copy;
         ThinPlayer tia;
         uint32_t seat = 0, takeover = MatchClient::kNoFrame;
-        StreamFirstJoin()
+        // keepSeats: ServerConfig::copyStallKeepsSeats; lostMs: its copyLostMs (0: the default)
+        explicit StreamFirstJoin(bool keepSeats = false, int lostMs = 0) : cfg(configFor(starts, keepSeats, lostMs)), rs(cfg)
         {
             ana = startWorldFight(cfg, a, fight);
             copy = playCopy(starts.wait());
@@ -13776,7 +13779,176 @@ namespace
         }
         // the first frame Tia's hashes check at, a few hash frames past the copy's (the room has not judged it yet)
         uint32_t ahead() const { return (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery; }
+        static ServerConfig configFor(CopyStarts &s, bool keepSeats, int lostMs)
+        {
+            ServerConfig c = thinPlayerConfig(s);
+            c.copyStallKeepsSeats = keepSeats;
+            if (lostMs > 0)
+                c.copyLostMs = lostMs;
+            return c;
+        }
     };
+
+    // ServerConfig::copyStallKeepsSeats: a copy whose hash is copyBehindMs late is only late (event=sim_late): the frames are judged
+    // without it, it keeps drawing, and once a hash of its comes for a frame the room has not judged yet it referees again
+    // (event=sim_caught_up), its hashes of the frames judged meanwhile checked against the room's
+    TEST(copy_stall_late_copy_stays_and_referees_again)
+    {
+        const fs::path dir = tempDir("copylate");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.copyBehindMs = 1000;
+        cfg.copyStallKeepsSeats = true;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }));
+        copy->halt();   // its game stops; its connection stays
+        CHECK(waitForDiag(dir, "event=sim_late").find("event=sim_late") != std::string::npos);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(readDiagDir(dir).find("event=sim_gone") == std::string::npos);
+        copy->stop = false;
+        copy->pace = std::chrono::milliseconds(1);   // it runs again, faster than the room (a headless copy is unpaced): it catches up
+        copy->play();
+        CHECK(waitForDiag(dir, "event=sim_caught_up").find("event=sim_caught_up") != std::string::npos);
+        CHECK(readDiagDir(dir).find("event=sim_gone") == std::string::npos && !ana->failed && !copy->failed);
+    }
+
+    // a copy late for ServerConfig::copyLostMs is out (event=sim_gone why=behind), and a thin player, whose game is the copy's drawing,
+    // goes with it
+    TEST(copy_stall_copy_late_too_long_is_out_with_the_thin_players)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.copyBehindMs = 1000;
+        cfg.copyStallKeepsSeats = true;
+        cfg.copyLostMs = 3000;
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, worldMatch(t)), err) && tia.client.waitStarted(5000));
+        tia.play(tia.client.firstMissing());
+        CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
+        copy->halt();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));   // late (1 s), not lost (3 s): Tia keeps her seat
+        CHECK(tia.client.status() == MatchClient::Status::Running);
+        CHECK(waitFor([&] { return tia.client.status() != MatchClient::Status::Running; }, 10000));
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 60; }, 10000) && !ana->failed);
+    }
+
+    // when the copy leaves, a stream-first joiner (its game holds the state and catches up hidden) keeps its seat and runs the game once
+    // it says so (Promote), as it would with the copy; without ServerConfig::copyStallKeepsSeats it is taken out with the copy
+    bool streamFirstJoinerOutlivesTheCopy(bool keep)
+    {
+        StreamFirstJoin j(keep);
+        j.copy->client.stop();   // the copy leaves (its process ended)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        if (j.tia.client.status() != MatchClient::Status::Running)
+            return false;
+        const uint32_t at = (static_cast<uint32_t>(j.ana->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery;
+        j.tia.client.promote(at);
+        for (uint32_t f = at; f < at + 4u * WorldMember::kHashEvery; f += WorldMember::kHashEvery)
+            j.tia.client.sendHash(f, j.ana->hashOf(f));
+        CHECK(waitFor([&] { return j.ana->frame > at + 5u * WorldMember::kHashEvery; }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(!j.ana->failed);
+        return j.tia.client.status() == MatchClient::Status::Running;
+    }
+
+    TEST(copy_stall_stream_first_joiner_outlives_the_copy)
+    {
+        CHECK(streamFirstJoinerOutlivesTheCopy(true));
+    }
+
+    TEST(copy_stall_off_stream_first_joiner_goes_with_the_copy)
+    {
+        CHECK(!streamFirstJoinerOutlivesTheCopy(false));
+    }
+
+    // a late copy donates nothing (its state is behind the room's): a joiner meanwhile gets the state from a member
+    TEST(copy_stall_late_copy_is_asked_for_no_state)
+    {
+        const fs::path dir = tempDir("copylatedonor");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.copyBehindMs = 1000;
+        cfg.copyStallKeepsSeats = true;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }));
+        copy->halt();
+        CHECK(waitForDiag(dir, "event=sim_late").find("event=sim_late") != std::string::npos);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+        CHECK(ana->answered == 1 && copy->answered == 0 && !ana->failed && !bia->failed);
+    }
+
+    // a late copy whose state differs from the room's when it comes back (its hash of a frame judged without it) is out
+    TEST(copy_stall_late_copy_that_differs_is_out)
+    {
+        const fs::path dir = tempDir("copylatediffers");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.copyBehindMs = 1000;
+        cfg.copyStallKeepsSeats = true;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }));
+        copy->halt();
+        CHECK(waitForDiag(dir, "event=sim_late").find("event=sim_late") != std::string::npos);
+        copy->hashSalt = 1;   // what it computes from here differs from the room's
+        copy->stop = false;
+        copy->pace = std::chrono::milliseconds(1);
+        copy->play();
+        CHECK(waitForDiag(dir, "event=sim_gone").find("why=its") != std::string::npos);
+        CHECK(readDiagDir(dir).find("event=sim_caught_up") == std::string::npos && !ana->failed);
+    }
+
+    // a seat kept when the copy left whose game never says it runs (no Promote) goes ServerConfig::copyLostMs after the copy did
+    TEST(copy_stall_kept_seat_that_never_takes_over_goes)
+    {
+        StreamFirstJoin j(true, 3000);
+        j.copy->client.stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(j.tia.client.status() == MatchClient::Status::Running);
+        CHECK(waitFor([&] { return j.tia.client.status() != MatchClient::Status::Running; }, 30000));
+        CHECK(j.tia.client.message().find("did not take over") != std::string::npos && !j.ana->failed);
+    }
+
+    // with ServerConfig::copyStallKeepsSeats a member demoted to the stream keeps its seat when the copy leaves (its game runs hidden),
+    // and runs the game again once it says so; without it the member goes with the copy
+    TEST(copy_stall_demoted_member_outlives_the_copy)
+    {
+        DemoteFight f("", true);
+        f.bia->halt();
+        CHECK(waitFor([&] { return f.bia->client.demotedAt() != MatchClient::kNoFrame; }, 6000));
+        StreamSampling sampling(f.bia->client);
+        f.copy->client.stop();   // the copy leaves
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(f.bia->client.status() == MatchClient::Status::Running);
+        const uint32_t at = (static_cast<uint32_t>(f.ana->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery;
+        f.bia->client.promote(at);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(f.bia->client.status() == MatchClient::Status::Running && f.ana->client.status() == MatchClient::Status::Running);
+    }
 
     // once its game holds the sealed frames, the stream-first joiner says so (MatchClient::promote) and runs the game in its seat (no
     // leave, no takeover); until its hashes have matched the room's (kJoinerChecks after its takeover), as any joiner's, it is checked,
