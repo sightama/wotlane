@@ -1504,6 +1504,7 @@ namespace wotm_net
             m.refereeWaits.clear();
             m.rejudge = true;
             m.refereeLate = false;
+            m.lateHolders.clear();
             m.copyGoneAt = cfg_.copyStallKeepsSeats ? Clock::now() : Clock::time_point{};
             log("lobby %s: the server's copy of the fight is out after deciding %u frame(s) of hashes%s%s", l.code.c_str(), m.refereed,
                 why.empty() ? "" : ": ", why.c_str());
@@ -3907,7 +3908,9 @@ namespace wotm_net
     {
         // a device that only draws, or one that runs the game and joins a fight in progress on the stream first (on a big map, at the
         // start too, when a copy can start to draw it: it stays on the stream; with none, as off a big map, it keeps its game)
-        const bool streamFirst = (midFight || (bigMap && copyCanStart())) && c.promote && c.wire >= proto::kWireStreamFirst;
+        // (not while the copy is late: its stream stalls, so a joiner that runs the game joins with a member's state)
+        const bool streamFirst = (midFight || (bigMap && copyCanStart())) && c.promote && c.wire >= proto::kWireStreamFirst &&
+                                 !(midFight && m.refereeLate);
         return (c.thin || streamFirst) && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
                seat < static_cast<size_t>(c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte) &&
                (!midFight || refereeOf(m));
@@ -4394,7 +4397,22 @@ namespace wotm_net
                         {
                             const auto room = m->agreed.find(h.frame);
                             if (room != m->agreed.end() && room->second != h.hash)
-                                return dropReferee(*m, "its state differs from the fight's (frame " + std::to_string(h.frame) + ")", h.frame);
+                            {
+                                // two members or more held the room's hash: the copy is the one wrong. One alone is not corroborated:
+                                // the copy refereed the room before it was late, so its state stands and that member's is the one out
+                                const auto held = m->lateHolders.find(h.frame);
+                                if (held == m->lateHolders.end() || held->second.size() >= 2u)
+                                    return dropReferee(*m, "its state differs from the fight's (frame " + std::to_string(h.frame) + ")", h.frame);
+                                room->second = h.hash;
+                                for (const int si : held->second)
+                                    if (!m->slots[static_cast<size_t>(si)].gone)
+                                    {
+                                        log("lobby %s: the server's copy, back from late, differs from %s alone on frame %u: the copy's state stands",
+                                            l.code.c_str(), m->slots[static_cast<size_t>(si)].name.c_str(), h.frame);
+                                        diagEvent(l, "event=sim_upheld frame=" + std::to_string(h.frame) + " player=" + m->slots[static_cast<size_t>(si)].name);
+                                        takeOutOnDesync(*m, si, h.frame, "");
+                                    }
+                            }
                             if (h.frame + kCopyCaughtUpFrames < m->agreed.rbegin()->first)
                                 return;
                         }
@@ -5531,6 +5549,15 @@ namespace wotm_net
                 m.agreed[frame] = q.majority;
                 if (m.agreed.size() > 512u)
                     m.agreed.erase(m.agreed.begin());
+                if (m.refereeLate)   // judged without the copy: who held it, for when the copy comes back
+                {
+                    std::vector<int> &held = m.lateHolders[frame];
+                    for (const quorum::Vote &o : votes)
+                        if (o.hash == q.majority)
+                            held.push_back(o.slot);
+                    if (m.lateHolders.size() > 512u)
+                        m.lateHolders.erase(m.lateHolders.begin());
+                }
             }
             // the RAM above 32 MB (the block hashes after the first 256, from builds that send them): report-only, among the members
             // whose total agrees with the majority's; the first few differences of a match are logged

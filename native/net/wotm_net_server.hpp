@@ -481,6 +481,9 @@ namespace wotm_net
             // game kept (they have copyLostMs to say they run it)
             bool refereeLate = false;
             Clock::time_point refereeLateSince{}, copyGoneAt{};
+            // the members that held the hash agreed on each frame judged while the copy was late: two or more corroborate it, so a
+            // copy that comes back with another state is out; one alone does not, and the copy's state stands (Server::onHash)
+            std::map<uint32_t, std::vector<int>> lateHolders;
             uint32_t refereed = 0;   // the frames whose hashes the copy's decided (logged when it leaves the fight)
             // the frames every member has hashed that wait for the copy's hash, and since when (the oldest one's wait is the copy's lag)
             std::map<uint32_t, Clock::time_point> refereeWaits;
