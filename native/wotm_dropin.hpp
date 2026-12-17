@@ -19,8 +19,9 @@ namespace rb = wotm::rollback;
 // is only what changed since: the chunks of each piece and the pages of the paged RAM whose hash differs from that frame's, and the
 // streams (blobs) the first frame didn't hold. The donor keeps the first frame's hashes (Baseline, about 100 KB for 49 MB of RAM) and its
 // streams; the joiner keeps the whole first frame (its own snapshot) to rebuild over. A stream's samples load while it plays (the sound
-// engine's loader), so its hash is taken only when the state is encoded or decoded, once every stream's samples are in: two donors whose
-// downloads were at different points at the first frame then send the same state.
+// engine's loader), so a donor takes its hashes only when it encodes, once every stream's samples are in: two donors whose downloads
+// were at different points at the first frame then send the same state. A stream the first frame held travels as its place there, so a
+// joiner rebuilds the state while its own download of that stream goes on.
 constexpr uint32_t kChunkBytes = rb::kPageBytes;
 constexpr uint32_t kMaxPieceBytes = 64u << 20, kMaxPagedBytes = 128u << 20, kMaxRanges = 64, kMaxBlobs = 4096;
 
@@ -194,11 +195,14 @@ inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, c
     for (const rb::Blob &blob : s.blobs)
     {
         const uint64_t h = blob ? hashOf(blob->data(), blob->size()) : 0u;
-        const bool held = std::find(baseHashes.begin(), baseHashes.end(), h) != baseHashes.end();
+        const auto at = std::find(baseHashes.begin(), baseHashes.end(), h);
+        const bool held = at != baseHashes.end();
         o.pod<uint64_t>(h);
         o.pod<uint32_t>(blob ? static_cast<uint32_t>(blob->size()) : 0u);
         o.pod<uint8_t>(held ? 1u : 0u);
-        if (!held && blob)
+        if (held)   // its place in the first frame, which the joiner holds alike, so it needs none of the samples to find it
+            o.pod<uint32_t>(static_cast<uint32_t>(at - baseHashes.begin()));
+        else if (blob)
             o.bytes(blob->data(), blob->size());
     }
     return std::move(o.b);
@@ -308,10 +312,12 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
             return fail("bad stream");
         if (held)
         {
-            const auto it = std::find_if(base.blobs.begin(), base.blobs.end(), [&](const rb::Blob &b) { return b && b->size() == size && hashOf(b->data(), b->size()) == h; });
-            if (it == base.blobs.end())
+            // the stream at that place of this PC's own first frame: its samples may still be loading (they fill the same buffer in
+            // place), and they are only what the stream sounds like, so they are not compared here
+            const uint32_t at = in.pod<uint32_t>();
+            if (!in.ok || at >= base.blobs.size() || !base.blobs[at] || base.blobs[at]->size() != size)
                 return fail("a stream this PC's first frame doesn't hold");
-            out.blobs.push_back(*it);
+            out.blobs.push_back(base.blobs[at]);
             continue;
         }
         const uint8_t *src = in.skip(size);
