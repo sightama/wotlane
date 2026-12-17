@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { syncBuiltinMods } = createRequire(import.meta.url)('./builtin_mods.js');
+const { syncBuiltinMods, downloadBuiltinMods } = createRequire(import.meta.url)('./builtin_mods.js');
 
 // an in-memory stand-in for the parts of the OPFS directory API the module uses
 class Dir {
@@ -78,4 +78,19 @@ test('the record of what was copied lives outside mods/ (it must not change the 
   const root = new Dir();
   await syncBuiltinMods(root, manifest('h1', FILES), server(FILES).fetchBytes);
   assert.deepEqual([...root.files.keys()], ['builtin_mods.json']);
+});
+
+test('the files can be downloaded before the game starts, and the copy then writes them without fetching again', async () => {
+  const root = new Dir();
+  const { fetched, fetchBytes } = server(FILES);
+  const bytes = await downloadBuiltinMods(root, manifest('h1', FILES), fetchBytes);   // on the front panel
+  assert.deepEqual([...bytes.keys()].sort(), Object.keys(FILES).sort());
+  const later = [];   // at the game's start: what is in memory, else the network
+  assert.equal(await syncBuiltinMods(root, manifest('h1', FILES), async (p) => bytes.get(p) ?? (later.push(p), fetchBytes(p))), 2);
+  assert.deepEqual(later, []);
+  assert.equal(fetched.length, 2);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+  // the same built-in mods already there: nothing to download
+  assert.equal((await downloadBuiltinMods(root, manifest('h1', FILES), fetchBytes)).size, 0);
+  assert.equal(fetched.length, 2);
 });

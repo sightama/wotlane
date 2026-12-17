@@ -44,5 +44,15 @@ async function syncBuiltinMods(root, manifest, fetchBytes) {
   return manifest.files.length;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { syncBuiltinMods };
-else globalThis.wotmSyncBuiltinMods = syncBuiltinMods;
+// The bytes of every file syncBuiltinMods would copy (an empty Map when the same built-in mods are already there), path -> bytes.
+// boot.js starts it while the visitor is still on the front panel, so the copy at the game's start writes from memory instead of
+// downloading on the way to the first frame
+async function downloadBuiltinMods(root, manifest, fetchBytes) {
+  const bytes = new Map();
+  if ((await readRecord(root)).hash !== manifest.hash)
+    for (const { path } of manifest.files) bytes.set(path, await fetchBytes(path));
+  return bytes;
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { syncBuiltinMods, downloadBuiltinMods };
+else Object.assign(globalThis, { wotmSyncBuiltinMods: syncBuiltinMods, wotmDownloadBuiltinMods: downloadBuiltinMods });

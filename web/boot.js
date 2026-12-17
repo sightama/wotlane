@@ -271,6 +271,24 @@
   // then the rest of the game, in the background (web/game_prefetch.js)
   Promise.all([discWarm, wasmWarm]).then(() => window.wotmGamePrefetch?.start(out));
 
+  // the built-in mods' manifest and, when this browser does not have them yet, their files (null: none served, or unreadable)
+  async function modBytes(path) {
+    const f = await fetch('mods/' + path.split('/').map(encodeURIComponent).join('/'));
+    if (!f.ok) throw new Error(`mods/${path}: HTTP ${f.status}`);
+    return new Uint8Array(await f.arrayBuffer());
+  }
+  const builtinMods = (async () => {
+    try {
+      const r = await fetch('mods/manifest.json', { cache: 'no-store' });
+      if (!r.ok) return null;
+      const manifest = await r.json();
+      return { manifest, bytes: await wotmDownloadBuiltinMods(await navigator.storage.getDirectory(), manifest, modBytes) };
+    } catch (e) {
+      out('[mods] built-in mods not downloaded ahead: ' + e.message);
+      return null;
+    }
+  })();
+
   // loads the game once (front.js calls it for single player, or with a lobby's match environment); `build` is version.json's
   // simulation id (sim), which the server compares with the lobby's
   let started = false;
@@ -399,17 +417,18 @@
   }
 
   // mirrors the built-in mods served with the page into the browser's mods folder (web/builtin_mods.js); a failure is logged and
-  // the game starts anyway (with whatever mods are there)
+  // the game starts anyway (with whatever mods are there). Their files come down while the visitor is on the front panel
+  // (builtinMods, started with the page): at the game's start only the copy is left
   async function syncMods() {
     try {
-      const r = await fetch('mods/manifest.json', { cache: 'no-store' });
-      if (!r.ok) return;
-      const fetchBytes = async (path) => {
-        const f = await fetch('mods/' + path.split('/').map(encodeURIComponent).join('/'));
-        if (!f.ok) throw new Error(`mods/${path}: HTTP ${f.status}`);
-        return new Uint8Array(await f.arrayBuffer());
-      };
-      const copied = await wotmSyncBuiltinMods(await navigator.storage.getDirectory(), await r.json(), fetchBytes);
+      let got = await builtinMods;
+      if (!got) {   // the early download failed: the manifest again, and the files as the copy needs them
+        const r = await fetch('mods/manifest.json', { cache: 'no-store' });
+        if (!r.ok) return;
+        got = { manifest: await r.json(), bytes: new Map() };
+      }
+      const copied = await wotmSyncBuiltinMods(await navigator.storage.getDirectory(), got.manifest,
+        async (path) => got.bytes.get(path) ?? modBytes(path));
       if (copied) out(`[mods] built-in mods updated (${copied} files)`);
     } catch (e) {
       out('[mods] built-in mods not updated: ' + e.message);
