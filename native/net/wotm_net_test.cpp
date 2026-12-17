@@ -14061,7 +14061,7 @@ namespace
         CHECK(ana->answered == 1 && copy->answered == 0 && !ana->failed && !bia->failed);
     }
 
-    // a late copy whose state differs from the room's when it comes back (its hash of a frame judged without it) is out
+    // a late copy whose state differs when it comes back from the room's, which two members agreed on without it, is out
     TEST(copy_stall_late_copy_that_differs_is_out)
     {
         const fs::path dir = tempDir("copylatediffers");
@@ -14070,10 +14070,11 @@ namespace
         cfg.diagDir = dir.string();
         cfg.copyBehindMs = 1000;
         cfg.copyStallKeepsSeats = true;
+        cfg.worldStartWaitMs = 600;
         RunningServer rs(cfg);
-        LineSocket a;
-        std::map<std::string, std::string> fight;
-        auto ana = startWorldFight(cfg, a, fight);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get();
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return copy->frame > 60; }));
         copy->halt();
@@ -14095,6 +14096,115 @@ namespace
         CHECK(j.tia.client.status() == MatchClient::Status::Running);
         CHECK(waitFor([&] { return j.tia.client.status() != MatchClient::Status::Running; }, 30000));
         CHECK(j.tia.client.message().find("did not take over") != std::string::npos && !j.ana->failed);
+    }
+
+    // a joiner that runs the game and would join on the stream first (promote=1) while the copy is late joins as one that runs the game
+    // from the start (no thin seat on a stalled stream), with a member's state
+    TEST(copy_stall_stream_first_joiner_joins_from_a_member_while_the_copy_is_late)
+    {
+        const fs::path dir = tempDir("copylatejoin");
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.copyBehindMs = 1000;
+        cfg.copyStallKeepsSeats = true;
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }));
+        copy->halt();
+        CHECK(waitForDiag(dir, "event=sim_late").find("event=sim_late") != std::string::npos);
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        const auto match = worldMatch(t, worldMatchDue(cfg));
+        CHECK(match.count("join") && !match.count("thin") && !match.count("promote"));
+        auto tia = std::make_unique<WorldMember>();
+        tia->joiner = true;
+        std::string err;
+        CHECK(tia->client.start(joinerConfig(cfg, match), err) && tia->client.waitStarted(5000));
+        tia->play();
+        CHECK(waitFor([&] { return tia->client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+        CHECK(ana->answered == 1 && copy->answered == 0 && !ana->failed && !tia->failed);
+    }
+
+    // a late copy that comes back with a state that differs from frames the members judged without it: two members or more that agreed
+    // on those frames are right and the copy is out; one alone is not corroborated, and the copy (it refereed the room before) stays
+    // and the member is out, or repaired with the copy's state when its client can take it (`repairable`: HELLO repair=1).
+    // `copyPaceMs`: the copy comes back running a frame in that many ms, slower than the room (30 Hz), so it never catches up and is
+    // lost after copyLostMs (15 s here); 0: it comes back unpaced and catches up
+    std::string lateCopyMeetsADivergedRoom(int divergedMembers, bool repairable = false, int copyPaceMs = 0)
+    {
+        const fs::path dir = tempDir("copylatediverged");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.copyBehindMs = 1000;
+        cfg.copyStallKeepsSeats = true;
+        cfg.worldStartWaitMs = 600;
+        if (copyPaceMs > 0)
+            cfg.copyLostMs = 15000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        const std::vector<std::string> names = divergedMembers == 1 ? std::vector<std::string>{"Ana"} : std::vector<std::string>{"Ana", "Bia"};
+        auto ms = startWorldMembers(cfg, names, lines, {}, true, {repairable ? "repair=1" : ""});
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }));
+        copy->halt();
+        CHECK(waitForDiag(dir, "event=sim_late").find("event=sim_late") != std::string::npos);
+        const uint32_t from = (static_cast<uint32_t>(ms[0]->frame) / WorldMember::kHashEvery + 2u) * WorldMember::kHashEvery;
+        for (auto &m : ms)
+            m->wrongFrom = from;   // the members' state goes wrong alike while the copy is late
+        CHECK(waitFor([&] { return ms[0]->frame > from + 4u * WorldMember::kHashEvery; }, 10000));
+        copy->stop = false;
+        copy->pace = std::chrono::milliseconds(copyPaceMs > 0 ? copyPaceMs : 1);
+        copy->play();
+        if (copyPaceMs > 0)   // the copy upheld once, then lost: the member being repaired plays on
+        {
+            CHECK(waitFor([&] { return readDiagDir(dir).find("event=sim_gone") != std::string::npos; }, 30000));
+            CHECK(readDiagDir(dir).find("why=behind") != std::string::npos);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            return readDiagDir(dir);
+        }
+        CHECK(waitFor([&] { return readDiagDir(dir).find("event=sim_gone") != std::string::npos ||
+                                   readDiagDir(dir).find("event=repair ") != std::string::npos ||
+                                   ms[0]->client.status() != MatchClient::Status::Running; }, 15000));
+        // the copy's later hashes of the frames judged without it differ too (it catches up within this)
+        std::this_thread::sleep_for(std::chrono::milliseconds(repairable ? 1500 : 300));
+        return readDiagDir(dir);
+    }
+
+    TEST(copy_stall_returning_copy_beats_a_lone_diverged_member)
+    {
+        const std::string diag = lateCopyMeetsADivergedRoom(1);
+        CHECK(diag.find("event=sim_upheld") != std::string::npos && diag.find("event=desync_out player=Ana") != std::string::npos);
+        CHECK(diag.find("why=its") == std::string::npos);   // (the copy leaves only with the fight, Ana its last member)
+    }
+
+    // a lone member its client can repair is repaired once, with the copy's state once the copy caught up (a late copy donates nothing),
+    // and the copy's next hashes that differ from it (its state is on its way) take it out no more
+    TEST(copy_stall_returning_copy_repairs_a_lone_diverged_member)
+    {
+        const std::string diag = lateCopyMeetsADivergedRoom(1, true);
+        CHECK(diag.find("event=sim_upheld") != std::string::npos && diag.find("event=repair player=Ana") != std::string::npos);
+        CHECK(diag.find("event=drop_in_state_asked donors=(server)") != std::string::npos);
+        CHECK(diag.find("event=desync_out") == std::string::npos && diag.find("why=its") == std::string::npos);
+        CHECK(diag.find("event=left player=Ana") == std::string::npos);
+    }
+
+    // a copy lost (copyLostMs) while a lone member's repair waits for its state leaves that member playing on with its own state: nobody
+    // can send it one, and the copy that said it differs is gone
+    TEST(copy_stall_member_waiting_for_a_lost_copys_state_plays_on)
+    {
+        const std::string diag = lateCopyMeetsADivergedRoom(1, true, 40);
+        CHECK(diag.find("event=sim_upheld") != std::string::npos && diag.find("event=repair player=Ana") != std::string::npos);
+        CHECK(diag.find("event=desync_out") == std::string::npos && diag.find("event=left player=Ana") == std::string::npos);
+    }
+
+    TEST(copy_stall_returning_copy_is_out_against_two_members_that_agree)
+    {
+        const std::string diag = lateCopyMeetsADivergedRoom(2);
+        CHECK(diag.find("why=its") != std::string::npos && diag.find("event=sim_upheld") == std::string::npos);
     }
 
     // with ServerConfig::copyStallKeepsSeats a member demoted to the stream keeps its seat when the copy leaves (its game runs hidden),

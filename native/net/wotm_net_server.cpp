@@ -1202,10 +1202,12 @@ namespace wotm_net
         const Clock::time_point now = Clock::now();
         const bool seated = std::any_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot; });
         // seated joiners with no member left to check them against are the fight's players now: trusted, as a lone member is, so one
-        // of them can send its state to the next joiner
+        // of them can send its state to the next joiner (with copyStallKeepsSeats, not one being repaired while the copy is there: the
+        // copy's state is its way back)
+        const bool copy = cfg_.copyStallKeepsSeats && refereeOf(m) != nullptr;
         if (std::none_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot && !s.joiner; }))
             for (Slot &s : m.slots)
-                if (s.joiner && !s.bot && !s.gone)
+                if (s.joiner && !s.bot && !s.gone && !(s.repairing && copy))
                 {
                     s.joiner = false;
                     s.repairing = false, s.loadBy = {};
@@ -1504,6 +1506,7 @@ namespace wotm_net
             m.refereeWaits.clear();
             m.rejudge = true;
             m.refereeLate = false;
+            m.lateHolders.clear();
             m.copyGoneAt = cfg_.copyStallKeepsSeats ? Clock::now() : Clock::time_point{};
             log("lobby %s: the server's copy of the fight is out after deciding %u frame(s) of hashes%s%s", l.code.c_str(), m.refereed,
                 why.empty() ? "" : ": ", why.c_str());
@@ -1625,6 +1628,15 @@ namespace wotm_net
         if (picked.empty())   // every member is past the clock's limit (slow devices, an upload just ended): one of them rather than nobody
             if (const int d = pickDonor(m, picked, true); d >= 0)
                 picked.push_back(d);
+        // members being repaired with the copy's state while it is late (a returning copy upheld against a lone member): its state, once it
+        // caught up
+        const bool repairsOnly = std::all_of(waiting.begin(), waiting.end(), [](const Slot *s) { return s->repairing; });
+        if (picked.empty() && repairsOnly && m.refereeLate && refereeOf(m) && refereeOf(m)->peer)
+        {
+            m.transferWaitsForCopy = true;
+            log("lobby %s: the state for %zu member(s) being repaired waits for the server's copy to catch up", l.code.c_str(), waiting.size());
+            return;
+        }
         if (picked.empty())
         {
             log("lobby %s: no member can send the fight's state to %zu joiner(s)", l.code.c_str(), waiting.size());
@@ -3918,7 +3930,9 @@ namespace wotm_net
     {
         // a device that only draws, or one that runs the game and joins a fight in progress on the stream first (on a big map, at the
         // start too, when a copy can start to draw it: it stays on the stream; with none, as off a big map, it keeps its game)
-        const bool streamFirst = (midFight || (bigMap && copyCanStart())) && c.promote && c.wire >= proto::kWireStreamFirst;
+        // (not while the copy is late: its stream stalls, so a joiner that runs the game joins with a member's state)
+        const bool streamFirst = (midFight || (bigMap && copyCanStart())) && c.promote && c.wire >= proto::kWireStreamFirst &&
+                                 !(midFight && m.refereeLate);
         return (c.thin || streamFirst) && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
                seat < static_cast<size_t>(c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte) &&
                (!midFight || refereeOf(m));
@@ -4095,6 +4109,30 @@ namespace wotm_net
             {
                 l.match->rejudge = false;
                 checkHashes(*l.match);
+            }
+        // a state that waited for the late copy: the copy caught up (it sends it) or left. Gone, nobody can send it and the copy that said
+        // those members differ is out: they play on with their own state, members as before
+        for (Lobby &l : lobbies_)
+            if (l.match && l.match->transferWaitsForCopy && (!l.match->refereeLate || !refereeOf(*l.match)))
+            {
+                Match &m = *l.match;
+                m.transferWaitsForCopy = false;
+                if (refereeOf(m))
+                {
+                    if (!m.transfer.active)
+                        beginTransfer(m);
+                    continue;
+                }
+                for (Slot &s : m.slots)
+                    if (s.repairing && !s.gone)
+                    {
+                        s.joiner = s.repairing = false;
+                        s.hasState = true;
+                        s.loadBy = {};
+                        s.checkFrom = 0;
+                        s.hashFrom = s.lastHash + 1u;
+                        log("lobby %s: the server's copy left before it could repair %s: it plays on with its own state", l.code.c_str(), s.name.c_str());
+                    }
             }
         for (Lobby &l : lobbies_)   // a copy whose process ended in the middle of its fight is out of it at once
             if (l.match && l.match->copy && !l.match->copy->running())
@@ -4405,7 +4443,22 @@ namespace wotm_net
                         {
                             const auto room = m->agreed.find(h.frame);
                             if (room != m->agreed.end() && room->second != h.hash)
-                                return dropReferee(*m, "its state differs from the fight's (frame " + std::to_string(h.frame) + ")", h.frame);
+                            {
+                                // two members or more held the room's hash: the copy is the one wrong. One alone is not corroborated:
+                                // the copy refereed the room before it was late, so its state stands and that member's is the one out
+                                const auto held = m->lateHolders.find(h.frame);
+                                if (held == m->lateHolders.end() || held->second.size() >= 2u)
+                                    return dropReferee(*m, "its state differs from the fight's (frame " + std::to_string(h.frame) + ")", h.frame);
+                                room->second = h.hash;
+                                for (const int si : held->second)   // (one being repaired already gets the copy's state)
+                                    if (!m->slots[static_cast<size_t>(si)].gone && !m->slots[static_cast<size_t>(si)].repairing)
+                                    {
+                                        log("lobby %s: the server's copy, back from late, differs from %s alone on frame %u: the copy's state stands",
+                                            l.code.c_str(), m->slots[static_cast<size_t>(si)].name.c_str(), h.frame);
+                                        diagEvent(l, "event=sim_upheld frame=" + std::to_string(h.frame) + " player=" + m->slots[static_cast<size_t>(si)].name);
+                                        takeOutOnDesync(*m, si, h.frame, "");
+                                    }
+                            }
                             if (h.frame + kCopyCaughtUpFrames < m->agreed.rbegin()->first)
                                 return;
                         }
@@ -5542,6 +5595,15 @@ namespace wotm_net
                 m.agreed[frame] = q.majority;
                 if (m.agreed.size() > 512u)
                     m.agreed.erase(m.agreed.begin());
+                if (m.refereeLate)   // judged without the copy: who held it, for when the copy comes back
+                {
+                    std::vector<int> &held = m.lateHolders[frame];
+                    for (const quorum::Vote &o : votes)
+                        if (o.hash == q.majority)
+                            held.push_back(o.slot);
+                    if (m.lateHolders.size() > 512u)
+                        m.lateHolders.erase(m.lateHolders.begin());
+                }
             }
             // the RAM above 32 MB (the block hashes after the first 256, from builds that send them): report-only, among the members
             // whose total agrees with the majority's; the first few differences of a match are logged
