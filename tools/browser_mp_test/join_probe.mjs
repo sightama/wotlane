@@ -25,6 +25,7 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --dwell S         seconds a visitor stays on the front panel before it presses Join (default 0: at once), as a player who reads it
   --no-keeper       no member keeps a fight going: the visitor joins an empty world, whose fight starts with it after --world-wait
   --world-wait S    the world's countdown before a fight (default 5; the site's is 15)
+  --start-now       the visitor presses the waiting card's Start now (the countdown's starter ends it at once) as soon as it shows (mark startNow)
   --cold            a cold world, as the site is after a quiet while: the server has no copy (the copy VM asleep: it wakes only on a
                     fighter's real input, about 20 s later) and nobody plays (implies --no-keeper); the visitor's game starts the
                     fight as a member, and the visit ends at its own fight start ("[net] start: player", mark ownStart)
@@ -55,7 +56,7 @@ const mbps = Number(opt('mbps', '20')), delayMs = Number(opt('delay', '15'));
 const runs = Number(opt('runs', '1')), fightSecs = Number(opt('fight', '20')), staySecs = Number(opt('stay', '5'));
 const timeoutSecs = Number(opt('timeout', '180'));
 const dwellSecs = Number(opt('dwell', '0')), worldWait = opt('world-wait', '5'), cold = args.includes('--cold');
-const keeper = !args.includes('--no-keeper') && !cold;
+const keeper = !args.includes('--no-keeper') && !cold, startNow = args.includes('--start-now');
 const untilRuntime = opt('until', '') === 'runtime';
 const query = ['world=1', ...many('page-arg'), ...many('env')].join('&');
 const out = resolve(opt('out', mkdtempSync(join(tmpdir(), 'join-probe-'))));
@@ -141,12 +142,12 @@ async function visit(n) {
   const mark = (k, t) => { if (at[k] === undefined) at[k] = { t, bytes: bytesNow() }; };
   const t0 = Date.now();
   const nav = page.goto(`https://localhost:${proxy.port}/?${query}`, { timeout: timeoutSecs * 1000 });
-  let clicked = false, count = 0, endAt = Infinity;
+  let clicked = false, pressed = false, count = 0, endAt = Infinity;
   while (Date.now() - t0 < timeoutSecs * 1000 && Date.now() < endAt) {
     const s = await page.evaluate(() => {
-      const b = document.getElementById('joinWorld');
+      const b = document.getElementById('joinWorld'), now = document.getElementById('worldStartNow');
       return { lines: window.wotmLog || [], front: !!document.getElementById('monster')?.options.length,
-        button: !!b && !b.hidden && b.offsetParent !== null, started: !!window.Module };
+        button: !!b && !b.hidden && b.offsetParent !== null, startNow: !!now && !now.hidden && now.offsetParent !== null, started: !!window.Module };
     }).catch(() => null);
     const t = Date.now() - t0;
     samples.push([t, bytesNow()]);
@@ -156,6 +157,7 @@ async function visit(n) {
       if (s.started) mark('match', t);
       if (s.button) mark('button', t);
       if (s.button && !clicked && t >= dwellSecs * 1000) { clicked = true; joinWorld(page, `V${n}`, '1').then(() => mark('click', Date.now() - t0), (e) => errors.push(e.message)); }
+      if (startNow && s.startNow && !pressed) { pressed = true; page.click('#worldStartNow').then(() => mark('startNow', Date.now() - t0), (e) => errors.push(e.message)); }
       const text = s.lines.join('\n');
       if (/\[thin\] stream-first: first frame/.test(text)) mark('firstFrame', t);
       if (/\[dropin\] stream-first: promoted/.test(text)) mark('promoted', t);
@@ -205,7 +207,7 @@ else {
   lines.push('mark (s since navigation, MiB over the line by then: site and WebSockets)');
   for (const r of rows) {
     lines.push(`visitor ${r.n}:`);
-    for (const k of ['html', 'front', 'button', 'click', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted', 'ownStart'])
+    for (const k of ['html', 'front', 'button', 'click', 'startNow', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted', 'ownStart'])
       lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
     lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
     lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
