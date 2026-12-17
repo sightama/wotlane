@@ -193,6 +193,19 @@ namespace
         CHECK(wotm_net::clock::adviseDelay(5000, 0, f) == 15u);
     }
 
+    // ServerConfig::clockOwnStart: a member starts at its own delay only when it is lower than the fight's, its round trip has been
+    // measured (a browser's reads 0 until its first pong: it would start at the floor) and no delay is forced (--forced-delay wins)
+    TEST(clock_own_start_delay_only_when_measured_lower_and_not_forced)
+    {
+        namespace ck = wotm_net::clock;
+        const double f = wotm_net::proto::frameMs(2);
+        CHECK(ck::ownStartDelay(true, 3, 4, false, f) == 2u);
+        CHECK(ck::ownStartDelay(true, 60, 6, false, f) == 3u);
+        CHECK(ck::ownStartDelay(false, 0, 4, false, f) == 0u);    // not measured yet: the fight's
+        CHECK(ck::ownStartDelay(true, 3, 4, true, f) == 0u);      // forced: the fight's
+        CHECK(ck::ownStartDelay(true, 250, 4, false, f) == 0u);   // its own is no lower
+    }
+
     // the slack: one frame more once more than a twentieth of a window's frames came late; one less once the early ones cover a full
     // window (the oldest at least 7 s old, the newest under a second) whose 5th percentile has more than a frame and the margin to spare.
     // After a change (or restart()) it ignores proposals for kHold, which the member sent before its delay moved, then starts the window
@@ -11610,12 +11623,13 @@ namespace
 
     // the fight's start delay covers its farthest member (proto::startDelay); with ServerConfig::clockOwnStart each member on the clock
     // starts at its own (clock::adviseDelay of its own round trip), so a far member's start costs the others nothing. Bia is 250 ms away
-    std::pair<uint32_t, uint32_t> startDelaysWithAFarMember(bool ownStart)
+    std::pair<uint32_t, uint32_t> startDelaysWithAFarMember(bool ownStart, uint32_t forcedDelay = 0)
     {
         CopyStarts starts;
         ServerConfig cfg = clockConfig(starts);
         cfg.worldStartWaitMs = 600;
         cfg.clockOwnStart = ownStart;
+        cfg.forcedDelay = forcedDelay;
         RunningServer rs(cfg);
         rs.server.setTestRtt(250, 1);
         std::vector<std::unique_ptr<LineSocket>> lines;
@@ -11645,6 +11659,13 @@ namespace
         const auto [shared, least] = startDelaysWithAFarMember(false);
         CHECK(shared >= 4u);
         CHECK(least == shared);
+    }
+
+    // a forced delay (--forced-delay) wins over the own start: every member plays at it
+    TEST(clock_own_start_keeps_a_forced_delay)
+    {
+        const auto [shared, least] = startDelaysWithAFarMember(true, 6);
+        CHECK(shared == 6u && least == 6u);
     }
 
 

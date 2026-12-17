@@ -794,7 +794,9 @@ With `--server-clock`, a world fight whose members are all at wire level 6 runs 
   at the farthest member's delay (`proto::startDelay`). With `--clock-own-start` (`ServerConfig::clockOwnStart`, off by default) each
   member starts at its own (`clock::adviseDelay` of its round trip at the start, at least 2; `event=delay ... own_start=1`), the frames
   before the fight's start delay stay neutral for everyone, and the advice waits for the member's own first second only
-  (`Slot::warmedUp`): a far or slow member's start costs the others nothing. `event=delay ... clock=1` in the diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones,
+  (`Slot::warmedUp`): a far or slow member's start costs the others nothing. A member whose round trip is not measured yet (a browser
+  before its first pong) starts at the fight's, and so does everyone under `--forced-delay`, which wins (`clock::ownStartDelay`).
+  `event=delay ... clock=1` in the diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones,
   by its proposals) and `slack_min_ms`, `slack_p1_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack
   in the window: the least, the first and tenth percentiles, the median, how many came late and how many there were).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
