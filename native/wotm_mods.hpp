@@ -447,7 +447,12 @@ public:
             for (auto it = fs::recursive_directory_iterator(m, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
                 if (ec) break;
                 if (!it->is_regular_file(ec)) continue;
-                const std::string rel = key(fs::relative(it->path(), m, ec).generic_string());
+                // by name: fs::relative looks the paths up and gives "" in the browser's OPFS folder
+                const std::string rel = key(it->path().lexically_relative(m).generic_string());
+                if (it->is_symlink(ec)) {   // a mod's files are its own, as its logo and portrait paths (insideMod)
+                    std::fprintf(stderr, "[mods] %s/%s ignored: a link\n", m_mods.back().c_str(), rel.c_str());
+                    continue;
+                }
                 const uint64_t size = it->file_size(ec);
                 if (rel.empty() || ec) continue;
                 if (rel.rfind("SKINS/", 0) == 0) continue;   // skins/<id>/: new costumes (scanSkins), don't override the disc
@@ -1312,9 +1317,12 @@ private:
             for (auto it = fs::recursive_directory_iterator(cs.dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
                 if (ec) break;
                 if (!it->is_regular_file(ec)) continue;
-                std::error_code rec;
-                std::string relPath = fs::relative(it->path(), cs.dir, rec).generic_string();
-                if (rec || relPath.empty()) relPath = it->path().filename().string();
+                std::string relPath = it->path().lexically_relative(cs.dir).generic_string();   // by name, as the mod scan (OPFS)
+                if (relPath.empty()) relPath = it->path().filename().string();
+                if (it->is_symlink(ec)) {
+                    stageNote("[stages] custom stage " + cs.id + " (" + cs.mod + "): " + relPath + " ignored: a link");
+                    continue;
+                }
                 entries.emplace_back(std::move(relPath), it->path());
             }
             std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
