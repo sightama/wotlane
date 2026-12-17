@@ -11490,7 +11490,9 @@ namespace
         auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
         WorldMember *ana = ms[0].get(), *bia = ms[1].get();
         auto copy = playCopy(starts.wait());
-        CHECK(waitFor([&] { return bia->frame > 90; }, 15000));   // past every member's first second: the slack counts from here
+        // past every member's first second (the slack counts from there) and then Pace's kSpan plus kRecent (3.5 s, 105 frames): the
+        // server sees a slip only from there, and a game slow enough (an emulated build) is late within half a second of slowing down
+        CHECK(waitFor([&] { return bia->frame > 150; }, 15000));
         const uint32_t before = bia->client.delayTarget();
         bia->halt();
         bia->stop = false;
