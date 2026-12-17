@@ -4179,24 +4179,26 @@ namespace wotm_net
         {
             const uint32_t warmupFrames = static_cast<uint32_t>(60 / std::max(1, m.step));
             const uint32_t readyFrame = m.delay + warmupFrames;
+            // with ServerConfig::clockOwnStart on the clock, each member's own first second is enough for its own delay
+            const bool ownStart = cfg_.clockOwnStart && m.clock.on;
             bool anyActive = false, allReady = true;
             for (size_t i = 0; i < m.slots.size(); ++i)
             {
                 if (!m.slots[i].peer || m.slots[i].gone || (m.clock.on && m.slots[i].bot))
                     continue;
                 anyActive = true;
-                if (ownAck(m, i) < readyFrame)   // on the clock every seat is sealed whether its member sent anything: what it sent counts
-                {
-                    allReady = false;
-                    break;
-                }
+                // on the clock every seat is sealed whether its member sent anything: what it sent counts
+                const bool ready = ownAck(m, i) >= readyFrame;
+                m.slots[i].warmedUp = m.slots[i].warmedUp || (ownStart && ready);
+                allReady = allReady && ready;
             }
-            if (!anyActive || !allReady)
+            if (anyActive && allReady)
+                m.paceWarmedUp = true;
+            else if (!ownStart)
                 return;
-            m.paceWarmedUp = true;
         }
         for (Slot &s : m.slots)
-            if (s.peer && !s.gone)
+            if (s.peer && !s.gone && (m.paceWarmedUp || s.warmedUp))
                 {
                     s.rtt.add(rttHighOf(s.peer));
                     s.stats.addRtt(rttOf(s.peer));
@@ -4208,7 +4210,7 @@ namespace wotm_net
             for (size_t i = 0; i < m.slots.size(); ++i)
             {
                 Slot &s = m.slots[i];
-                if (!s.peer || s.gone)
+                if (!s.peer || s.gone || !(m.paceWarmedUp || s.warmedUp))
                     continue;
                 clock::DelayAdvice &advice = m.clock.advice[i];
                 const uint32_t d = m.clock.moving   // before the frames move no proposal is early or late
@@ -5027,6 +5029,22 @@ namespace wotm_net
                                 if (m->slots[q].gone && !m->slots[q].bot)
                                     send(s.peer, proto::kControl, proto::encode(proto::Drop{static_cast<uint8_t>(q), 0}), true);
                         }
+                    if (m->clock.on && cfg_.clockOwnStart)   // each member at its own delay; the frames before the shared one stay neutral
+                        for (size_t i = 0; i < m->slots.size(); ++i)
+                        {
+                            Slot &s = m->slots[i];
+                            // at least 2, as proto::startDelay: a browser's round trip is 0 until its first pong
+                            const uint32_t own = std::max<uint32_t>(2u, clock::adviseDelay(rtt[i], 0, proto::frameMs(m->step)));
+                            if (!s.peer || s.gone || s.bot || own >= st.delay)
+                                continue;
+                            log("lobby %s: %s starts at its own delay %u, not the fight's %u (own round trip %u ms)", l.code.c_str(), s.name.c_str(), own,
+                                st.delay, rtt[i]);
+                            diagEvent(l, "event=delay player=" + s.name + " from=" + std::to_string(st.delay) + " to=" + std::to_string(own) +
+                                             " rtt_level_ms=" + std::to_string(rtt[i]) + " own_start=1 clock=1");
+                            s.advised = s.path = own;
+                            s.stats.addDelay(own);
+                            send(s.peer, proto::kControl, proto::encode(proto::Pace{own}), true);
+                        }
                     for (Slot &s : m->slots)   // a joiner that reached the fight before it started
                         if (s.joiner && s.peer)
                             attachJoiner(*m, s);
@@ -5141,7 +5159,7 @@ namespace wotm_net
         const uint32_t before = pr.next();
         const uint32_t lead = static_cast<uint32_t>(kClockLeadMs / proto::frameMs(m.step));
         pr.add(own.first, states, m.clock.sealed + lead);
-        if (!m.clock.moving || !m.paceWarmedUp)   // the fight's first second (stage load, first frames) says nothing of the path
+        if (!m.clock.moving || !(m.paceWarmedUp || m.slots[i].warmedUp))   // the fight's first second (stage load, first frames) says nothing of the path
             return;
         const Clock::time_point now = Clock::now();
         const Slot &s = m.slots[i];

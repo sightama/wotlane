@@ -60,7 +60,7 @@ namespace
                     "                    [--world-idle <minutes>] [--world-bots] [--world-park-seats]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
-                    "                    [--server-clock [--rollback-defer <1-3>]] [--thin-stream] [--test-drop-promote]]\n"
+                    "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start]] [--thin-stream] [--test-drop-promote]]\n"
                     "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779] [--copy-wake <script> [--copy-wake-idle <minutes>]]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
@@ -111,6 +111,8 @@ namespace
                     "              every member's build knows it (wire level 6); else that fight plays lockstep\n"
                     "  --rollback-defer  with --server-clock: the frames a member's rollback may wait to correct a prediction wrong only in\n"
                     "              the sticks, the mouse or the camera (MATCH rbk), 1 (default: at once) to 3; a wrong button is corrected at once\n"
+                    "  --clock-own-start  with --server-clock: each member starts at its own delay instead of the farthest member's, and its\n"
+                    "              delay advice waits for its own first second only, so a far or slow member's start costs the others nothing\n"
                     "  --thin-stream  with --sim-exe: a spectator whose device only draws (HELLO thin=1, wire level 7) gets the server's\n"
                     "              copy's drawing of a world fight instead of its inputs, and runs no game during the fight\n"
                     "  --copy-secret-file  with no --sim-exe: every world fight's copy runs on another machine, on the copy host that\n"
@@ -229,6 +231,8 @@ int main(int argc, char **argv)
             cfg.simEnv.push_back(argv[++i]);
         else if (a == "--server-clock")
             cfg.serverClock = true;
+        else if (a == "--clock-own-start")
+            cfg.clockOwnStart = true;
         else if (a == "--rollback-defer" && hasValue)
             cfg.rollbackDefer = std::clamp(std::atoi(argv[++i]), 1, 3);
         else if (a == "--thin-stream")
