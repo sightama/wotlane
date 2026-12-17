@@ -19,6 +19,8 @@ namespace wotm_netstatus
     // a spectator (WOTM_NETWATCH): the corner shows who it follows and how far behind the newest input it runs, in frames
     inline std::atomic<bool> g_watching{false};
     inline std::atomic<uint32_t> g_lag{0};
+    // the seats parked now (bit n: seat n; wotm_world.inc parkSeats), which a spectator does not follow (wotm_live.inc watchKeys)
+    inline std::atomic<uint32_t> g_parkedSeats{0};
     // the view this PC shows: WOTM_LOCALPLAYER=<n> (1..16) as seat n - 1 (4..15: players 5..16, the native chase camera), -1 for every
     // view as the game composes them; a spectator switches it with the keys (wotm_live.inc watchKeys). Drawing only: no game code reads
     // it, and its one reader in the hooks, the chase view's HUD (wotm_overrides.cpp emitChaseHud), reads guest RAM and emits native

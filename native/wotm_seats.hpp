@@ -2,6 +2,7 @@
 // ABOUTME: bot mark of its input, and the AI-only damage factor goes with it), and which game slot each seat is. Used by wotm_multi.inc.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 
@@ -26,11 +27,39 @@ inline int gamePlayers(const char *park)
     const int n = park ? std::atoi(park) : 0;
     return n >= 1 && n <= 4 ? n : 4;
 }
-// This process's game players (its WOTM_NETPARK, read once): every PC of a fight and its copy get the same from the MATCH line
+// The game's players in a fight of `seats` seats that asks for `wanted`: no more than the seats, and at least the seats past the 12 AIs
+// the game holds (TheGame::m_monsters[4..15]), so no seat lands past the 12 pad seats whatever WOTM_NETPARK says
+inline int fightGamePlayers(int seats, int wanted) { return std::max(std::min(seats, wanted), seats - 12); }
+// This process's game players (its WOTM_NETPARK and WOTM_PLAYERS, read once): every PC of a fight and its copy get the same from the
+// MATCH line
 inline int envGamePlayers()
 {
-    static const int n = gamePlayers(std::getenv("WOTM_NETPARK"));
+    static const int n = [] {
+        const int seats = std::atoi(std::getenv("WOTM_PLAYERS") ? std::getenv("WOTM_PLAYERS") : "0");
+        const int wanted = gamePlayers(std::getenv("WOTM_NETPARK"));
+        return seats >= 1 ? fightGamePlayers(seats, wanted) : wanted;
+    }();
     return n;
+}
+
+// The seat a spectator follows (from 0; -1 every view) among `seats`, where bit n of `parked` is seat n parked: `seat` itself when it
+// is not parked, else the first seat that is not (-1 when every one is)
+inline int followableSeat(int seat, uint32_t parked, int seats)
+{
+    if (seat < 0 || (seat < seats && !((parked >> seat) & 1u)))
+        return seat;
+    for (int s = 0; s < seats; ++s)
+        if (!((parked >> s) & 1u))
+            return s;
+    return -1;
+}
+// The next seat after `seat` that is not parked, wrapping (Tab), -1 when every one is
+inline int nextFollowableSeat(int seat, uint32_t parked, int seats)
+{
+    for (int step = 1; step <= seats; ++step)
+        if (const int s = (seat + step + seats) % seats; !((parked >> s) & 1u))
+            return s;
+    return -1;
 }
 
 constexpr uint32_t kOne = 0x3F800000u;   // 1.0f: a player's damage factor (the AI's is its own, set by Monster::aiInit)

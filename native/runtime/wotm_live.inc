@@ -293,20 +293,25 @@ static Capture &capture()
 // The local view (localView, wotm_window.inc) is read by the health icon hook (wotm_overrides.cpp), so the keys that switch it stay here.
 // A spectator's keys (window thread, every present): 1 to 8 follow that seat (5 to 8: the native chase camera), Shift + 1 to 8 seats 9
 // to 16 (the chase camera too), 0 every view as the game composes them, Tab the next seat. The seats are the fight's
-// (wotm_netstatus::g_names); a seat nobody holds is skipped by Tab
+// (wotm_netstatus::g_names); a parked seat (a free one of a parked fight, wotm_netstatus::g_parkedSeats) is never followed: its key does
+// nothing, Tab skips it, and a followed seat that parks hands over to the first seat that is not parked
 static void setLocalView(int v) { wotm_netstatus::g_localView.store(v, std::memory_order_relaxed); }
 static void watchKeys()
 {
     const int seats = [] { std::lock_guard<std::mutex> lk(wotm_netstatus::g_mx); return static_cast<int>(wotm_netstatus::g_names.size()); }();
     static const int keys[8] = {KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT};
     const int bank = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT) ? 8 : 0;
+    const uint32_t parked = wotm_netstatus::g_parkedSeats.load(std::memory_order_relaxed);
     for (int k = 0; k < 8 && bank + k < seats; ++k)
-        if (IsKeyPressed(keys[k]))
+        if (IsKeyPressed(keys[k]) && !((parked >> (bank + k)) & 1u))
             setLocalView(bank + k);
     if (IsKeyPressed(KEY_ZERO))
         setLocalView(-1);
     if (IsKeyPressed(KEY_TAB) && seats > 0)
-        setLocalView((localSeat() + 1) % seats);
+        setLocalView(wotm::seats::nextFollowableSeat(localSeat(), parked, seats));
+    if (const int seat = localSeat(); seat >= 0 && seats > 0 && !wotmHeadless())   // (the server's copy keeps its own view, seat 1)
+        if (const int to = wotm::seats::followableSeat(seat, parked, seats); to != seat)
+            setLocalView(to);
 }
 static void startSpeedup(bool haveStreamG, uint32_t lastG);   // wotm_framecapture.inc: 20% presentation speed-up after promotion
 static void clearSpeedup();

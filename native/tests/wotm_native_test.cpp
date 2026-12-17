@@ -1860,6 +1860,34 @@ namespace
         CHECK(st::gamePlayers("1") == 1 && st::gamePlayers("2") == 2 && st::gamePlayers("4") == 4);
     }
 
+    // the game holds 12 AIs (TheGame::m_monsters[4..15]), so a fight of n seats has at least n - 12 game players, whatever WOTM_NETPARK
+    // asks: a park value too low for the seats never puts a seat past the 12 pad seats
+    TEST(seat_game_players_are_at_least_the_seats_past_twelve)
+    {
+        namespace st = wotm::seats;
+        CHECK(st::fightGamePlayers(8, 1) == 1 && st::fightGamePlayers(13, 1) == 1 && st::fightGamePlayers(14, 1) == 2);
+        CHECK(st::fightGamePlayers(16, 1) == 4 && st::fightGamePlayers(16, 2) == 4 && st::fightGamePlayers(16, 4) == 4);
+        CHECK(st::fightGamePlayers(2, 4) == 2 && st::fightGamePlayers(8, 4) == 4);
+        bool inRange = true;
+        for (int seats = 1; seats <= 16; ++seats)
+            for (int want = 1; want <= 4; ++want)
+                inRange = inRange && seats - 1 - st::fightGamePlayers(seats, want) < 12;   // the last seat's pad AI index
+        CHECK(inRange);
+    }
+
+    // a spectator never follows a parked seat (it would see the place far below the stage): one it picks or follows that parks moves
+    // to the first seat not parked, and Tab skips the parked ones
+    TEST(seat_a_spectator_follows_only_seats_not_parked)
+    {
+        namespace st = wotm::seats;
+        const uint32_t parked = 0b11111110u;   // a solo start on 8 seats: seats 2 to 8 parked
+        CHECK(st::followableSeat(0, parked, 8) == 0 && st::followableSeat(4, parked, 8) == 0);
+        CHECK(st::followableSeat(4, 0b00001110u, 8) == 4 && st::followableSeat(-1, parked, 8) == -1);
+        CHECK(st::followableSeat(3, 0xFFu, 8) == -1);   // nobody to follow: every view
+        CHECK(st::nextFollowableSeat(0, 0b01101110u, 8) == 4 && st::nextFollowableSeat(4, 0b01101110u, 8) == 7);
+        CHECK(st::nextFollowableSeat(7, 0b01101110u, 8) == 0 && st::nextFollowableSeat(2, 0xFFu, 8) == -1);
+    }
+
     // the seats are host state a snapshot holds: plain bytes with no padding
     TEST(seat_is_plain_bytes)
     {
