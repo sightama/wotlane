@@ -257,17 +257,16 @@
   })();
   // the 128 MB build's wasm (big/), warmed once: for a big-map match (wotmStart), or earlier when the front panel's list says the world
   // plays a big-map city (front.js calls wotmWarmBigMap: the server says so only to a page that can play one), after the 64 MB prefetch
-  // has settled, so a page that joins it later downloads no wasm then
-  let bigWarm = null;
-  const warmBig = () => (bigWarm ??= versionRead.then(async (v) => {
+  // has settled, so a page that joins it later downloads no wasm then; a match that is no big map stops it (wotmStart)
+  const bigWarm = window.wotmWasmCache.onceWarm((signal) => versionRead.then(async (v) => {
     const files = window.wotmWasmCache.gameFiles(v, true);
     if (!files) return noCopy;
-    const warm = await warmWasm(files.dir, files.sha, [v.wasm]).catch(() => noCopy);
+    const warm = await warmWasm(files.dir, files.sha, [v.wasm], signal).catch(() => noCopy);
     if (warm.response) out('[web] wasm from the cache (the 128 MB build)');
     else if (warm.sha) out("[web] the 128 MB build's wasm came down");
     return warm;
   }));
-  window.wotmWarmBigMap = () => { wasmWarm.finally(warmBig); };
+  window.wotmWarmBigMap = () => { wasmWarm.finally(bigWarm.warm); };
 
   // then the rest of the game, in the background (web/game_prefetch.js)
   Promise.all([discWarm, wasmWarm]).then(() => window.wotmGamePrefetch?.start(out));
@@ -350,8 +349,8 @@
     let warmed = wasmWarm;
     if (bigMap) {
       wasmPrefetch.abort();
-      warmed = warmBig();
-    }
+      warmed = bigWarm.warm();
+    } else bigWarm.cancel();   // the list's early warm of the 128 MB build, for a match that does not need it
     let warm = noCopy;
     const ready = [syncMods(), savesFree.then(mainThreadFiles), discWarm, warmed.then((w) => { warm = w; })];
     if (!isOnline) ready.push(displayRate);

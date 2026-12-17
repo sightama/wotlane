@@ -121,6 +121,14 @@ function wasmHook({ response, fetchWasm, evict, log, onAbort, wasm = WebAssembly
   };
 }
 
+// One build's wasm warmed at most once: `start(signal)` begins it on the first warm() (every call gets that promise), and cancel()
+// aborts its signal, before it began too (then the warm hands over nothing)
+function onceWarm(start) {
+  const ctl = new AbortController();
+  let warming = null;
+  return { warm: () => (warming ??= start(ctl.signal)), cancel: () => ctl.abort() };
+}
+
 // Which build a match loads (version.json): the 128 MB one from big/ (tools/build_web.sh --big) for a big-map stage, the 64 MB one
 // otherwise; `dir` prefixes wotm.js and wotm.wasm, `sha` is that wasm's content hash (its cache key). null for a big-map stage the page
 // has no 128 MB build for (or could not read its version.json): the 64 MB game must not start it
@@ -129,5 +137,5 @@ function gameFiles(version, bigMap) {
   return { dir: '', sha: version?.wasm ?? '' };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles };
-else globalThis.wotmWasmCache = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles };
+if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles, onceWarm };
+else globalThis.wotmWasmCache = { loadWasm, warmCopy, dropWasm, instantiateCached, wasmHook, gameFiles, onceWarm };

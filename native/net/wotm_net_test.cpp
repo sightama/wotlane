@@ -7081,6 +7081,21 @@ namespace
         hello(plain, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
         plain.sendLine("LIST");
         CHECK(readUntil(plain, "LOBBY").find("bigmap") == std::string::npos);
+        // a lobby of its own on the same big-map stage is listed without the field: only the world's row carries it
+        LineSocket owner;
+        hello(owner, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        const std::string code = createLobby(owner, "Fun", "Ola", 2);
+        CHECK(!code.empty());
+        owner.sendLine("SET stage=9");
+        CHECK(readUntil(owner, "SETTINGS " + code + " stage=9").rfind("SETTINGS " + code + " stage=9", 0) == 0);
+        readUntil(big, "END");   // the first LIST's end
+        big.sendLine("LIST");
+        const std::string rows = linesUntil(big, "END");
+        CHECK(rows.find("LOBBY WRLD ") != std::string::npos && rows.find("LOBBY " + code + " ") != std::string::npos);
+        std::istringstream listed(rows);
+        for (std::string row; std::getline(listed, row);)
+            if (row.rfind("LOBBY ", 0) == 0)
+                CHECK((row.find(" bigmap=1") != std::string::npos) == (row.rfind("LOBBY WRLD ", 0) == 0));
         ServerConfig small = rotatingWorldConfig();   // no big maps
         small.port = static_cast<uint16_t>(cfg.port + 1);
         RunningServer rsm(small);
