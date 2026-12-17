@@ -862,6 +862,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   past that many world units from the seat's camera (`native/wotm_aoi.hpp`): the draw items of objects (a `_cs`: monsters, buildings,
   vehicles), sprites, shadows, and particle systems with no particle inside. The stage itself (items of no object), the sky and the
   screen lists always go. Off by default; a `[thin] area of interest` line every 300 frames counts what it left out.
+  `WOTM_THIN_AOI_BIGMAP=<radius>` does the same only in a big-map fight (the big-map gate on), in place of `WOTM_THIN_AOI` there, so a
+  world with big-map cities among stock ones cuts only its big-map fights' streams.
 - **Sound for the seat:** each frame carries the copy's sounds mixed for its seat, as the game mixes them for a single player
   (`calcDualMonoMixVolPan` with one monster): the volume by the distance from the seat's camera (its monster with `gUseEarsOnMonster`),
   the pan by its monster's place and heading. The copy learns where each sound is from the game's own placement (it runs

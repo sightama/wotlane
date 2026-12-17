@@ -45,6 +45,9 @@ inline float radiusFrom(const char *text)
     const float r = std::strtof(text, &end);
     return end != text && std::isfinite(r) && r > 0.f ? r : 0.f;
 }
+// The radius a frame is cut to: WOTM_THIN_AOI_BIGMAP's (`bigMap`) while the big-map gate is on and it is set, else WOTM_THIN_AOI's
+// (`stock`); 0: none. A world with big-map cities among stock ones cuts only its big-map fights' streams
+inline float radiusFor(float stock, float bigMap, bool bigMapOn) { return bigMapOn && bigMap > 0.f ? bigMap : stock; }
 
 // Any of a particle system's `n` positions, 16 bytes each from `at` in the particle RAM (x, y, z, w), inside the area. Positions that
 // fall outside the RAM, or a null pointer for them (below 0x1000), are kept (nothing to judge by)

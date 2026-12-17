@@ -889,11 +889,13 @@ static std::vector<uint8_t> streamSeat(uint32_t sent, int seat, int view, wotm::
 
 // The monster of game slot `seat` (TheGame::m_monsters[seat]: 0 to 3 the game's players, 4 to 15 its AIs; wotm::seats::slotOfSeat)
 static uint32_t seatMonster(const wotm::Ram &ram, int seat) { return ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(seat)); }
-// The area of interest's radius (WOTM_THIN_AOI, world units; 0: none): each seat's frame is cut to it around its own camera
+// The area of interest's radius (WOTM_THIN_AOI, or WOTM_THIN_AOI_BIGMAP while the big-map gate is on; world units; 0: none): each
+// seat's frame is cut to it around its own camera. Game thread (it reads the gate)
 static float aoiRadius()
 {
-    static const float r = wotm::aoi::radiusFrom(std::getenv("WOTM_THIN_AOI"));
-    return r;
+    static const float stock = wotm::aoi::radiusFrom(std::getenv("WOTM_THIN_AOI"));
+    static const float bigMap = wotm::aoi::radiusFrom(std::getenv("WOTM_THIN_AOI_BIGMAP"));
+    return wotm::aoi::radiusFor(stock, bigMap, g_wotmBigMap);
 }
 // `f` cut to the area around its camera: a particle system stays while any of its particles is inside (their positions in the frame's
 // particle RAM); seat `seat`'s own monster always stays
