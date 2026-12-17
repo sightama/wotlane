@@ -51,3 +51,16 @@ fails, the copy fetches the files itself, as before. This is a page-only change:
 After this change a cold visitor waits mostly for the world's 15 s countdown. It gathers players and holds the first fighter's bots
 on/off choice, and drop-in lets later players join a fight in progress. Decided with the coordinator: keep 15 s as the default and give the first
 fighter a "Start now" button that ends the countdown at once (the next PR).
+
+## Start now
+The waiting card's **Start now** is shown to the countdown's starter, as the bots button is. It sends `SET start=1`, and the server
+ends the countdown at once. Later players drop in. Measured with `join_probe.mjs --cold --start-now --world-wait 15`: the visitor
+presses it as soon as it shows. The built-in mods change above is in all of these runs.
+
+| Browser | Waits out the 15 s countdown | Presses Start now |
+|---|---|---|
+| Chromium | 22.9, 22.8 | 14.9, 15.7 (pressed at 5.2 and 6.5 s, MATCH 0.1 s later) |
+| Firefox | 19.5, 19.9 | 13.1, 13.1 (pressed at 2.5 and 2.2 s) |
+
+What is left after MATCH is the page's own downloading and booting. A visitor who presses at once reaches MATCH before the boot chunks
+are in, so the game starts about 8 s after MATCH on this 20 Mbit/s line.

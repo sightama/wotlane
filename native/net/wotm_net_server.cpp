@@ -2444,12 +2444,23 @@ namespace wotm_net
         if (l.world)
         {
             const std::map<std::string, std::string> kv = proto::keyValues(w);
-            if (kv.size() != 1 || !kv.count("bots"))
+            if (kv.size() != 1 || (!kv.count("bots") && !kv.count("start")))
                 return void(c.link->sendLine("ERROR the world's stage, wins and modifiers are fixed"));
             if (l.match || !l.worldCounting)
                 return void(c.link->sendLine("ERROR the world fight has already started"));
             if (l.worldStarter != ci)
-                return void(c.link->sendLine("ERROR only the player who started the countdown can turn bots on or off"));
+                return void(c.link->sendLine("ERROR only the player who started the countdown can turn bots on or off or start now"));
+            if (kv.count("start"))   // Start now: the countdown ends at once (the next tick starts the fight; later players drop in)
+            {
+                if (kv.at("start") != "1")
+                    return void(c.link->sendLine("ERROR start= takes 1 (start the world fight now)"));
+                l.worldStartAt = Clock::now();
+                log("lobby %s: %s starts the fight now", l.code.c_str(), c.name.c_str());
+                diagEvent(l, "event=world_start_now player=" + c.name);
+                sendSettings(c.lobby);
+                sendWorld(c.lobby);
+                return;
+            }
             const std::string &v = kv.at("bots");
             if (v != "0" && v != "1")
                 return void(c.link->sendLine("ERROR bots= takes 0 (off) or 1 (on)"));

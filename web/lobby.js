@@ -414,15 +414,16 @@ export class LobbyClient {
     return joined.words[0];
   }
 
-  // owner only (or the world's countdown starter for `bots`): stage, wins, modifiers, voice chat or world bots; resolves with what the
+  // owner only (or the world's countdown starter for `bots` and `start`): stage, wins, modifiers, voice chat, world bots or Start now; resolves with what the
   // server stored (`voiceOff` while voice is off, `botsOff` while bots are off)
-  async set({ stage, wins, mods, voice, bots }) {
+  async set({ stage, wins, mods, voice, bots, start }) {
     const parts = [];
     if (stage !== undefined) parts.push(`stage=${stage}`);
     if (wins !== undefined) parts.push(`wins=${wins}`);
     if (mods !== undefined) parts.push(`mods=${mods}`);
     if (voice !== undefined) parts.push(`voice=${voice ? 1 : 0}`);
     if (bots !== undefined) parts.push(`bots=${bots ? 1 : 0}`);
+    if (start) parts.push('start=1');   // the world: its countdown starter starts the fight now
     await this.request('SET ' + parts.join(' '), ['SETTINGS']);
     return this.settings;
   }

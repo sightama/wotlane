@@ -409,7 +409,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   fight costs 1.6 to 2.5 times an 8-monster one per frame: in the games, and in the server's copy (`--sim-exe`) about 14 ms of a core
   per frame against 9.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
-  all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
+  all 8 seats are taken, or at once when the player who started it sends `SET start=1` (the waiting card's **Start now**, shown to that
+  player only, as the bots button is; later players drop in). With no member left the world starts over: the next fight is on the stage the
+  rotation reached.
 - **Bots.** A world countdown starts with bots off (`--world-bots` starts it with bots on). During the initial countdown only, the
   first waiting fighter (handed to the next waiting fighter if they leave before the fight starts) may send `SET bots=1` or `SET bots=0`
   (**Enable bots** / **Disable bots** on the waiting card); every other member sees `Bots off.` in the status line while bots are off.

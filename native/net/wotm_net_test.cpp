@@ -15001,6 +15001,31 @@ namespace
         CHECK(readUntil(a, "ERROR").find("started") != std::string::npos);
     }
 
+    // "Start now" (docs/investigacoes/2026-12-17/cold-join): the player who started the countdown can end it at once (SET start=1);
+    // anyone else, a bad value, or a fight already on is refused
+    TEST(world_start_now_ends_the_countdown_for_its_starter)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 60000;   // a long countdown: only Start now can end it within the test
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD ").find("start_in=") != std::string::npos);
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        b.sendLine("SET start=1");
+        CHECK(readUntil(b, "ERROR").find("countdown") != std::string::npos);
+        a.sendLine("SET start=2");
+        CHECK(readUntil(a, "ERROR").find("start=") != std::string::npos);
+        const auto t0 = std::chrono::steady_clock::now();
+        a.sendLine("SET start=1");
+        const auto ma = worldMatch(a);
+        const auto mb = worldMatch(b);
+        CHECK(ma.at("seed") == mb.at("seed") && ma.at("monsters") == mb.at("monsters"));   // one fight for both (bots fill the rest)
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+        a.sendLine("SET start=1");
+        CHECK(readUntil(a, "ERROR").find("started") != std::string::npos);
+    }
+
     TEST(world_bots_off_solo_runs_sixty_hz_with_server_clock_and_copy)
     {
         ServerConfig cfg = worldConfig();

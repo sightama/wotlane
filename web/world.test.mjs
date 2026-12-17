@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind } from './world.js';
+import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -326,4 +326,34 @@ test('the listed world is on a big map only when its LOBBY row says so (the serv
   assert.equal(worldOnBigMap(row('LOBBY WRLD playing 1/8 open World - Ana watching=0')), false);
   assert.equal(worldOnBigMap(row('LOBBY ABCD waiting 1/8 open Fun Bo Bo bigmap=1')), false);   // only the world's row counts
   assert.equal(worldOnBigMap([]), false);
+});
+
+test('bindWorldStartNow starts the world fight on click, shown only to the countdown starter, and reports errors', async () => {
+  let onClick = null;
+  const button = { hidden: true, disabled: false, textContent: '', addEventListener: (ev, fn) => { if (ev === 'click') onClick = fn; } };
+  const world = { fighting: false, rotating: false, startIn: 12, bots: true, botsLocked: false };
+  let calls = 0;
+  const errors = [];
+  let fail = false;
+  const ctl = bindWorldStartNow({
+    button, isActive: () => true, getWorld: () => world,
+    startNow: async () => { ++calls; if (fail) throw new Error('the world fight has already started'); },
+    onError: (e) => errors.push(e.message),
+  });
+  ctl.sync(world, { myName: 'Ana', firstFighter: 'Ana', watching: false });
+  assert.equal(button.hidden, false);
+  assert.equal(button.textContent, 'Start now');
+  await onClick();
+  assert.equal(calls, 1);
+  assert.equal(button.disabled, false);
+  ctl.sync(world, { myName: 'Bia', firstFighter: 'Ana', watching: false });   // not the starter
+  assert.equal(button.hidden, true);
+  ctl.sync({ ...world, botsLocked: true }, { myName: 'Ana', firstFighter: 'Ana', watching: false });   // a restarted countdown
+  assert.equal(button.hidden, true);
+  ctl.sync({ ...world, fighting: true }, { myName: 'Ana', firstFighter: 'Ana', watching: false });
+  assert.equal(button.hidden, true);
+  fail = true;
+  ctl.sync(world, { myName: 'Ana', firstFighter: 'Ana', watching: false });
+  await onClick();
+  assert.deepEqual(errors, ['the world fight has already started']);
 });

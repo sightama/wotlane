@@ -4,7 +4,7 @@ import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam, bigMapBlock } from './lobby.js';
 import { ServerPath, openLobby, openMatchSocket } from './server_path.js';
-import { bindWorldBots, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { bindWorldBots, bindWorldStartNow, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -120,10 +120,12 @@ function showLobby(code, isOwner, rematch = false) {
   else say(isOwner ? 'Send the code to your friends. Start when everyone is in.' : 'Waiting for the owner to start.');
 }
 
-// the world's Enable bots / Disable bots button: shown only to the first waiting fighter during an unlocked countdown
-let worldBotsUi = null;
+// the world's Enable bots / Disable bots and Start now buttons: shown only to the first waiting fighter during an unlocked countdown
+let worldBotsUi = null, worldStartUi = null;
 function syncWorldBots(w = lastWorld) {
-  worldBotsUi?.sync(w, { myName, firstFighter: members.members[0]?.name ?? '', watching: spectating });
+  const state = { myName, firstFighter: members.members[0]?.name ?? '', watching: spectating };
+  worldBotsUi?.sync(w, state);
+  worldStartUi?.sync(w, state);
 }
 
 // The waiting card of the global world: the lobby's members and Leave, with the countdown in the message line instead of a code,
@@ -268,6 +270,7 @@ function resetWorldCard() {
   spectating = false;
   $('playInstead').hidden = true;
   $('worldBots').hidden = true;
+  $('worldStartNow').hidden = true;
   $('watchers').hidden = true;
   $('codeLabel').textContent = 'Lobby code';
   $('copyInvite').hidden = false;
@@ -977,6 +980,13 @@ function init() {
     isActive: () => !!lobby && inWorld,
     getWorld: () => lastWorld,
     setBots: (bots) => lobby.set({ bots }),
+    onError: (e) => say(friendlyError(e.message)),
+  });
+  worldStartUi = bindWorldStartNow({
+    button: $('worldStartNow'),
+    isActive: () => !!lobby && inWorld,
+    getWorld: () => lastWorld,
+    startNow: () => lobby.set({ start: true }),
     onError: (e) => say(friendlyError(e.message)),
   });
   $('host').addEventListener('click', () => hostOrJoin(false));
