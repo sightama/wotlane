@@ -652,7 +652,7 @@ index 589d768..30acc81 100644
 +    set_source_files_properties("${WOTM_NATIVE_DIR}/wotm_webdisc.cpp" PROPERTIES
 +        INCLUDE_DIRECTORIES "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs" SKIP_UNITY_BUILD_INCLUSION TRUE)
 +    target_link_options(ps2EntryRunner PRIVATE -pthread -fwasm-exceptions -sJSPI -sWASMFS -sUSE_GLFW=3 -sUSE_WEBGL2=1
-+        -sMIN_WEBGL_VERSION=2 -sFULL_ES3=1 -sINITIAL_MEMORY=512MB -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=2GB -sPTHREAD_POOL_SIZE=8
++        -sMIN_WEBGL_VERSION=2 -sINITIAL_MEMORY=512MB -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=2GB -sPTHREAD_POOL_SIZE=8
 +        -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=8MB -sEXIT_RUNTIME=0 -sEXPORTED_RUNTIME_METHODS=ENV,HEAPF32,UTF8ToString
 +        "--pre-js=${WOTM_NATIVE_DIR}/../web/data_retry.js")
 +    set_property(TARGET ps2EntryRunner APPEND PROPERTY LINK_DEPENDS "${WOTM_NATIVE_DIR}/../web/data_retry.js")   # relink when it changes
