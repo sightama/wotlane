@@ -523,8 +523,8 @@ inline std::string iniText()
 {
     std::ostringstream f;
     f << "# Recompiled options (main menu); same keys as the environment variables\n";
-    for (int k = 0; k < kKeys; ++k)
-        f << kEnv[k] << '=' << format(Key(k), get(Key(k))) << '\n';
+    for (int k = 0; k < kKeys; ++k)   // the player's own values: what a network match forces (get) is for that run, never for the file
+        f << kEnv[k] << '=' << format(Key(k), g_val[k].load(std::memory_order_relaxed)) << '\n';
     f << "SETTINGS_VERSION=" << kSettingsVersion << '\n';
     f << "# Keys (KB_) and gamepad buttons for each PS2 button (PAD_ = player 1, PAD2_..PAD4_ = players 2 to 4): CONTROLS tab\n";
     f << "KB_LAYOUT=" << kKbLayout << '\n';
