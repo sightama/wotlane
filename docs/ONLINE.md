@@ -654,7 +654,15 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   on the late copy's stream (no stream-first seat). When it leaves, the seats
   whose game runs stay: a stream-first joiner and a demoted member run the game from their Promote as with the copy, and one that has
   not said so within `copyLostMs` goes ("your game did not take over in time"); only the seats with no game (thin players, thin
-  spectators) go with the copy. Without the flag, every thin seat goes with it.
+  spectators) go with the copy. Without the flag, every thin seat goes with it (but see "Restart").
+- **Restart.** With `--copy-restart` (`ServerConfig::copyRestart`, off by default) a copy that leaves a fight is started again on the
+  next tick when another can start (a copy host connected, or `--sim-exe`), at most `Server::kCopyRestarts` (2) times a fight
+  (`event=sim_restart restarts=<n>`): it joins as a copy started mid-fight does, from a member's state, and referees once its hashes
+  hold the room's. Meanwhile no thin seat goes: the thin spectators and thin players keep their place and get the new copy's drawing
+  once it referees. One that has not by `copyLostMs` (20 s) after the first copy left lets them go ("the server's drawing of this
+  fight did not come back in time"); a restart that cannot start, or one past the limit, lets them go at once, as without the flag.
+  A thin client whose drawing stops for `SceneGapWatch::kReconnectingMs` (5 s) says "Reconnecting to the server's drawing" in the
+  middle of the screen until the next frame (`wotm_promote.hpp`, `native/runtime/wotm_thin.inc`).
 - **Donor.** A joiner's (and a watcher's) state comes from the copy alone while it is in the fight: one copy, taken as it is (the server's
   own computation), so no member uploads a state from home. A copy that does not send it in time is left out and two members are asked,
   as without it.

@@ -25,6 +25,26 @@ namespace wotm_net
         }
     };
 
+    // A thin client's wait for the server's drawing: once frames have come, none for kReconnectingMs means the drawing stopped (the
+    // server's copy left and another is starting, ServerConfig::copyRestart), and the client says it is reconnecting until the next
+    // frame. Before the first frame the level is still loading: nothing to say
+    class SceneGapWatch
+    {
+    public:
+        static constexpr double kReconnectingMs = 5000.0;   // past a stage load's stop (up to 2.5 s) with room for a loaded device
+
+        void frame(double nowMs)
+        {
+            lastMs_ = nowMs;
+            seen_ = true;
+        }
+        bool reconnecting(double nowMs) const { return seen_ && nowMs - lastMs_ >= kReconnectingMs; }
+
+    private:
+        double lastMs_ = 0.0;
+        bool seen_ = false;
+    };
+
     // Tracks progress while waiting for a room state transfer: resets its idle clock whenever snapshot bytes advance,
     // timing out only after kStallMs without progress (or kHardMaxMs total to bound an infinitely trickling transfer).
     class StateWaitWatch

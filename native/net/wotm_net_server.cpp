@@ -1427,7 +1427,9 @@ namespace wotm_net
         w.lateCopy = w.joiner = false;
         w.referee = true;
         m.referee = static_cast<int>(wi);
-        m.refereeLate = false, m.copyGoneAt = {};   // a new copy draws the seats kept when the last one left
+        m.refereeLate = false, m.copyGoneAt = {}, m.copyRestarting = false;   // a new copy draws the seats kept when the last one left
+        m.sceneSeatsTo = -1;   // told them again (sendScenes): it may hold the last copy's place in the watchers
+        m.sceneBase = m.sceneTop;
         for (const auto &[frame, hash] : w.joinerHashes)   // the frames not judged yet wait for the referee's hash: these are it
             m.refereeHashes[frame] = Match::SlotHash{hash, {}};
         w.joinerHashes.clear();
@@ -1444,10 +1446,18 @@ namespace wotm_net
         // they run their game by then go too
         if (m.refereeLate && now - m.refereeLateSince > std::chrono::milliseconds(cfg_.copyLostMs))
             dropReferee(m, "behind (late for " + std::to_string(cfg_.copyLostMs) + " ms)");
+        // (ServerConfig::copyRestart: the thin seats waiting for a copy started again that did not draw for them by then go)
         if (m.copyGoneAt != Clock::time_point{} && now - m.copyGoneAt > std::chrono::milliseconds(cfg_.copyLostMs))
         {
             m.copyGoneAt = {};
-            dropThinPlayers(m, "the server's drawing of this fight stopped and your game did not take over in time; join again");
+            if (m.copyRestarting)
+            {
+                m.copyRestarting = false;
+                dropThinSpectators(m, "the server's drawing of this fight did not come back in time; watch again");
+                dropThinPlayers(m, "the server's drawing of this fight did not come back in time; join again");
+            }
+            else
+                dropThinPlayers(m, "the server's drawing of this fight stopped and your game did not take over in time; join again");
         }
         Match::Transfer &t = m.transfer;
         if (t.cached && now - t.cachedAt > stateCacheLife())
@@ -1507,17 +1517,27 @@ namespace wotm_net
             m.rejudge = true;
             m.refereeLate = false;
             m.lateHolders.clear();
-            m.copyGoneAt = cfg_.copyStallKeepsSeats ? Clock::now() : Clock::time_point{};
+            // ServerConfig::copyRestart: another copy starts on the next tick (tickCopies; never from here, where a caller may hold a
+            // watcher), and the thin seats wait for its drawing, counted from the first copy that left
+            const bool restart = cfg_.copyRestart && m.started && m.copyRestarts < kCopyRestarts && copyCanStart();
+            if (restart)
+            {
+                if (!m.copyRestarting)
+                    m.copyGoneAt = Clock::now();
+                m.copyRestartDue = m.copyRestarting = true;
+            }
+            else
+                m.copyGoneAt = cfg_.copyStallKeepsSeats ? Clock::now() : Clock::time_point{}, m.copyRestarting = false;
             log("lobby %s: the server's copy of the fight is out after deciding %u frame(s) of hashes%s%s", l.code.c_str(), m.refereed,
                 why.empty() ? "" : ": ", why.c_str());
             diagEvent(l, "event=sim_gone refereed=" + std::to_string(m.refereed) + (why.empty() ? std::string() : " why=" + why.substr(0, why.find(' '))));
             // one told its state differs ends by itself, writing what it keeps for a desync first; any other is stopped now
             retireCopy(m, told && desyncFrame != kNoFrame ? kCopyToldMs : 0);
             for (size_t seat = 0; seat < proto::kMaxPlayers; ++seat)   // its drawing goes with it: a thin spectator can watch again, as a plain one
-                m.scene[seat].reset(), m.sceneFrame[seat] = kNoFrame;
-            for (size_t ti = 0; ti < m.watchers.size(); ++ti)
-                if (m.watchers[ti].thin && !m.watchers[ti].gone)
-                    dropWatcher(m, ti, "the server's drawing of this fight stopped; watch again");
+                m.scene[seat].reset(), m.sceneFrame[seat] = kNoFrame, m.sceneIn[seat] = {};
+            if (restart)
+                return;
+            dropThinSpectators(m, "the server's drawing of this fight stopped; watch again");
             // a thin player sees nothing without it; with copyStallKeepsSeats a seat whose game runs stays (tickWatchers)
             dropThinPlayers(m, "the server's drawing of this fight stopped; join again", cfg_.copyStallKeepsSeats);
             return;
@@ -1535,6 +1555,13 @@ namespace wotm_net
     {
         for (size_t wi = 0; wi < m.watchers.size(); ++wi)
             dropWatcher(m, wi, why);
+    }
+
+    void Server::dropThinSpectators(Match &m, const std::string &why)
+    {
+        for (size_t wi = 0; wi < m.watchers.size(); ++wi)
+            if (m.watchers[wi].thin && !m.watchers[wi].gone)
+                dropWatcher(m, wi, why);
     }
 
     bool Server::sendingState(const Match &m, int si) const
@@ -3373,10 +3400,10 @@ namespace wotm_net
         return env;
     }
 
-    void Server::startCopy(Lobby &l, Match &m, bool midFight)
+    bool Server::startCopy(Lobby &l, Match &m, bool midFight)
     {
         if (!cfg_.simStart && cfg_.simExe.empty() && cfg_.copySecret.empty())
-            return;
+            return false;
         Slot s;
         s.watcher = true;
         s.referee = !midFight;
@@ -3416,8 +3443,10 @@ namespace wotm_net
             m.watchers[at].gone = true;
             log("lobby %s: the server's copy of the fight did not start (%s): the fight goes on without it", l.code.c_str(), err.c_str());
             diagEvent(l, "event=sim_failed why=" + err.substr(0, err.find(' ')));
+            m.copyRestarting = false, m.copyGoneAt = {};
+            dropThinSpectators(m, "the server could not draw this fight; watch again");
             dropThinPlayers(m, "the server could not draw this fight; join again");
-            return;
+            return false;
         }
         if (!midFight)
             m.referee = static_cast<int>(at);
@@ -3425,6 +3454,7 @@ namespace wotm_net
             !m.copy ? "" : m.copy->pid() > 0 ? (" (pid " + std::to_string(m.copy->pid()) + ")").c_str() : " on the copy host",
             midFight ? " in the fight in progress, from a member's state" : "");
         diagEvent(l, midFight ? "event=sim_start mid_fight=1" : "event=sim_start");
+        return true;
     }
 
     bool Server::startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err)
@@ -4144,6 +4174,17 @@ namespace wotm_net
                 l.match->copy.reset();
                 dropReferee(*l.match, "exited (exit status " + how + ")");
             }
+        for (Lobby &l : lobbies_)   // ServerConfig::copyRestart: a copy that left starts again, from a member's state
+            if (l.match && l.match->copyRestartDue)
+            {
+                Match &m = *l.match;
+                m.copyRestartDue = false;
+                ++m.copyRestarts;
+                log("lobby %s: the server's copy of the fight starts again (%d of %d); its thin seats wait for its drawing", l.code.c_str(),
+                    m.copyRestarts, kCopyRestarts);
+                diagEvent(l, "event=sim_restart restarts=" + std::to_string(m.copyRestarts));
+                startCopy(l, m, true);
+            }
         for (auto it = retiring_.begin(); it != retiring_.end();)
         {
             if (!it->asked && now >= it->askAt)
@@ -4502,8 +4543,13 @@ namespace wotm_net
             {   // the copy's drawing, put together only while some thin spectator or thin player is there
                 proto::ScenePart part;
                 std::vector<uint8_t> bytes;
-                if (proto::decode(data, part) && m->sceneIn[part.seat].add(part) && m->sceneIn[part.seat].take(m->sceneFrame[part.seat], bytes))
+                uint32_t frame = 0;
+                if (proto::decode(data, part) && m->sceneIn[part.seat].add(part) && m->sceneIn[part.seat].take(frame, bytes))
+                {
+                    m->sceneFrame[part.seat] = frame + m->sceneBase;
+                    m->sceneTop = std::max(m->sceneTop, m->sceneFrame[part.seat]);
                     m->scene[part.seat] = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+                }
             }
             else if (t == proto::Type::WireLevel)   // the copy's: whether it reads SceneSeats past the first byte
             {
