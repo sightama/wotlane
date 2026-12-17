@@ -1128,7 +1128,7 @@ namespace
         fs::remove_all(dir);
         fs::create_directories(dir);
         std::ofstream(dir / "settings.ini", std::ios::trunc)
-            << "SETTINGS_VERSION=1\nWOTM_SUPERJUMP=0\nWOTM_FASTMONSTERS=0\nWOTM_LOCKTOGGLE=1\nWOTM_CLOSECAM=0\nWOTM_VERSUSWINS=3\n";
+            << "SETTINGS_VERSION=1\nWOTM_SUPERJUMP=0\nWOTM_FASTMONSTERS=0\nWOTM_LOCKTOGGLE=1\nWOTM_CLOSECAM=0\nWOTM_VERSUSWINS=0\n";
         env("WOTM_SETTINGS", nullptr);
         env("WOTM_NET", "127.0.0.1:7811");
         env("WOTM_MODIFIERS", "jump,fast");
@@ -1142,7 +1142,7 @@ namespace
         const std::string t = "\n" + s.str();
         auto has = [&](const std::string &line) { return t.find("\n" + line + "\n") != std::string::npos; };
         CHECK(has("WOTM_SUPERJUMP=0") && has("WOTM_FASTMONSTERS=0"));
-        CHECK(has("WOTM_LOCKTOGGLE=1") && has("WOTM_CLOSECAM=0") && has("WOTM_VERSUSWINS=3"));
+        CHECK(has("WOTM_LOCKTOGGLE=1") && has("WOTM_CLOSECAM=0") && has("WOTM_VERSUSWINS=0"));
         CHECK(st::get(st::SuperJump) == 1 && st::get(st::LockToggle) == 0);   // and the match still plays the forced values
         env("WOTM_NET", nullptr);
         env("WOTM_MODIFIERS", nullptr);
