@@ -2586,6 +2586,21 @@ namespace
         return false;
     }
 
+    // MatchClient::waitStarted for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no start missing.
+    // A wait that ends with the client past joining (running, rejected, failed) returns then
+    bool waitStartedRunning(MatchClient &client, int ms)
+    {
+        const RunDeadline until(ms);
+        for (;;)
+        {
+            if (client.waitStarted(std::min(until.leftMs(), 100)))
+                return true;
+            const Status st = client.status();
+            if ((st != Status::Connecting && st != Status::Waiting) || until.passed())
+                return false;
+        }
+    }
+
     // the first line starting with `prefix` within `ms` in all (of the time this process runs: RunDeadline), or "" (a lobby's PINGS
     // every second must not keep a missing line waiting forever)
     std::string readUntil(wotm_net::LineLink &s, const std::string &prefix, int ms = 5000)
@@ -3106,7 +3121,7 @@ namespace
             cfb.name = "Bia";
             std::string err;
             CHECK(ca.start(cfa, err) && cb.start(cfb, err));
-            CHECK(ca.waitStarted(5000) && cb.waitStarted(5000));
+            CHECK(waitStartedRunning(ca, 5000) && waitStartedRunning(cb, 5000));
             // Ana reloads while Bia is still in the match
             ca.stop();
         }
@@ -3275,7 +3290,7 @@ namespace
             MatchClient a, b;
             std::string err;
             CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-            CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+            CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
             a.stop();
             b.stop();
         }
@@ -3553,7 +3568,7 @@ namespace
         bool all = true, same = true, right = true;
         for (uint32_t f = 0; f < frames + d && all; ++f)
         {
-            all = a.waitFrame(f, 3000) && b.waitFrame(f, 3000);
+            all = waitFrameRunning(a, f, 3000) && waitFrameRunning(b, f, 3000);
             for (int pl = 0; pl < 2 && all; ++pl)
             {
                 same = same && a.input(pl, f) == b.input(pl, f);
@@ -3705,7 +3720,7 @@ namespace
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err));
         CHECK(b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         CHECK(a.localPlayer() == 0 && b.localPlayer() == 1 && a.players() == 2);
         CHECK(a.delay() >= 1u && a.delay() == b.delay());
         CHECK(a.names() == std::vector<std::string>({"Ana", "Bia"}));
@@ -3724,7 +3739,7 @@ namespace
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err));
         CHECK(b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         const uint32_t d = a.delay(), steps = 11;
         for (uint32_t f = 0; f < steps; ++f)
             b.pushLocal(f + d, PadState{});
@@ -3734,7 +3749,7 @@ namespace
         {
             const auto t0 = std::chrono::steady_clock::now();
             a.pushLocal(f + d, PadState{});
-            all = b.waitFrame(f + d, 3000);
+            all = waitFrameRunning(b, f + d, 3000);
             took.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         }
         CHECK(all);
@@ -3765,7 +3780,7 @@ namespace
         }
         bool started = true;
         for (auto &c : cs)
-            started = started && c->waitStarted(5000);
+            started = started && waitStartedRunning(*c, 5000);
         CHECK(started);
         const uint32_t d = cs[0]->delay();
         for (uint32_t f = 0; f < 60; ++f)
@@ -3773,7 +3788,7 @@ namespace
                 cs[static_cast<size_t>(p)]->pushLocal(f + d, pressed(static_cast<uint16_t>((p << 8) | f)));
         bool all = true, same = true;
         for (auto &c : cs)
-            all = all && c->waitFrame(d + 59, 5000);
+            all = all && waitFrameRunning(*c, d + 59, 5000);
         CHECK(all);
         for (uint32_t f = d; f < d + 60; ++f)
             for (int p = 0; p < 8; ++p)
@@ -3793,7 +3808,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         const uint32_t d = a.delay();
         CHECK(a.pushSample(pressed(0x4000)) == d);
         CHECK(a.pushSample(pressed(0x4000)) == d + 1u);
@@ -3812,7 +3827,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         std::map<uint32_t, PadState> filled;   // what a's samples filled, by frame
         uint32_t i = 0, next = a.delay(), repeats = 0, skips = 0;
         int64_t mouseIn = 0, mouseFilled = 0;
@@ -3835,7 +3850,7 @@ namespace
                     filled[frame] = state;
                     mouseFilled += state.mouseX;
                 }
-                ok = a.waitFrame(i, 5000) && b.waitFrame(i, 5000);
+                ok = waitFrameRunning(a, i, 5000) && waitFrameRunning(b, i, 5000);
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
         };
@@ -3866,7 +3881,7 @@ namespace
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err));
         CHECK(b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         MatchClient *cs[2] = {&a, &b};
         // a held button state that changes every 20 samples (steady most of the time, so the delay can step), counting down
         const auto sample = [](int player, uint32_t i) {
@@ -3883,7 +3898,7 @@ namespace
                 for (int p = 0; p < 2; ++p)
                     cs[p]->pushSample(sample(p, i));
                 for (MatchClient *c : cs)
-                    ok = ok && c->waitFrame(i, 5000);
+                    ok = ok && waitFrameRunning(*c, i, 5000);
                 most = std::max({most, a.delay(), b.delay()});
                 // both PCs see the same input on every frame, and each player's frames are their samples in order: a step repeats or
                 // skips only a steady sample, so the value never jumps over one
@@ -3921,7 +3936,7 @@ namespace
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err));
         CHECK(b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         MatchClient *cs[2] = {&a, &b};
         uint32_t i = 0;
         bool ok = true;
@@ -3931,7 +3946,7 @@ namespace
                 for (int q = 0; q < 2; ++q)
                     cs[q]->pushSample(pressed(static_cast<uint16_t>(0x10u << q)));   // steady: the delay can step
                 for (MatchClient *c : cs)
-                    ok = ok && c->waitFrame(i, 5000);
+                    ok = ok && waitFrameRunning(*c, i, 5000);
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
         };
@@ -3965,7 +3980,7 @@ namespace
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err));
         CHECK(b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         const uint32_t startD = a.delay();
         CHECK(startD <= 3u && b.delay() == startD);
 
@@ -3987,7 +4002,7 @@ namespace
             if (i >= 4)
                 a.pushSample(pressed(0x1000));
             b.pushSample(pressed(0x2000));
-            CHECK(a.waitFrame(i, 5000) && b.waitFrame(i, 5000));
+            CHECK(waitFrameRunning(a, i, 5000) && waitFrameRunning(b, i, 5000));
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         CHECK(a.delay() <= startD && b.delay() <= startD);   // LAN may step down from startD (2) to 1, never up from the boot spike
@@ -3998,7 +4013,7 @@ namespace
         {
             a.pushSample(pressed(0x1000));
             b.pushSample(pressed(0x2000));
-            CHECK(a.waitFrame(i, 5000) && b.waitFrame(i, 5000));
+            CHECK(waitFrameRunning(a, i, 5000) && waitFrameRunning(b, i, 5000));
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         CHECK(a.delay() >= 10u && b.delay() >= 10u);
@@ -4017,7 +4032,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         CHECK(a.delay() >= 5u && a.delay() <= 7u && a.delay() == b.delay());
         exchange(a, b, 100);
         CHECK(a.delay() >= 5u && a.delay() <= 7u && b.delay() >= 5u && b.delay() <= 7u);
@@ -4035,7 +4050,7 @@ namespace
         MatchClient a, b, c;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000) && waitStartedRunning(c, 5000));
         const uint32_t d = a.delay();
         uint32_t f = 0;
         // Caio is named once he has been alone at the back for most of his time away, so he goes away when his game freezes, whatever
@@ -4060,7 +4075,7 @@ namespace
         {
             a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
             b.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
-            going = a.waitFrame(f, 3000) && b.waitFrame(f, 3000);
+            going = waitFrameRunning(a, f, 3000) && waitFrameRunning(b, f, 3000);
         }
         CHECK(going);
         CHECK(a.status() == Status::Running && b.status() == Status::Running);
@@ -4078,7 +4093,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         const uint32_t d = a.delay();
         uint32_t f = 0;
         const auto slowUntil = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -4118,7 +4133,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         const uint32_t d = a.delay();
         const std::string code = ms[0]->match.at("lobby");
         uint32_t f = 0;
@@ -4151,7 +4166,7 @@ namespace
         ClientConfig ca = clientFor(cfg.port, *ms[0]), cb = clientFor(cfg.port, *ms[1]);
         ca.dropInputPercent = cb.dropInputPercent = 30;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         exchange(a, b, 200);
     }
 
@@ -4165,7 +4180,7 @@ namespace
         Member fake;
         fake.match["token"] = "0000000000000000";
         CHECK(bad.start(clientFor(cfg.port, fake), err));
-        CHECK(!bad.waitStarted(1500) && bad.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(bad, 1500) && bad.status() == Status::Rejected);
         CHECK(bad.message().find("token") != std::string::npos);
 
         MatchClient a, b;
@@ -4176,7 +4191,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(a.status() == Status::Waiting);
         CHECK(b.start(clientFor(cfg.port, *ms[1], "cfgB"), err));
-        CHECK(!b.waitStarted(1500) && b.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(b, 1500) && b.status() == Status::Rejected);
         CHECK(b.message().find("configuration") != std::string::npos);
 
         // the same settings with other mods: the refusal says the mods differ
@@ -4188,7 +4203,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(c.status() == Status::Waiting);
         CHECK(d.start(clientFor(cfg.port, *ms2[1], "1111:bbbb"), err));
-        CHECK(!d.waitStarted(1500) && d.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(d, 1500) && d.status() == Status::Rejected);
         CHECK(d.message().find("game configuration differs from the others: the mods (creations) differ") != std::string::npos);
     }
 
@@ -4208,8 +4223,8 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(a.status() == Status::Waiting);
         CHECK(b.start(clientFor(cfg.port, *ms[1], "1111:bbbb"), err));
-        CHECK(!b.waitStarted(1500) && b.status() == Status::Rejected);
-        CHECK(!a.waitStarted(3000));   // past the join timeout
+        CHECK(!waitStartedRunning(b, 1500) && b.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(a, 3000));   // past the join timeout
         CHECK(a.status() == Status::Rejected);
         CHECK(a.message().find("Bia") != std::string::npos);
         CHECK(a.message().find("the mods (creations) differ") != std::string::npos);
@@ -4223,7 +4238,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         const uint32_t d = a.delay();
         for (uint32_t f = 0; f < 50; ++f)
             b.pushLocal(f + d, pressed(1));
@@ -4231,7 +4246,7 @@ namespace
         b.stop();
         for (uint32_t f = 0; f < 80; ++f)
             a.pushLocal(f + d, pressed(2));
-        CHECK(a.waitFrame(d + 79, 5000));
+        CHECK(waitFrameRunning(a, d + 79, 5000));
         CHECK(a.dropFrame(1) == d + 50);
         CHECK(a.input(1, d + 49) == pressed(1) && a.input(1, d + 50) == PadState{});
     }
@@ -4268,7 +4283,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         const uint32_t f = a.delay() + 10;   // nobody has sent this frame yet
         CHECK(a.waitingText(f) == "Waiting for Ana, Bia");
         b.setAway(true);
@@ -4287,7 +4302,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         a.sendHash(30, 111);
         b.sendHash(30, 111);
         // the block hashes that went with the total: the server names the blocks that differ (index and guest address)
@@ -4314,7 +4329,7 @@ namespace
         MatchClient a, b, c;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000) && waitStartedRunning(c, 5000));
         std::vector<uint64_t> same(256, 7), odd(256, 7);
         odd[9] = 8;
         a.sendHash(31, 500, same);
@@ -4339,7 +4354,7 @@ namespace
         {
             a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
             b.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
-            going = a.waitFrame(f, 3000) && b.waitFrame(f, 3000);
+            going = waitFrameRunning(a, f, 3000) && waitFrameRunning(b, f, 3000);
         }
         CHECK(going);
         CHECK(a.status() == Status::Running && b.status() == Status::Running);
@@ -4359,7 +4374,7 @@ namespace
         for (int i = 0; i < 6; ++i)
             started = started && c[i].start(clientFor(cfg.port, *ms[static_cast<size_t>(i)]), err);
         for (MatchClient &x : c)
-            started = started && x.waitStarted(5000);
+            started = started && waitStartedRunning(x, 5000);
         CHECK(started);
         for (int i = 0; i < 5; ++i)
         {
@@ -4392,7 +4407,7 @@ namespace
         for (int i = 0; i < 6; ++i)
             started = started && c[i].start(clientFor(cfg.port, *ms[static_cast<size_t>(i)]), err);
         for (MatchClient &x : c)
-            started = started && x.waitStarted(5000);
+            started = started && waitStartedRunning(x, 5000);
         CHECK(started);
         const uint64_t f31[5] = {500, 500, 500, 501, 502}, f63[5] = {600, 600, 601, 603, 604};
         for (int i = 0; i < 5; ++i)
@@ -4422,7 +4437,7 @@ namespace
         MatchClient a, b, c;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000) && waitStartedRunning(c, 5000));
         a.sendHash(31, 500);
         b.sendHash(31, 500);
         c.stop();
@@ -4440,7 +4455,7 @@ namespace
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err) &&
               d.start(clientFor(cfg.port, *ms[3]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000) && d.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000) && waitStartedRunning(c, 5000) && waitStartedRunning(d, 5000));
         a.sendHash(31, 500);
         b.sendHash(31, 500);
         c.sendHash(31, 501);
@@ -5512,7 +5527,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         CHECK(a.localPlayer() == 0 && b.localPlayer() == 1 && a.delay() == b.delay());
         exchange(a, b, 300);
         CHECK(a.status() == Status::Running && b.status() == Status::Running);
@@ -5531,7 +5546,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         rs.server.setTestRtt(150);
         for (int i = 0; i < 200 && (a.rttMs() < 150u || b.rttMs() < 150u); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -5549,7 +5564,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         exchange(a, b, 300);
     }
 
@@ -5565,7 +5580,7 @@ namespace
         ClientConfig ca = clientFor(cfg.port, *ms[0]), cb = clientFor(cfg.port, *ms[1]);
         cb.host = wsUrl(cfg, "/match");
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         exchange(a, b, 200);
     }
 
@@ -5838,7 +5853,7 @@ namespace
         raw.sendBytes(join.data(), join.size());
         bool started = true;
         for (auto &c : cs)
-            started = started && c->waitStarted(5000);
+            started = started && waitStartedRunning(*c, 5000);
         CHECK(started);
         if (!started)
             return;
@@ -6152,7 +6167,7 @@ namespace
         ClientConfig cb = clientFor(cfg.port, *ms[1]);
         cb.host = wsUrl(cfg, "/match");
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         CHECK(a.status() == Status::Running && b.status() == Status::Running);
         // the same member joining again on another socket gets no second seat
         wotm_net::WsLink again;
@@ -6432,7 +6447,7 @@ namespace
         MatchClient a, b, c;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000) && waitStartedRunning(c, 5000));
         std::vector<uint64_t> upperA(512, 7), upperB(512, 7), lowerOnly(256, 7);
         upperB[256 + 3] = 8;   // guest 0x2060000
         a.sendHash(31, 500, upperA);
@@ -6466,7 +6481,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         std::vector<uint64_t> upperA(512, 7), upperB(512, 7);
         upperB[256 + 3] = 8;
         a.sendHash(31, 500);
@@ -6628,7 +6643,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         exchange(a, b, 120);
         const std::string all = waitForDiag(dir, "player=Bia slot=1");
         CHECK(all.find("event=match_start players=2 hz=60") != std::string::npos);
@@ -6785,7 +6800,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         ms[0]->socket.sendLine("DIAG v=1 why=periodic lag_ms=2.5 lag_max_ms=9 waits_tot=4 wait_tot_ms=120 ua=Chrome-131");
         exchange(a, b, 120);
         a.stop();
@@ -6817,7 +6832,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         exchange(a, b, 30);
         a.stop();
         b.stop();
@@ -6842,7 +6857,7 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         exchange(a, b, 10);
         b.stop();   // Bia leaves at once; Ana plays on past the minimum
         std::this_thread::sleep_for(std::chrono::milliseconds(1300));
@@ -6902,8 +6917,8 @@ namespace
         const std::vector<uint8_t> body = p::encode(j);
         packet.insert(packet.end(), body.begin(), body.end());
         match.sendPacket(packet);
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!a.waitStarted(10) && std::chrono::steady_clock::now() < until)
+        const RunDeadline until(5000);
+        while (!a.waitStarted(10) && !until.passed())
         {
             match.pump();
             std::vector<uint8_t> in;
@@ -6930,7 +6945,7 @@ namespace
         MatchClient a;
         std::string err;
         CHECK(a.start(ca, err));
-        CHECK(a.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000));
         a.stop();
         const std::string all = waitForDiag(dir, "event=match_over");
         CHECK(countOf(all, "event=summary player=Ana") == 1u);
@@ -7771,14 +7786,14 @@ namespace
         c.bots = p::seatList(ana.match.at("bots"), 8);
         MatchClient a;
         std::string err;
-        CHECK(a.start(c, err) && a.waitStarted(5000));
+        CHECK(a.start(c, err) && waitStartedRunning(a, 5000));
         const uint32_t d = a.delay();
         for (uint32_t f = 0; f < 90; ++f)
             a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
         bool all = true, bots = true, own = true;
         for (uint32_t f = 0; f < 90 + d && all; ++f)
         {
-            all = a.waitFrame(f, 3000);
+            all = waitFrameRunning(a, f, 3000);
             own = own && !a.input(0, f).bot();
             for (int k = 1; k < 8; ++k)
                 bots = bots && a.input(k, f).bot();
@@ -7805,13 +7820,13 @@ namespace
         MatchClient a, b;
         std::string err;
         CHECK(a.start(ca, err) && b.start(cb, err));
-        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        CHECK(waitStartedRunning(a, 5000) && waitStartedRunning(b, 5000));
         const uint32_t d = b.delay();
         PadState sneaky = pressed(0x20);
         sneaky.cam = PadState::kBotMark | 1u;
         b.pushLocal(d, sneaky);
         a.pushLocal(d, pressed(0x40));
-        CHECK(a.waitFrame(d, 3000));
+        CHECK(waitFrameRunning(a, d, 3000));
         CHECK(!a.input(1, d).bot() && a.input(1, d).buttons == sneaky.buttons);
     }
 
@@ -7894,7 +7909,7 @@ namespace
             CHECK(c[i].start(clientFor(cfg.port, m), err));
         }
         for (MatchClient &x : c)
-            CHECK(x.waitStarted(5000));
+            CHECK(waitStartedRunning(x, 5000));
         c[4].stop();
         for (int i = 0; i < 400 && c[0].dropFrame(4) == 0xFFFFFFFFu; ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -8086,7 +8101,7 @@ namespace
         m->answerDelay = answerDelay;
         m->idle = idle;
         std::string err;
-        CHECK(m->client.start(c, err) && m->client.waitStarted(5000));
+        CHECK(m->client.start(c, err) && waitStartedRunning(m->client, 5000));
         m->play();
         return m;
     }
@@ -8124,7 +8139,7 @@ namespace
         j->hashSalt = hashSalt;
         j->sendHashes = sendHashes;
         std::string err;
-        CHECK(match.count("join") && j->client.start(joinerConfig(cfg, match), err) && j->client.waitStarted(5000));
+        CHECK(match.count("join") && j->client.start(joinerConfig(cfg, match), err) && waitStartedRunning(j->client, 5000));
         if (before)
             before(*j);
         j->play();
@@ -8169,7 +8184,7 @@ namespace
         const auto mb = worldMatch(b);
         MatchClient j;
         std::string err;
-        CHECK(j.start(joinerConfig(cfg, mb), err) && j.waitStarted(5000));
+        CHECK(j.start(joinerConfig(cfg, mb), err) && waitStartedRunning(j, 5000));
         CHECK(j.localPlayer() == 4);
         std::vector<uint8_t> got;
         uint32_t from = 0;
@@ -8184,7 +8199,7 @@ namespace
         bool all = true, same = true, ownIsBot = true;
         for (uint32_t f = from; f < from + 40 && all; ++f)
         {
-            all = j.waitFrame(f, 3000);
+            all = waitFrameRunning(j, f, 3000);
             ownIsBot = ownIsBot && j.input(4, f).bot();
             const std::vector<PadState> want = ana->inputsOf(f);
             for (int k = 0; k < 8 && all; ++k)
@@ -8326,7 +8341,7 @@ namespace
         ca.bots = cc.bots = p::seatList(ana.match.at("bots"), 8);
         std::string err;
         CHECK(am.client.start(ca, err) && cm.client.start(cc, err));
-        CHECK(am.client.waitStarted(5000) && cm.client.waitStarted(5000));
+        CHECK(waitStartedRunning(am.client, 5000) && waitStartedRunning(cm.client, 5000));
         am.play();
         cm.play();
         auto bia = startJoiner(cfg, b, "Bia");
@@ -8384,7 +8399,7 @@ namespace
             CHECK(r->members.back()->client.start(c, err));
         }
         for (auto &m : r->members)
-            CHECK(m->client.waitStarted(5000));
+            CHECK(waitStartedRunning(m->client, 5000));
         for (auto &m : r->members)
             m->play();
         return r;
@@ -8516,7 +8531,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // gets the state and never says ready
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(slow, 5000));
         CHECK(waitFor([&] { return slow.status() == Status::Rejected; }));
         CHECK(slow.message().find("catch up") != std::string::npos);
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
@@ -8555,7 +8570,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient first;
         std::string err;
-        CHECK(first.start(joinerConfig(cfg, worldMatch(b)), err) && first.waitStarted(5000));
+        CHECK(first.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(first, 5000));
         CHECK(waitFor([&] { return ana->snapshotFrame.load() != MatchClient::kNoFrame; }));
         const uint32_t asked = ana->snapshotFrame.load();
         first.stop();
@@ -8583,7 +8598,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient j;
         std::string err;
-        CHECK(j.start(joinerConfig(cfg, worldMatch(b)), err) && j.waitStarted(5000));
+        CHECK(j.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(j, 5000));
         std::vector<uint8_t> state;
         uint32_t from = 0;
         CHECK(waitFor([&] { return j.snapshot(state, from); }));
@@ -8611,7 +8626,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient j;
         std::string err;
-        CHECK(j.start(joinerConfig(cfg, worldMatch(b)), err) && j.waitStarted(5000));
+        CHECK(j.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(j, 5000));
         std::vector<uint8_t> state;
         uint32_t from = 0;
         CHECK(waitFor([&] { return j.snapshot(state, from); }));
@@ -8744,7 +8759,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // gets the state and never says ready
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(slow, 5000));
         rs.server.setTestRtt(250);
         std::this_thread::sleep_for(std::chrono::seconds(6));
         rs.server.setTestRtt(0);
@@ -8771,7 +8786,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient hostile;
         std::string err;
-        CHECK(hostile.start(joinerConfig(cfg, worldMatch(b)), err) && hostile.waitStarted(5000));
+        CHECK(hostile.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(hostile, 5000));
         hostile.setBudget(2);
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(hostile.status() == Status::Running);
@@ -8820,7 +8835,7 @@ namespace
             CHECK(ms.back()->client.start(c, err));
         }
         for (auto &m : ms)
-            CHECK(m->client.waitStarted(5000));
+            CHECK(waitStartedRunning(m->client, 5000));
         for (auto &m : ms)
             m->play();
         CHECK(waitFor([&] { return ms[0]->frame > 40; }));
@@ -8880,7 +8895,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(slow, 5000));
         slow.stop();
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
@@ -8900,7 +8915,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // connected, never says ready
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(slow, 5000));
         b.sendLine("LEAVE");
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         CHECK(waitFor([&] { return slow.status() == Status::Rejected; }));
@@ -8920,7 +8935,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(slow, 5000));
         std::vector<uint8_t> got;
         uint32_t frame = 0;
         CHECK(waitSnapshot(slow, got, frame));
@@ -8956,7 +8971,7 @@ namespace
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
         MatchClient caio;   // gets the state and never says ready: refused before its takeover
         std::string err;
-        CHECK(caio.start(joinerConfig(cfg, worldMatch(c)), err) && caio.waitStarted(5000));
+        CHECK(caio.start(joinerConfig(cfg, worldMatch(c)), err) && waitStartedRunning(caio, 5000));
         CHECK(waitFor([&] { return caio.status() == Status::Rejected; }));
         ana->halt();
         ana->client.stop();
@@ -8982,7 +8997,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient catching;   // connected, never says ready
         std::string err;
-        CHECK(catching.start(joinerConfig(cfg, worldMatch(b)), err) && catching.waitStarted(5000));
+        CHECK(catching.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(catching, 5000));
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
         CHECK(worldMatch(c).count("join") == 1u);   // reserved, never connects
         CHECK(waitFor([&] { return catching.status() == Status::Rejected; }, 8000));
@@ -9069,7 +9084,7 @@ namespace
             MatchClient mc;
             std::string err;
             CHECK(mc.start(clientFor(cfg.port, fake), err));
-            CHECK(mc.waitStarted(5000));
+            CHECK(waitStartedRunning(mc, 5000));
             mc.stop();   // Ana leaves the fight
         }
         CHECK(readUntil(a, "LEFT WRLD").size() > 0u);   // and the world lets go of her seat
@@ -9223,11 +9238,11 @@ namespace
         c.bots = p::seatList(mm.match.at("bots"), 8);
         CHECK(ana.start(c, err));
         std::ofstream(path) << config << "\n";   // what the harness writes once the game logged its configuration
-        CHECK(ana.waitStarted(10000));
+        CHECK(waitStartedRunning(ana, 10000));
         for (uint32_t f = 0; f < 120; ++f)
         {
             ana.pushSample(PadState{});
-            ana.waitFrame(f, 5000);
+            waitFrameRunning(ana, f, 5000);
         }
         bots.join();
         std::filesystem::remove(path);
@@ -9321,7 +9336,7 @@ namespace
         MatchClient ca, cb;
         std::string err;
         CHECK(ca.start(clientFor(cfg.port, ma), err) && cb.start(clientFor(cfg.port, mb), err));
-        CHECK(ca.waitStarted(5000) && cb.waitStarted(5000));
+        CHECK(waitStartedRunning(ca, 5000) && waitStartedRunning(cb, 5000));
         cb.stop();   // Bia leaves the fight; Ana is still in it
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         LineSocket c;
@@ -9369,7 +9384,7 @@ namespace
         ClientConfig c = joinerConfig(cfg, match);
         c.watch = true;
         std::string err;
-        CHECK(match.count("token") && w->client.start(c, err) && w->client.waitStarted(5000));
+        CHECK(match.count("token") && w->client.start(c, err) && waitStartedRunning(w->client, 5000));
         w->play();
         return w;
     }
@@ -9549,7 +9564,7 @@ namespace
         MatchClient ch, cg;
         std::string err;
         CHECK(ch.start(clientFor(cfg.port, mh), err) && cg.start(clientFor(cfg.port, mg), err));
-        CHECK(ch.waitStarted(5000) && cg.waitStarted(5000));
+        CHECK(waitStartedRunning(ch, 5000) && waitStartedRunning(cg, 5000));
         LineSocket w4;
         hello(w4, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
         w4.sendLine("WATCH " + code + " Vic");
@@ -9608,7 +9623,7 @@ namespace
         }
         for (auto &m : all)
         {
-            CHECK(m->client.waitStarted(5000));
+            CHECK(waitStartedRunning(m->client, 5000));
             m->play();
         }
         WorldMember *ana = all[0].get(), *bia = all[1].get(), *wes = all[2].get();
@@ -9661,7 +9676,7 @@ namespace
         }
         for (auto &w : watchers)
         {
-            CHECK(w->client.waitStarted(10000));
+            CHECK(waitStartedRunning(w->client, 10000));
             w->play();
         }
         CHECK(waitFor([&] { return std::all_of(watchers.begin(), watchers.end(), [](const auto &w) { return w->frame > 60; }); }, 15000));
@@ -9936,7 +9951,7 @@ namespace
         c->state.assign(50000, 0x5A);
         std::string err;
         CHECK(c->client.start(cc, err));
-        const bool started = c->client.waitStarted(5000);
+        const bool started = waitStartedRunning(c->client, 5000);
         CHECK(started || config != "cfg");   // another configuration may be refused before the fight starts
         if (started)
             c->play();
@@ -10030,7 +10045,7 @@ namespace
         ms[1]->hashSalt = 5u;   // Bia's state goes wrong
         for (auto &w : ms)
         {
-            CHECK(w->client.waitStarted(5000));
+            CHECK(waitStartedRunning(w->client, 5000));
             w->play();
         }
         WorldMember *ana = ms[0].get(), *bia = ms[1].get();
@@ -11440,12 +11455,20 @@ namespace
         return c;
     }
 
-    // the frames a member runs per second, over `ms` from now
+    // the frames a member runs per second, over `ms` from now. A window a stall of the machine fell in (StallClock: the frames it missed
+    // come in a burst after it) is measured again a second later, 4 times at most
     double framesPerSecond(const WorldMember &w, int ms)
     {
-        const uint32_t a = w.frame;
-        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-        return (w.frame - a) * 1000.0 / ms;
+        for (int tries = 0;; ++tries)
+        {
+            const int64_t stalled = StallClock::get().stalledMs();
+            const uint32_t a = w.frame;
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            const double fps = (w.frame - a) * 1000.0 / ms;
+            if (StallClock::get().stalledMs() == stalled || tries == 4)
+                return fps;
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
     }
 
     // a world's members that join together, each with its own client options (and HELLO extras, `hellos`), all started before any waits
@@ -11477,7 +11500,7 @@ namespace
         }
         for (auto &m : out)
         {
-            CHECK(m->client.waitStarted(5000));
+            CHECK(waitStartedRunning(m->client, 5000));
             if (play)
                 m->play();
         }
@@ -11737,7 +11760,7 @@ namespace
             CHECK(ms.back()->client.start(c, err));
         }
         WorldMember *ana = ms[0].get(), *bia = ms[1].get();
-        CHECK(ana->client.waitStarted(5000) && bia->client.waitStarted(5000));
+        CHECK(waitStartedRunning(ana->client, 5000) && waitStartedRunning(bia->client, 5000));
         auto copy = playCopy(starts.wait());
         const uint32_t startDelay = ana->client.delayTarget();
         ana->play();
@@ -11778,7 +11801,7 @@ namespace
             CHECK(ms.back()->client.start(c, err));
         }
         WorldMember *ana = ms[0].get(), *bia = ms[1].get();
-        CHECK(ana->client.waitStarted(5000) && bia->client.waitStarted(5000));
+        CHECK(waitStartedRunning(ana->client, 5000) && waitStartedRunning(bia->client, 5000));
         auto copy = playCopy(starts.wait());
         const uint32_t startDelay = ana->client.delayTarget();
         ana->play();
@@ -11951,7 +11974,7 @@ namespace
         c.sendDelayMs = 300;
         MatchClient ana;
         std::string err;
-        CHECK(ana.start(c, err) && ana.waitStarted(5000));
+        CHECK(ana.start(c, err) && waitStartedRunning(ana, 5000));
         CHECK(ana.pushSample(pressed(0x10)) != MatchClient::kNoFrame);
         CHECK(!ana.waitAcked(50));
         CHECK(ana.waitAcked(3000));
@@ -12699,12 +12722,12 @@ namespace
         c.bots = p::seatList(mm.match.at("bots"), 8);
         WorldMember ana;
         std::string err;
-        CHECK(ana.client.start(c, err) && ana.client.waitStarted(5000));
+        CHECK(ana.client.start(c, err) && waitStartedRunning(ana.client, 5000));
         ana.play();
         auto copy = playCopy(starts.wait());
         WorldMember bia;
         bia.joiner = true;
-        CHECK(bia.client.start(joinerConfig(cfg, biaMatch), err) && bia.client.waitStarted(10000));
+        CHECK(bia.client.start(joinerConfig(cfg, biaMatch), err) && waitStartedRunning(bia.client, 10000));
         bia.play();
         CHECK(waitFor([&] { return bia.client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
         CHECK(waitFor([&] { return bia.frame > bia.client.takeoverFrame() + 30; }, 10000));
@@ -12772,7 +12795,7 @@ namespace
         c.sendDelayMs = 300;
         MatchClient ana;
         std::string err;
-        CHECK(c.clock && ana.start(c, err) && ana.waitStarted(5000));
+        CHECK(c.clock && ana.start(c, err) && waitStartedRunning(ana, 5000));
         const int me = ana.localPlayer();
         // two margins: the test thread checks f within about 170 ms of the press (5 frames), and the server seals f no more than about
         // 130 ms late (the press arrives 300 ms after it is made)
@@ -12867,7 +12890,7 @@ namespace
         ClientConfig c = joinerConfig(cfg, match);
         c.watch = true;
         std::string err;
-        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        CHECK(wes.start(c, err) && waitStartedRunning(wes, 5000));
         const uint32_t startFrames = wes.newestFrame();   // the start delay's neutral frames, from Start
         uint32_t frame = 0, first = 0;
         std::vector<uint8_t> got;
@@ -13004,7 +13027,7 @@ namespace
         ClientConfig c = joinerConfig(cfg, match);
         c.watch = true;
         std::string err;
-        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        CHECK(wes.start(c, err) && waitStartedRunning(wes, 5000));
         uint32_t frame = 0;
         std::vector<uint8_t> got;
         uint8_t seatGot = 0xFF;   // the seat the frame says it is drawn for
@@ -13045,7 +13068,7 @@ namespace
         ClientConfig c = joinerConfig(cfg, match);
         c.watch = true;
         std::string err;
-        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        CHECK(wes.start(c, err) && waitStartedRunning(wes, 5000));
         const uint32_t bias = 1u << static_cast<uint32_t>(bia->client.localPlayer());
         wes.sendSceneSeat(5);   // nobody holds seat 6: parked
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
@@ -13079,7 +13102,7 @@ namespace
             CHECK(match.count("thin"));
             ClientConfig cc = joinerConfig(cfg, match);
             cc.watch = true;
-            CHECK(c->start(cc, err) && c->waitStarted(5000));
+            CHECK(c->start(cc, err) && waitStartedRunning(*c, 5000));
         }
         uint32_t frame = 0;
         std::vector<uint8_t> got;
@@ -13119,7 +13142,7 @@ namespace
         ClientConfig c = joinerConfig(cfg, match);
         c.watch = true;
         std::string err;
-        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        CHECK(wes.start(c, err) && waitStartedRunning(wes, 5000));
         uint32_t frame = 0;
         std::vector<uint8_t> got;
         uint8_t seatGot = 0xFF;
@@ -13160,7 +13183,7 @@ namespace
             const auto match = watchThin(cfg, *w, name);
             ClientConfig cc = joinerConfig(cfg, match);
             cc.watch = true;
-            CHECK(c->start(cc, err) && c->waitStarted(5000));
+            CHECK(c->start(cc, err) && waitStartedRunning(*c, 5000));
         }
         wes.sendSceneSeat(2), xia.sendSceneSeat(12);
         CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x4u; }, 5000));
@@ -13243,7 +13266,7 @@ namespace
         ac.bots = p::seatList(am.match.at("bots"), 8), tc.bots = p::seatList(tm.match.at("bots"), 8);
         std::string err;
         CHECK(ana->client.start(ac, err) && tia.client.start(tc, err));
-        CHECK(ana->client.waitStarted(5000) && tia.client.waitStarted(5000));
+        CHECK(waitStartedRunning(ana->client, 5000) && waitStartedRunning(tia.client, 5000));
         ana->play();
         tia.play(0);
         auto copy = playCopy(starts.wait());
@@ -13284,7 +13307,7 @@ namespace
         CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join") && match.at("join") == "1");
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
         tia.play(tia.client.firstMissing());
         CHECK(waitFor([&] { return tia.client.firstMissing() + 30u > static_cast<uint32_t>(ana->frame); }, 3000));   // from the live frame (ThinStart)
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
@@ -13312,7 +13335,7 @@ namespace
         const auto match = worldMatch(t);
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
         // the start and the stall from one read: sealed frames arriving in a burst between two reads would put the start past the stall,
         // which would then never come, and the lead would never be measured
         const uint32_t first = tia.client.firstMissing(), stall = first + 5u;
@@ -13339,7 +13362,7 @@ namespace
         const auto match = worldMatch(t);
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
         tia.play(tia.client.firstMissing());
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
         copy->halt();   // its game stops; its connection stays (no hash of the frames the members hash)
@@ -13375,7 +13398,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10, "b1", "thin=1") == "JOINED WRLD");
         ThinPlayer bia;
         std::string err;
-        CHECK(bia.client.start(joinerConfig(cfg, worldMatch(b)), err) && bia.client.waitStarted(5000));
+        CHECK(bia.client.start(joinerConfig(cfg, worldMatch(b)), err) && waitStartedRunning(bia.client, 5000));
         const int seat = bia.client.localPlayer();
         bia.play(bia.client.firstMissing());
         CHECK(waitFor([&] { return bia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
@@ -13383,7 +13406,7 @@ namespace
         MatchClient wes;   // follows the seat, so the copy keeps drawing it between its holders
         ClientConfig wc = joinerConfig(cfg, watchThin(cfg, w, "Wes"));
         wc.watch = true;
-        CHECK(wes.start(wc, err) && wes.waitStarted(5000));
+        CHECK(wes.start(wc, err) && waitStartedRunning(wes, 5000));
         wes.sendSceneSeat(static_cast<uint8_t>(seat));
         CHECK(waitFor([&] { return (copy->client.sceneSeats() >> seat) & 1u; }, 5000));
         bia.stop = true;
@@ -13395,7 +13418,7 @@ namespace
         CHECK(joinWorld(t, cfg.port, "Tia", 10, "b1", "thin=1") == "JOINED WRLD");   // Bia's monster: her seat
         const auto match = worldMatch(t);
         ThinPlayer tia;
-        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
         CHECK(tia.client.localPlayer() == seat);
         tia.play(tia.client.firstMissing());
         CHECK(waitFor([&] { return tia.client.firstMissing() + 30u > static_cast<uint32_t>(ana->frame); }, 3000));
@@ -13423,7 +13446,7 @@ namespace
         ClientConfig tc = clientFor(cfg.port, tm);
         tc.bots = p::seatList(tm.match.at("bots"), 8);
         std::string err;
-        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
         tia.play(0);
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
@@ -13449,7 +13472,7 @@ namespace
         ClientConfig tc = clientFor(cfg.port, tm);
         tc.bots = p::seatList(tm.match.at("bots"), 8);
         std::string err;
-        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
         tia.play(0);
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
@@ -13689,7 +13712,7 @@ namespace
         ClientConfig tc = clientFor(cfg.port, tm);
         tc.bots = p::seatList(tm.match.at("bots"), 8);
         std::string err;
-        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
         tia.play(0);
         auto copy = playCopy(starts.wait());
         copy->answerAsks = false;
@@ -13698,7 +13721,7 @@ namespace
         const auto umaMatch = worldMatch(u);
         CHECK(umaMatch.count("thin") && umaMatch.count("join"));
         MatchClient uma;   // connected, not ready yet: a joiner with no state
-        CHECK(uma.start(joinerConfig(cfg, umaMatch), err) && uma.waitStarted(5000));
+        CHECK(uma.start(joinerConfig(cfg, umaMatch), err) && waitStartedRunning(uma, 5000));
         auto bia = startJoiner(cfg, b, "Bia");
         CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 15000));
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -13770,7 +13793,7 @@ namespace
         CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join") && match.count("promote") && match.at("promote") == "1");
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
         const uint32_t start = tia.client.firstMissing();   // its ThinStart
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));   // seated at once, as a thin player
@@ -13802,7 +13825,7 @@ namespace
             CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join"));
             ThinPlayer tia;
             std::string err;
-            CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+            CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
             const uint32_t loadingFrom = static_cast<uint32_t>(copy->frame);
             CHECK(waitFor([&] { return copy->frame > loadingFrom + 30u; }, 5000));   // a second of the copy's frames while it loads
             CHECK(tia.client.sceneStats().frames == 0u);
@@ -13883,7 +13906,8 @@ namespace
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
         tia.play(tia.client.firstMissing());
         std::vector<uint8_t> state;
         uint32_t from = 0;
@@ -13934,7 +13958,8 @@ namespace
             CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
             CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
             std::string err;
-            CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) && tia.client.waitStarted(5000));
+            CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+                  waitStartedRunning(tia.client, 5000));
             tia.play(tia.client.firstMissing());
             std::vector<uint8_t> state;
             uint32_t from = 0;
@@ -13999,7 +14024,7 @@ namespace
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(joinerConfig(cfg, worldMatch(t)), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(joinerConfig(cfg, worldMatch(t)), err) && waitStartedRunning(tia.client, 5000));
         tia.play(tia.client.firstMissing());
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
         copy->halt();
@@ -14330,7 +14355,7 @@ namespace
         tc.thin = false;   // stream-first game runs catch-up: keep inputs from ThinStart until restored()
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
         const uint32_t start = tia.client.firstMissing();
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
@@ -14442,7 +14467,7 @@ namespace
         tc.thin = false;
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
         CHECK(tia.client.snapshotBytesReceived() == 0u);
         std::vector<uint8_t> got;
         uint32_t from = 0;
@@ -14525,7 +14550,7 @@ namespace
         const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
         tia.play(tia.client.firstMissing());
         CHECK(waitFor([&] { return tia.client.sceneStats().frames >= 2u; }, 5000));
         const auto t0 = std::chrono::steady_clock::now();
@@ -14615,7 +14640,7 @@ namespace
             const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
             ThinPlayer tia;
             std::string err;
-            CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+            CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
             tia.play(tia.client.firstMissing());
             std::vector<uint8_t> got;
             uint32_t from = 0;
@@ -14857,7 +14882,7 @@ namespace
         tc.thin = false;
         ThinPlayer tia;
         std::string err;
-        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
         const uint32_t start = tia.client.firstMissing();
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
@@ -14898,7 +14923,7 @@ namespace
         c.watch = true;
         c.host = wsUrl(cfg, "/match");
         std::string err;
-        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        CHECK(wes.start(c, err) && waitStartedRunning(wes, 5000));
         uint32_t first = 0, frame = 0;
         std::vector<uint8_t> got;
         CHECK(waitFor([&] { return wes.takeScene(first, got); }, 10000));
@@ -14953,7 +14978,7 @@ namespace
         ClientConfig c = joinerConfig(cfg, match);
         c.watch = true;
         std::string err;
-        CHECK(match.count("thin") && wes.start(c, err) && wes.waitStarted(5000));
+        CHECK(match.count("thin") && wes.start(c, err) && waitStartedRunning(wes, 5000));
         uint32_t f = 0;
         std::vector<uint8_t> got;
         CHECK(waitFor([&] { return wes.takeScene(f, got); }, 5000));
@@ -14981,7 +15006,7 @@ namespace
         c.bots = p::seatList(mm.match.count("bots") ? mm.match.at("bots") : "", 8);
         WorldMember ana;
         std::string err;
-        CHECK(ana.client.start(c, err) && ana.client.waitStarted(5000));
+        CHECK(ana.client.start(c, err) && waitStartedRunning(ana.client, 5000));
         ana.play();
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return ana.frame > 30; }, 10000));
@@ -15285,7 +15310,7 @@ namespace
         ana.match = m1;
         MatchClient mc;
         std::string err;
-        CHECK(mc.start(clientFor(cfg.port, ana), err) && mc.waitStarted(5000));
+        CHECK(mc.start(clientFor(cfg.port, ana), err) && waitStartedRunning(mc, 5000));
         a.close();
         std::this_thread::sleep_for(std::chrono::milliseconds(80));
 
@@ -15433,7 +15458,7 @@ namespace
         MatchClient mcA, mcB;
         std::string err;
         CHECK(mcA.start(clientFor(cfg.port, anaM), err) && mcB.start(clientFor(cfg.port, biaM), err));
-        CHECK(mcA.waitStarted(5000) && mcB.waitStarted(5000));
+        CHECK(waitStartedRunning(mcA, 5000) && waitStartedRunning(mcB, 5000));
         mcB.stop();
         b.close();
         // wait until Bia is dropped so Ana is solo (fighters == 1) while still inside the 700 ms cooldown
@@ -16158,7 +16183,7 @@ namespace
         auto cy = std::make_unique<WorldMember>();
         cy->joiner = true;
         std::string err;
-        CHECK(cy->client.start(joinerConfig(f.cfg, jmatch), err) && cy->client.waitStarted(5000));
+        CHECK(cy->client.start(joinerConfig(f.cfg, jmatch), err) && waitStartedRunning(cy->client, 5000));
         CHECK(waitFor([&] { return f.copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
         const uint32_t oldAsked = f.copy->client.snapshotAsked();
 
