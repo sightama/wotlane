@@ -530,7 +530,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. A sound
      stream (the stage's music) the first frame already held travels as its place in that frame, never as its samples: a joiner
      restores the state while its own download of the music goes on (the samples are only what the fight sounds like; the room's
-     hashes cover the game's RAM), and a donor encodes once its own streams are in, so that every donor sends the same bytes. The
+     hashes cover the game's RAM), and a donor encodes once its own streams are in, so that every donor sends the same bytes. A place
+     that does not fit the joiner's own table (a PC whose two sounds share one load keeps a shorter one) is looked up by the stream's
+     size and hash instead, so the restore goes on. The
      server relays only bytes two donors sent alike: a state comes from another player's machine, and the joiner's game would load
      it. When they differ, one more member is asked with them at a new frame and two of three must agree; with nobody left to ask,
      the joiners are refused. A world with a single member takes that member's state alone. A donor that drops, or has not sent

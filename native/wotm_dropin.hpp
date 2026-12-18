@@ -315,9 +315,20 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
             // the stream at that place of this PC's own first frame: its samples may still be loading (they fill the same buffer in
             // place), and they are only what the stream sounds like, so they are not compared here
             const uint32_t at = in.pod<uint32_t>();
-            if (!in.ok || at >= base.blobs.size() || !base.blobs[at] || base.blobs[at]->size() != size)
+            if (!in.ok)
+                return fail("bad stream");
+            if (at < base.blobs.size() && base.blobs[at] && base.blobs[at]->size() == size)
+            {
+                out.blobs.push_back(base.blobs[at]);
+                continue;
+            }
+            // a place that does not fit this PC's table: a snapshot keeps one blob per buffer (rb::Writer::blob), so a PC whose sounds
+            // share a load has a shorter table than the donor's. The stream is looked up by its size and hash instead, which finds it
+            // once its samples are in
+            const auto it = std::find_if(base.blobs.begin(), base.blobs.end(), [&](const rb::Blob &b) { return b && b->size() == size && hashOf(b->data(), b->size()) == h; });
+            if (it == base.blobs.end())
                 return fail("a stream this PC's first frame doesn't hold");
-            out.blobs.push_back(base.blobs[at]);
+            out.blobs.push_back(*it);
             continue;
         }
         const uint8_t *src = in.skip(size);

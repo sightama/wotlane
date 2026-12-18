@@ -1769,6 +1769,42 @@ namespace
         CHECK(joiner.sameAs(donor));
     }
 
+    // a snapshot keeps one blob per buffer (Writer::blob), so a PC whose two sounds share one load (a stream started again while it
+    // loads) has a shorter table than one whose sounds have a load each: a place that does not fit the joiner's table is looked up by
+    // the stream's size and hash instead, so the restore goes on (no stayThin or give-up). With tables of different shapes, which of
+    // its own buffers a sound plays may differ from the donor's (the pieces carry places in each PC's own table): only what it sounds like
+    TEST(dropin_state_finds_a_held_stream_by_its_hash_when_its_place_differs)
+    {
+        struct Streams
+        {
+            rb::Blob a, b, c;
+            rb::State st;
+            Streams()
+            {
+                st.add({"streams", [this](rb::Writer &w) { w.blob(a); w.blob(b); w.blob(c); },
+                        [this](rb::Reader &r) { a = r.blob(); b = r.blob(); c = r.blob(); }});
+            }
+        };
+        const auto bytes = [](uint8_t v) { return std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, v)); };
+        Streams donor, joiner;
+        donor.a = bytes(9), donor.b = bytes(9), donor.c = bytes(4);   // two loads of one stream, then another stream: a table of 3
+        joiner.a = bytes(9), joiner.b = joiner.a, joiner.c = bytes(4);   // one shared load: a table of 2
+        rb::Snapshot donorBase, joinerBase, now;
+        donor.st.save(donorBase, 0);
+        joiner.st.save(joinerBase, 0);
+        CHECK(donorBase.blobs.size() == 3u && joinerBase.blobs.size() == 2u);
+        const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+        donor.st.save(now, 900);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, baseline);
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && joiner.st.load(got));
+        CHECK(data.size() < 600u);   // no samples travel
+        for (const rb::Blob *b : {&joiner.a, &joiner.b, &joiner.c})   // each restored stream is one of the joiner's own buffers
+            CHECK(*b && (b->get() == joinerBase.blobs[0].get() || b->get() == joinerBase.blobs[1].get()));
+    }
+
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
     TEST(dropin_state_carries_pages_outside_the_baseline_ranges)
     {
