@@ -60,6 +60,7 @@ namespace wotm_net
         int handshakeMs = 10000;   // a browser connection whose WebSocket handshake isn't done by then is closed
         int dropInputPercent = 0;               // test: discards this percentage of the input packets sent
         bool log = true;
+        std::function<void(const std::string &line)> logSink;   // tests: also gets each line log prints (logging or not), as printed
         // public listing: with announceHost set, a thread announces this server to that master every announceEveryMs, with its lobby counts
         std::string announceHost;
         uint16_t announcePort = proto::kDefaultMasterPort;
