@@ -707,8 +707,8 @@ namespace wotm_net
         // started for ever)
         static constexpr int kCopyRestarts = 2;
         static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
-        // ServerConfig::worldBigMapMonsters for --world-bigmap-monsters: 0 stays off, any other count 17 to 30
-        static int worldBigMapMonstersFor(int asked) { return asked == 0 ? 0 : std::clamp(asked, 17, 30); }
+        // ServerConfig::worldBigMapMonsters for --world-bigmap-monsters: 0 (off) or 17 to 30; anything else -1, which Server::start refuses
+        static int worldBigMapMonstersFor(int asked) { return asked == 0 || (asked >= 17 && asked <= 30) ? asked : -1; }
         // monsters in a past-16 fight with `seats` seats: the setting, at most what the past-16 tables hold with those seats (the game's
         // players, min(seats, 4), and 26 AIs: wotm_bigfight.hpp Past16Gate::kMaxPast16Ais) and never fewer than the seats
         static int bigMapFightMonsters(int seats, int asked) { return std::max(seats, std::min(asked, std::min(seats, 4) + 26)); }

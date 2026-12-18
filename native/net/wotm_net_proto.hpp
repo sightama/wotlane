@@ -37,7 +37,7 @@ namespace wotm_net::proto
     // at once as a thin player, given the state all the same, and a member that runs the game from the frame it names (Promote);
     // 13: parked seats (MATCH park=<the game's players>, WOTM_NETPARK): a bots-off world fight seats every place and parks the free ones until a player takes
     // one (docs/investigacoes/2026-12-07/world-bots-off/README.md section 4)
-    constexpr int kWire = 13;
+    constexpr int kWire = 14;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
@@ -46,6 +46,7 @@ namespace wotm_net::proto
     constexpr int kWireWideSeats = 11;
     constexpr int kWireStreamFirst = 12;
     constexpr int kWirePark = 13;
+    constexpr int kWirePast16 = 14;   // MATCH past16=1: the client's game forms a fight past 16 monsters on the past-16 tables (WOTM_PAST16)
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kSceneSeats = 32;   // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 32
     constexpr int kSceneSeatsByte = 8;   // the seats in SceneSeats' first byte, all a client or copy below kWireWideSeats knows

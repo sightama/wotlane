@@ -13405,6 +13405,143 @@ namespace
         CHECK(vm.count("watch") && vm.count("thin") && vm.count("past16") && vm.at("past16") == "1");
     }
 
+    // a member of the world whose client says wire level `wire`, with `extra` in its HELLO: the line its JOIN gets
+    std::string joinWorldAt(LineSocket &s, uint16_t port, const std::string &name, int monster, int wire, const std::string &extra)
+    {
+        hello(s, port, "b1", "wire=" + std::to_string(wire) + " " + extra);
+        s.sendLine("JOIN WRLD " + name + " " + std::to_string(monster));
+        return readUntil(s, "");
+    }
+
+    // a fight past 16 monsters needs every game in it to form it on the past-16 tables, which only a client at kWirePast16 knows to do
+    // (MATCH past16=1). A member below it keeps the fight at its seats' monsters; it joins a big-map world, and a stock one, as before
+    TEST(bigmap_world_past_16_needs_every_member_to_know_it)
+    {
+        const auto fight = [](int anaWire, int tiaWire, const std::string &bigMaps) {
+            CopyStarts starts;
+            ServerConfig cfg = past16Config(starts, 30);
+            cfg.bigMapStages = bigMaps;
+            RunningServer rs(cfg);
+            LineSocket a, t;
+            CHECK(joinWorldAt(a, cfg.port, "Ana", 3, anaWire, "thin=1 ram=128") == "JOINED WRLD");
+            CHECK(joinWorldAt(t, cfg.port, "Tia", 2, tiaWire, "thin=1 ram=128") == "JOINED WRLD");
+            const Due due = worldMatchDue(cfg);
+            const auto am = worldMatch(a, due), tm = worldMatch(t, due);
+            CHECK(am.count("thin") && tm.count("thin"));
+            return std::make_pair(am.count("past16") + tm.count("past16"), splitList(tm.at("monsters")).size());
+        };
+        CHECK(fight(p::kWirePast16, p::kWirePast16, "9") == std::make_pair(size_t{2}, size_t{30}));
+        CHECK(fight(p::kWirePast16 - 1, p::kWirePast16, "9") == std::make_pair(size_t{0}, size_t{8}));      // Ana's page knows 16 at most
+        CHECK(fight(p::kWirePast16 - 1, p::kWirePast16 - 1, "4") == std::make_pair(size_t{0}, size_t{8}));  // a stock city: as before
+    }
+
+    // the watchers waiting in the lobby at the start count as the members do: one whose game would run the fight (a full spectator) or
+    // whose client does not know past16 keeps it at its seats' monsters, and watches it; a thin one at kWirePast16 watches it past 16
+    TEST(bigmap_world_past_16_counts_the_watchers_waiting_for_the_start)
+    {
+        const auto fight = [](const std::string &wesHello) {
+            CopyStarts starts;
+            ServerConfig cfg = past16Config(starts, 30);
+            cfg.worldStartWaitMs = 1500;
+            RunningServer rs(cfg);
+            LineSocket w;
+            hello(w, cfg.port, "b1", wesHello);
+            w.sendLine("WATCH WRLD Wes");
+            CHECK(readUntil(w, "") == "JOINED WRLD");
+            LineSocket t;
+            CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+            const auto tm = worldMatch(t);
+            const auto wm = p::keyValues(p::words(readUntil(w, "MATCH")));
+            CHECK(wm.count("watch"));
+            return tm.count("past16") + wm.count("past16");
+        };
+        CHECK(fight("wire=" + std::to_string(p::kWirePast16) + " thin=1 ram=128") == 2u);
+        CHECK(fight("wire=" + std::to_string(p::kWirePast16) + " ram=128") == 0u);               // its game would run the fight
+        CHECK(fight("wire=" + std::to_string(p::kWirePast16 - 1) + " thin=1 ram=128") == 0u);   // its client knows 16 at most
+    }
+
+    // a stream-first client (HELLO promote=1) stays on the stream on a big map, so it draws: past 16 takes it at the start and mid-fight
+    TEST(bigmap_world_past_16_takes_a_stream_first_client)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorldAt(a, cfg.port, "Ana", 3, p::kWirePast16, "promote=1 ram=128") == "JOINED WRLD");
+        const auto am = worldMatch(a);
+        CHECK(am.count("thin") && !am.count("promote") && am.count("past16"));
+        LineSocket b;
+        CHECK(joinWorldAt(b, cfg.port, "Bo", 4, p::kWirePast16, "promote=1 ram=128") == "JOINED WRLD");
+        const auto bm = p::keyValues(p::words(readUntil(b, "MATCH")));
+        CHECK(bm.count("join") && bm.count("thin") && !bm.count("promote") && bm.count("past16"));
+    }
+
+    // mid-fight, a joiner or spectator whose client does not know past16 is refused, even one that draws; a client that draws and knows
+    // it, but finds no copy drawing the fight, is told so, not to join as a thin player
+    TEST(bigmap_world_past_16_mid_fight_refusals_say_why)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).count("past16"));
+        LineSocket old;
+        CHECK(joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128").rfind("ERROR past16 ", 0) == 0);
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWirePast16 - 1) + " thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR watch-unsupported ", 0) == 0);
+
+        CopyStarts gone;   // with --copy-restart, between a copy leaving and the next one drawing, the thin seats wait and nobody draws
+        ServerConfig gc = past16Config(gone, 30);
+        gc.copyRestart = true;
+        gc.copyLostMs = 20000;
+        gc.port = freePort();
+        RunningServer rg(gc);
+        LineSocket n;
+        CHECK(joinWorldAt(n, gc.port, "Ana", 3, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+        Member nm;
+        nm.match = worldMatch(n);
+        CHECK(nm.match.count("past16"));
+        ThinPlayer ana;   // her game draws the fight: its match connection, so the fight starts
+        ClientConfig ac = clientFor(gc.port, nm);
+        ac.bots = p::seatList(nm.match.at("bots"), 8);
+        std::string err;
+        CHECK(ana.client.start(ac, err));
+        auto copy = playCopy(gone.wait());
+        CHECK(waitStartedRunning(ana.client, 5000));
+        ana.play(0);
+        CHECK(waitFor([&] { return copy->frame > 30; }, 10000));
+        copy->client.stop();
+        CHECK(gone.wait(2).size() > 0u);   // the next copy starts, and never comes
+        LineSocket late;
+        const std::string why = joinWorldAt(late, gc.port, "Cy", 5, p::kWirePast16, "thin=1 ram=128");
+        CHECK(why.rfind("ERROR past16 ", 0) == 0 && why.find("thin player") == std::string::npos && why.find("drawing") != std::string::npos);
+    }
+
+    // --world-bigmap-monsters takes 0 or 17 to 30, and runs only where it can: a world with big-map cities, the thin stream and the
+    // server clock. Anything else is refused at the start, not ignored
+    TEST(bigmap_world_past_16_setting_is_refused_where_it_cannot_run)
+    {
+        CHECK(Server::worldBigMapMonstersFor(0) == 0 && Server::worldBigMapMonstersFor(30) == 30);
+        CHECK(Server::worldBigMapMonstersFor(-1) < 0 && Server::worldBigMapMonstersFor(16) < 0 && Server::worldBigMapMonstersFor(31) < 0);
+        const auto starts = [](const std::function<void(ServerConfig &)> &change) {
+            CopyStarts cs;
+            ServerConfig cfg = past16Config(cs, 30);
+            cfg.log = false;
+            change(cfg);
+            Server s(cfg);
+            std::string err;
+            return s.start(err) ? std::string() : err;
+        };
+        CHECK(starts([](ServerConfig &) {}).empty());
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapMonsters = Server::worldBigMapMonstersFor(-1); }).find("17 to 30") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.bigMapStages.clear(); }).find("--bigmap-stages") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.thinStream = false; }).find("--thin-stream") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.serverClock = false; }).find("--server-clock") != std::string::npos);
+    }
+
     // a thin player joining a fight in progress takes a bot's seat with no state: the copy is asked for none, and its seat is its own from
     // the takeover the server gives it once it says it is ready
     TEST(thin_player_joins_a_fight_in_progress_without_state)
