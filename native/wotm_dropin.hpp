@@ -303,6 +303,15 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
     const uint32_t blobs = in.pod<uint32_t>();
     if (!in.ok || blobs > kMaxBlobs)
         return fail("bad stream count");
+    // the hashes of this PC's first frame's streams, each taken once, the first time a place does not fit: a state from another machine
+    // can name kMaxBlobs streams, and hashing them all again for each would cost that many times every stream's bytes
+    std::vector<uint64_t> baseHash;
+    const auto baseHashOf = [&](size_t i) {
+        if (baseHash.empty())
+            for (const rb::Blob &b : base.blobs)
+                baseHash.push_back(b ? hashOf(b->data(), b->size()) : 0u);
+        return baseHash[i];
+    };
     for (uint32_t k = 0; k < blobs; ++k)
     {
         const uint64_t h = in.pod<uint64_t>();
@@ -325,10 +334,12 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
             // a place that does not fit this PC's table: a snapshot keeps one blob per buffer (rb::Writer::blob), so a PC whose sounds
             // share a load has a shorter table than the donor's. The stream is looked up by its size and hash instead, which finds it
             // once its samples are in
-            const auto it = std::find_if(base.blobs.begin(), base.blobs.end(), [&](const rb::Blob &b) { return b && b->size() == size && hashOf(b->data(), b->size()) == h; });
-            if (it == base.blobs.end())
+            size_t i = 0;
+            while (i < base.blobs.size() && !(base.blobs[i] && base.blobs[i]->size() == size && baseHashOf(i) == h))
+                ++i;
+            if (i == base.blobs.size())
                 return fail("a stream this PC's first frame doesn't hold");
-            out.blobs.push_back(*it);
+            out.blobs.push_back(base.blobs[i]);
             continue;
         }
         const uint8_t *src = in.skip(size);
