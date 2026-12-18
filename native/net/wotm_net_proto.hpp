@@ -37,7 +37,7 @@ namespace wotm_net::proto
     // at once as a thin player, given the state all the same, and a member that runs the game from the frame it names (Promote);
     // 13: parked seats (MATCH park=<the game's players>, WOTM_NETPARK): a bots-off world fight seats every place and parks the free ones until a player takes
     // one (docs/investigacoes/2026-12-07/world-bots-off/README.md section 4)
-    constexpr int kWire = 14;
+    constexpr int kWire = 15;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
@@ -47,10 +47,14 @@ namespace wotm_net::proto
     constexpr int kWireStreamFirst = 12;
     constexpr int kWirePark = 13;
     constexpr int kWirePast16 = 14;   // MATCH past16=1: the client's game forms a fight past 16 monsters on the past-16 tables (WOTM_PAST16)
+    constexpr int kWireSeatsPast16 = 15;   // seats 17 to kMaxSeats in a big-map fight of thin players (per-seat fields up to kMaxSeats)
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kSceneSeats = 32;   // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 32
     constexpr int kSceneSeatsByte = 8;   // the seats in SceneSeats' first byte, all a client or copy below kWireWideSeats knows
     constexpr int kMaxPlayers = 16;   // 4 in the game's player slots and up to 12 in AI slots driven by the network (wotm_multi.inc); past 8 the world only
+    // the seats a fight may have at most: kMaxPlayers, and in a big-map world fight whose players all draw the copy's stream (thin, at
+    // kWireSeatsPast16) up to 30, the copy's game players and its AIs on the past-16 tables (ServerConfig::worldBigMapSeats)
+    constexpr int kMaxSeats = 30;
     constexpr int kGameAiSlots = 12;   // the AIs the game holds (TheGame::m_monsters[4..15]): n seats need n - 12 of its players at least
     // the game's players in a parked fight (MATCH park=<n>, WOTM_NETPARK): its starters from seat 1, and at least the seats past the
     // game's AIs, 1 to 4. The seats after them are pad seats, which joiners take (docs/ONLINE.md "The global world")
@@ -264,7 +268,7 @@ namespace wotm_net::proto
     struct Score
     {
         uint32_t frame = 0;                    // the frame the fight book says this at
-        std::vector<uint16_t> kills, deaths;   // per seat, the same count (at most kMaxPlayers)
+        std::vector<uint16_t> kills, deaths;   // per seat, the same count (at most kMaxSeats)
     };
 
     class Writer
@@ -471,7 +475,7 @@ namespace wotm_net::proto
         for (size_t i = 0; i < n && r.ok(); ++i)
             m.acks.push_back(r.u32());
         m.own = r.run();
-        return r.done() && n <= static_cast<size_t>(kMaxPlayers);
+        return r.done() && n <= static_cast<size_t>(kMaxSeats);
     }
 
     inline std::vector<uint8_t> encode(const Inputs &m)
@@ -640,7 +644,7 @@ namespace wotm_net::proto
     {
         Writer w(Type::Score);
         w.u32(m.frame);
-        const size_t n = std::min({m.kills.size(), m.deaths.size(), static_cast<size_t>(kMaxPlayers)});
+        const size_t n = std::min({m.kills.size(), m.deaths.size(), static_cast<size_t>(kMaxSeats)});
         w.u8(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; ++i)
             w.u16(m.kills[i]), w.u16(m.deaths[i]);
@@ -651,7 +655,7 @@ namespace wotm_net::proto
         Reader r(b, Type::Score);
         m.frame = r.u32();
         const uint8_t n = r.u8();
-        if (n > kMaxPlayers)
+        if (n > kMaxSeats)
             return false;
         m.kills.resize(n), m.deaths.resize(n);
         for (size_t i = 0; i < n; ++i)
@@ -675,7 +679,7 @@ namespace wotm_net::proto
     {
         Reader r(b, T);
         if constexpr (std::is_same_v<P, ScenePart>)
-            if ((m.seat = r.u8()) >= kMaxPlayers)
+            if ((m.seat = r.u8()) >= kMaxSeats)
                 return false;
         m.frame = r.u32(), m.total = r.u32(), m.offset = r.u32();
         const uint32_t n = r.u32();
@@ -698,7 +702,7 @@ namespace wotm_net::proto
     {
         Reader r(b, Type::SceneSeat);
         m.seat = r.u8();
-        return r.done() && m.seat < kSceneSeats && m.seat < kMaxPlayers;
+        return r.done() && m.seat < kSceneSeats && m.seat < kMaxSeats;
     }
     inline std::vector<uint8_t> encode(const ThinStart &m)
     {

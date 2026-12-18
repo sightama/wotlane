@@ -224,6 +224,17 @@ namespace wotm_net
                     err = std::string("--world-bigmap-monsters needs ") + need + " (its fights are big-map world fights its copy draws)";
                     return false;
                 }
+        // --world-bigmap-seats seats such a fight's AIs: as many as there are, at most
+        if (cfg_.worldBigMapSeats < 0)
+        {
+            err = "--world-bigmap-seats takes 0 (off) or 17 to " + std::to_string(proto::kMaxSeats);
+            return false;
+        }
+        if (cfg_.worldBigMapSeats > 0 && cfg_.worldBigMapMonsters < cfg_.worldBigMapSeats)
+        {
+            err = "--world-bigmap-seats needs --world-bigmap-monsters of at least as many (the seats past the world's are its AIs)";
+            return false;
+        }
         if (cfg_.world)
         {
             if (!wotm::worldstages::parseList(cfg_.worldStages, worldList_))
@@ -826,7 +837,7 @@ namespace wotm_net
         if (midFightDropIn && l.match->past16)   // only a game that draws the copy's stream and knows past16 takes a seat in such a fight
         {
             const int seat = takeableSeat(*l.match, pick.monster);
-            if (c.wire < proto::kWirePast16)
+            if (c.wire < past16Wire(*l.match))
                 return void(c.link->sendLine(kPast16Refusal));
             if (seat >= 0 && !thinPlayerFor(*l.match, c, static_cast<size_t>(seat), true, true))   // a client that draws, and no copy draws it
                 return void(c.link->sendLine((c.thin || c.promote) && !refereeOf(*l.match) ? kPast16NoDrawingRefusal : kPast16Refusal));
@@ -887,7 +898,7 @@ namespace wotm_net
         // spectator needs none
         const bool midFight = l.match && l.match->started;
         const bool thin = l.match && thinFor(l, *l.match, c);
-        if (l.match && l.match->past16 && (!thin || c.wire < proto::kWirePast16))
+        if (l.match && l.match->past16 && (!thin || c.wire < past16Wire(*l.match)))
             return void(c.link->sendLine(kPast16WatchRefusal));
         if (midFight && !thin && !l.match->dropIn)
             return void(c.link->sendLine("ERROR watch-unsupported this fight can't send its state to a watcher (it has no drop-in); "
@@ -1569,7 +1580,7 @@ namespace wotm_net
             diagEvent(l, "event=sim_gone refereed=" + std::to_string(m.refereed) + (why.empty() ? std::string() : " why=" + why.substr(0, why.find(' '))));
             // one told its state differs ends by itself, writing what it keeps for a desync first; any other is stopped now
             retireCopy(m, told && desyncFrame != kNoFrame ? kCopyToldMs : 0);
-            for (size_t seat = 0; seat < proto::kMaxPlayers; ++seat)   // its drawing goes with it: a thin spectator can watch again, as a plain one
+            for (size_t seat = 0; seat < proto::kMaxSeats; ++seat)   // its drawing goes with it: a thin spectator can watch again, as a plain one
                 m.scene[seat].reset(), m.sceneFrame[seat] = kNoFrame, m.sceneIn[seat] = {};
             if (restart)
                 return;
@@ -3377,10 +3388,26 @@ namespace wotm_net
             for (int k = players; k < monsters; ++k)
                 if (const int species = leastUsedSpecies(m->monsters))
                     m->monsters.push_back(std::to_string(species));
+        // --world-bigmap-seats: when every member and waiting watcher also knows seats past 16 (kWireSeatsPast16), those AIs are seats,
+        // up to that many: bots a thin joiner that knows them can take
+        const auto knowsSeats = [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireSeatsPast16; };
+        if (m->past16 && cfg_.worldBigMapSeats > players && std::all_of(seated.begin(), seated.end(), knowsSeats) &&
+            std::all_of(watching.begin(), watching.end(), knowsSeats))
+        {
+            for (size_t k = m->slots.size(); k < std::min(static_cast<size_t>(cfg_.worldBigMapSeats), m->monsters.size()); ++k)
+            {
+                Slot &s = m->slots.emplace_back();
+                s.bot = s.gone = true;
+                s.name = "CPU" + std::to_string(k + 1);
+                botSeats.push_back(std::to_string(k));
+            }
+            m->bots = join(botSeats, ",");
+        }
+        const int seats = static_cast<int>(m->slots.size());
         for (Slot &s : m->slots)
         {
-            s.need.assign(static_cast<size_t>(players), 0u);
-            s.sent.assign(static_cast<size_t>(players), 0u);
+            s.need.assign(static_cast<size_t>(seats), 0u);
+            s.sent.assign(static_cast<size_t>(seats), 0u);
         }
         for (int i = 0; i < humans; ++i)
             conns_[static_cast<size_t>(seated[static_cast<size_t>(i)])]->link->sendLine(
@@ -3389,7 +3416,7 @@ namespace wotm_net
         std::vector<std::string> names;
         for (const Slot &s : m->slots)
             names.push_back(s.name);
-        log("lobby %s: match with %d player(s) (%s), stage %s, %d win(s), seed %u, %d Hz%s", l.code.c_str(), players, join(names, ",").c_str(),
+        log("lobby %s: match with %d player(s) (%s), stage %s, %d win(s), seed %u, %d Hz%s", l.code.c_str(), seats, join(names, ",").c_str(),
             l.stage.c_str(), l.wins, seed, 60 / step, halfRate ? (" (30 Hz device: " + join(halfRateNames, ",") + ")").c_str() : "");
         l.match = std::move(m);
         if (l.world)
@@ -3401,7 +3428,7 @@ namespace wotm_net
             }
         }
         l.diagFile = archive_.begin(l.code, "match");
-        diagEvent(l, "event=match_start players=" + std::to_string(players) + " hz=" + std::to_string(60 / step) + " half_rate_member=" +
+        diagEvent(l, "event=match_start players=" + std::to_string(seats) + " hz=" + std::to_string(60 / step) + " half_rate_member=" +
                          (halfRate ? "1" : "0") + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + (l.mods.empty() ? "none" : l.mods));
         if (l.world)
             startCopy(l, *l.match);
@@ -4022,6 +4049,7 @@ namespace wotm_net
                                  !(midFight && m.refereeLate);
         return (c.thin || streamFirst) && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
                seat < static_cast<size_t>(c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte) &&
+               (seat < static_cast<size_t>(proto::kMaxPlayers) || c.wire >= proto::kWireSeatsPast16) &&   // a seat past 16: one that knows them
                (!midFight || refereeOf(m));
     }
 
@@ -4064,7 +4092,7 @@ namespace wotm_net
             send(r->peer, proto::kControl, proto::encode(proto::SceneSeats{told}), true);
             m.sceneSeats = seats, m.sceneSeatsTo = m.referee, m.sceneSeatsWire = r->wire;
         }
-        for (size_t seat = 1; seat < proto::kMaxPlayers; ++seat)   // a seat nobody follows any more: its frames go
+        for (size_t seat = 1; seat < proto::kMaxSeats; ++seat)   // a seat nobody follows any more: its frames go
             if (!((seats >> seat) & 1u) && m.scene[seat])
                 m.scene[seat].reset(), m.sceneFrame[seat] = kNoFrame, m.sceneIn[seat] = {};
         for (Slot &w : m.watchers)
