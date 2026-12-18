@@ -12855,17 +12855,19 @@ namespace
     // the bytes the test copy sends as the drawing of frame `f`: three parts long alone, its content tied to the frame
     std::vector<uint8_t> sceneOf(uint32_t f) { return drawingOf(f, 70000); }
 
-    // the test copy's drawing, sent every 30 ms while it plays, as the game's copy sends each frame's (WOTM_THIN_STREAM)
+    // the test copy's drawing, sent every 30 ms while it plays, as the game's copy sends each frame's (WOTM_THIN_STREAM). ownCount:
+    // numbered by its own count from 1, as the game's copy numbers them (its frame counter starts again each round), not by the fight's
     struct SceneSender
     {
         std::atomic<bool> stop{false};
         std::thread thread;
-        explicit SceneSender(WorldMember &copy)
+        explicit SceneSender(WorldMember &copy, bool ownCount = false)
         {
-            thread = std::thread([this, &copy] {
+            thread = std::thread([this, &copy, ownCount] {
+                uint32_t n = 0;
                 while (!stop)
                 {
-                    const uint32_t f = copy.frame;
+                    const uint32_t f = ownCount ? ++n : static_cast<uint32_t>(copy.frame);
                     copy.client.sendScene(f, sceneOf(f));
                     std::this_thread::sleep_for(std::chrono::milliseconds(30));
                 }
@@ -14362,6 +14364,163 @@ namespace
         CHECK(f.bia->client.status() == MatchClient::Status::Running && f.ana->client.status() == MatchClient::Status::Running);
     }
 
+    // a fight on the server clock with Ana in it and its copy drawing, a thin spectator (Wes) and a thin player (Tia) on that drawing.
+    // restart: ServerConfig::copyRestart; lostMs: its copyLostMs (0: the default)
+    struct ThinSeatsOnCopy
+    {
+        fs::path dir = tempDir("copyrestart");
+        CopyStarts starts;
+        ServerConfig cfg;
+        RunningServer rs;
+        LineSocket a, w, t;
+        std::map<std::string, std::string> fight;
+        std::unique_ptr<WorldMember> ana, copy;
+        std::unique_ptr<SceneSender> drawing;
+        MatchClient wes;
+        ThinPlayer tia;
+        explicit ThinSeatsOnCopy(bool restart, int lostMs = 0) : cfg(configFor(starts, dir, restart, lostMs)), rs(cfg)
+        {
+            ana = startWorldFight(cfg, a, fight);
+            copy = playCopy(starts.wait());
+            drawing = std::make_unique<SceneSender>(*copy);
+            CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+            ClientConfig c = joinerConfig(cfg, watchThin(cfg, w, "Wes"));
+            c.watch = true;
+            std::string err;
+            CHECK(wes.start(c, err) && wes.waitStarted(5000));
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+            CHECK(tia.client.start(joinerConfig(cfg, worldMatch(t)), err) && tia.client.waitStarted(5000));
+            tia.play(tia.client.firstMissing());
+            CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
+            uint32_t frame = 0;
+            std::vector<uint8_t> got;
+            CHECK(waitFor([&] { return wes.takeScene(frame, got); }, 5000));
+        }
+        // the copy leaves the fight (its process ended)
+        void copyLeaves()
+        {
+            drawing.reset();
+            copy->client.stop();
+        }
+        bool thinSeatsRunning() { return wes.status() == MatchClient::Status::Running && tia.client.status() == MatchClient::Status::Running; }
+        bool thinSeatsGone() { return wes.status() != MatchClient::Status::Running && tia.client.status() != MatchClient::Status::Running; }
+        static ServerConfig configFor(CopyStarts &s, const fs::path &dir, bool restart, int lostMs)
+        {
+            ServerConfig c = thinPlayerConfig(s);
+            c.diagDir = dir.string();
+            c.copyRestart = restart;
+            if (lostMs > 0)
+                c.copyLostMs = lostMs;
+            return c;
+        }
+    };
+
+    // a frame of drawing numbered past `after` reaches `c` within `ms` (the numbers a thin client gets only grow, whichever copy drew
+    // the frame), whole (sceneOf's size)
+    bool drawsPast(MatchClient &c, uint32_t after, int ms = 10000)
+    {
+        uint32_t frame = 0;
+        std::vector<uint8_t> got;
+        return waitFor([&] { return c.takeScene(frame, got) && frame > after; }, ms) && got.size() == sceneOf(frame).size();
+    }
+
+    // ServerConfig::copyRestart: when the copy leaves and another can start, the server starts one at once, from a member's state
+    // (WOTM_NETJOIN), and the thin seats wait for its drawing (event=sim_restart); once its hashes hold the room's it referees and
+    // draws for them again
+    TEST(copy_restart_keeps_thin_seats_until_the_new_copy_draws)
+    {
+        ThinSeatsOnCopy f(true);
+        CHECK(waitFor([&] { return f.copy->frame > 200; }, 20000));   // its drawing numbered well past where a new copy's starts
+        const uint32_t left = f.copy->frame;
+        f.copyLeaves();
+        const auto env = f.starts.wait(2);
+        CHECK(env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1" && env.count("WOTM_THIN_STREAM"));
+        CHECK(waitForDiag(f.dir, "event=sim_restart").find("restarts=1") != std::string::npos);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(f.thinSeatsRunning());
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(f.dir, "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        // the new copy is told the seats to draw, the thin player's among them (it takes the last copy's place in the watchers)
+        const uint32_t tiaSeat = 1u << f.tia.client.localPlayer();
+        CHECK(waitFor([&] { return (copy->client.sceneSeats() & tiaSeat) != 0u; }, 5000));
+        SceneSender drawing(*copy, true);   // it counts its frames from 1 again
+        CHECK(drawsPast(f.wes, left, 1500));   // at once, not once its count passes the last copy's
+        CHECK(drawsPast(f.tia.client, left, 1500));
+        CHECK(f.thinSeatsRunning() && !f.ana->failed && !copy->failed);
+    }
+
+    // without ServerConfig::copyRestart no copy starts again and the thin seats go with the copy
+    TEST(copy_restart_off_thin_seats_go_with_the_copy)
+    {
+        ThinSeatsOnCopy f(false);
+        f.copyLeaves();
+        CHECK(waitFor([&] { return f.thinSeatsGone(); }, 5000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(f.starts.count() == 1u && readDiagDir(f.dir).find("event=sim_restart") == std::string::npos && !f.ana->failed);
+    }
+
+    // a new copy that does not referee within ServerConfig::copyLostMs of the last one leaving takes the thin seats' wait to its end:
+    // they go, told why
+    TEST(copy_restart_that_never_draws_lets_the_thin_seats_go)
+    {
+        ThinSeatsOnCopy f(true, 3000);
+        f.copyLeaves();
+        CHECK(f.starts.wait(2).size() > 0u);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(f.thinSeatsRunning());
+        CHECK(waitFor([&] { return f.thinSeatsGone(); }, 10000));
+        CHECK(f.wes.message().find("did not come back") != std::string::npos);
+        CHECK(f.tia.client.message().find("did not come back") != std::string::npos);
+        const uint32_t at = f.ana->frame;
+        CHECK(waitFor([&] { return f.ana->frame > at + 60; }, 10000) && !f.ana->failed);
+    }
+
+    // a fight's copy starts again Server::kCopyRestarts times at most (a copy that keeps failing is not restarted for ever): past that,
+    // the thin seats go with the copy
+    TEST(copy_restart_stops_after_its_limit)
+    {
+        ThinSeatsOnCopy f(true);
+        f.copyLeaves();
+        std::vector<std::unique_ptr<WorldMember>> copies;
+        for (size_t n = 2; n <= static_cast<size_t>(Server::kCopyRestarts) + 1u; ++n)
+        {
+            const auto env = f.starts.wait(n);
+            CHECK(env.size() > 0u);
+            if (env.empty())
+                return;
+            copies.push_back(playCopy(env));
+            CHECK(waitFor([&] { return copies.back()->client.status() == MatchClient::Status::Running; }, 5000));
+            copies.back()->client.stop();
+        }
+        CHECK(waitFor([&] { return f.thinSeatsGone(); }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(f.starts.count() == static_cast<size_t>(Server::kCopyRestarts) + 1u && !f.ana->failed);
+    }
+
+#ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)
+    // with the copy on a copy host, a host that went away cannot start another: no restart, and the fight goes on without a copy
+    TEST(copy_restart_needs_a_copy_host)
+    {
+        const fs::path dir = tempDir("copyrestarthost");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.copyRestart = true;
+        RunningServer rs(cfg);
+        auto host = std::make_unique<RunningCopyHost>(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host->connected.load(); }));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(hostedCopyEnv(dir).size() > 0u);
+        host.reset();
+        CHECK(waitForDiag(dir / "diag", "event=sim_gone").size() > 0u);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(readDiagDir(dir / "diag").find("event=sim_restart") == std::string::npos);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+#endif
+
     // once its game holds the sealed frames, the stream-first joiner says so (MatchClient::promote) and runs the game in its seat (no
     // leave, no takeover); until its hashes have matched the room's (kJoinerChecks after its takeover), as any joiner's, it is checked,
     // not counted: a state that differs is refused
@@ -14616,6 +14775,21 @@ namespace
         CHECK(!TM::thinActive(false, false, true) && !TM::streamFirstHidden(true, false, true));
         // Second demotion (streamStarted=true, promoted=false again)
         CHECK(TM::thinActive(false, true, false) && TM::streamFirstHidden(true, true, false));
+    }
+
+    // a thin client says it is reconnecting once the server's drawing has stopped for SceneGapWatch::kReconnectingMs (never before its
+    // first frame: the level is still loading), and stops saying so at the next frame
+    TEST(scene_gap_watch_says_reconnecting_after_a_gap_until_the_next_frame)
+    {
+        using G = wotm_net::SceneGapWatch;
+        G g;
+        CHECK(!g.reconnecting(0.0) && !g.reconnecting(60000.0));
+        g.frame(1000.0);
+        CHECK(!g.reconnecting(1000.0 + G::kReconnectingMs - 1.0));
+        CHECK(g.reconnecting(1000.0 + G::kReconnectingMs));
+        CHECK(g.reconnecting(30000.0));
+        g.frame(30000.0);
+        CHECK(!g.reconnecting(30000.0) && !g.reconnecting(30000.0 + G::kReconnectingMs - 1.0));
     }
 
     TEST(state_wait_watch_resets_on_progress_and_times_out_on_stall)

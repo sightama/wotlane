@@ -182,6 +182,10 @@ namespace wotm_net
         // joiner, a demoted member) stay and run it once they say so, and only the seats that have no game (thin players) go with it
         bool copyStallKeepsSeats = false;
         int copyLostMs = 20000;
+        // --copy-restart: when the copy leaves a world fight and another can start (a copy host connected, or a local copy), the server
+        // starts one at once from a member's state (Server::kCopyRestarts times a fight at most), and the thin seats (spectators and
+        // players) wait for its drawing for copyLostMs from the first copy leaving; past that they go
+        bool copyRestart = false;
         // thin spectators (docs/investigacoes/2026-12-06/thin-client): with the server's copy, a spectator at proto::kWireThin that said
         // HELLO thin=1 gets the copy's drawing (proto::ScenePart, the newest frame its connection can take) instead of the inputs, and
         // runs no game during the fight; the copy records it (WOTM_THIN_STREAM=1)
@@ -490,6 +494,9 @@ namespace wotm_net
             // the members that held the hash agreed on each frame judged while the copy was late: two or more corroborate it, so a
             // copy that comes back with another state is out; one alone does not, and the copy's state stands (Server::onHash)
             std::map<uint32_t, std::vector<int>> lateHolders;
+            // ServerConfig::copyRestart: the copies started again so far, and whether the thin seats wait for one (the next tick starts it)
+            int copyRestarts = 0;
+            bool copyRestartDue = false, copyRestarting = false;
             uint32_t refereed = 0;   // the frames whose hashes the copy's decided (logged when it leaves the fight)
             // the frames every member has hashed that wait for the copy's hash, and since when (the oldest one's wait is the copy's lag)
             std::map<uint32_t, Clock::time_point> refereeWaits;
@@ -513,6 +520,10 @@ namespace wotm_net
                                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
             static_assert(proto::kMaxPlayers == 16, "sceneFrame: one kNoFrame per seat");
             std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxPlayers];
+            // a copy numbers its frames of drawing by its own count from 1: one that referees after another (ServerConfig::copyRestart)
+            // has them numbered from past the newest frame the last one's went out as (sceneBase, set from sceneTop), so the numbers a thin
+            // client gets only grow
+            uint32_t sceneBase = 0, sceneTop = 0;
             uint32_t sceneSeats = 0;
             int sceneSeatsTo = -1;
             uint8_t sceneSeatsWire = 0;   // and the wire level that copy had said then
@@ -692,6 +703,9 @@ namespace wotm_net
     public:
         // players in a lobby at most: past 8 only the world (--players up to 16 with --world-build: pad AIs past seat 8)
         static constexpr int kMaxLobbyPlayers = 8;
+        // ServerConfig::copyRestart: the copies a world fight starts again at most after its first (one that keeps failing is not
+        // started for ever)
+        static constexpr int kCopyRestarts = 2;
         static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
         // ServerConfig::worldBigMapMonsters for --world-bigmap-monsters: 0 stays off, any other count 17 to 30
         static int worldBigMapMonstersFor(int asked) { return asked == 0 ? 0 : std::clamp(asked, 17, 30); }
@@ -793,6 +807,8 @@ namespace wotm_net
         void sendStartAndDrops(Match &m, const Slot &s);
         // every watcher out: the match ended, was cancelled or rotates
         void dropWatchers(Match &m, const std::string &why);
+        // the thin spectators out: the copy that drew for them left, or the one started again did not come back in time
+        void dropThinSpectators(Match &m, const std::string &why);
         // the first frame of player q's inputs not to send to a watcher: what has arrived, less the spectate delay (none for the server's
         // copy, which runs with the room)
         uint32_t watcherRelayEnd(const Match &m, const Slot &w, size_t q) const;
@@ -806,8 +822,9 @@ namespace wotm_net
         // ---- the server's own copy of a world fight (docs/investigacoes/2026-12-05/server-sim) ----
         // a world fight's match was made: a watcher entry the server trusts (Slot::referee) and the headless game started for it, with
         // the environment a member's MATCH line gives its game; with nothing to start (or a start that fails) the fight is as without it.
-        // `midFight`: the fight runs already (its host connected late), so the copy takes a member's state first (Slot::lateCopy)
-        void startCopy(Lobby &l, Match &m, bool midFight = false);
+        // `midFight`: the fight runs already (its host connected late, or the copy started again), so the copy takes a member's state
+        // first (Slot::lateCopy). False: it did not start
+        bool startCopy(Lobby &l, Match &m, bool midFight = false);
         // the copy started mid-fight holds the room's state: it referees from now on, with the hashes it sent for frames not judged yet
         void makeReferee(Match &m, size_t wi);
         // whether seat `si` is the only member whose hashes are judged (checkHashes) right now

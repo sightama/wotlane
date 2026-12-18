@@ -8,7 +8,8 @@ usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
                               [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--stay-thin]
-                              [--drop-promote] [--host-after <s>] [--lag-member <frame>] [--park] [--world-mods <list>] [--member-env NAME=value]...
+                              [--drop-promote] [--host-after <s>] [--kill-copy-at <s>] [--lag-member <frame>] [--park] [--world-mods <list>]
+                              [--member-env NAME=value]...
                               [--joiner-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
@@ -27,6 +28,11 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 on-demand copy VM does once the first press wakes it: the fight starts with no copy (on the clock all the same), the
                 late host starts its copy from a member's state, and the copy referees once its hashes hold the room's. Checks
                 those steps and prints when each came; a copy seeded from a member's state reports no Score
+  --kill-copy-at  the copy's process is killed (SIGKILL) this many seconds into the fight, with wotm_server --copy-restart (implies
+                --clock and --no-copy-hash; not with --copy-host): another copy starts from a member's state and referees. Prints when
+                each step came after the kill; with --stay-thin (Cy on the stream by then: --join-after below it) also Cy's waits for
+                a frame of a second or more ([thin] a frame after <ms> ms with none), and checks Cy kept its seat. A fight won before
+                --run ends moves the world on and stops every game (its checks then fail): keep --run short (60)
   --park        a bots-off fight with parked seats (wotm_server --world-park-seats; implies --clock): checks the games got
                 WOTM_NETPARK, the free seats parked from the first frame, a joiner took a seat with no restart and it unparked
   --lag-member  with 2 members (implied): Bia joins able to be demoted (--stream-first: promote=1 demote=1) and her game burns 60 ms
@@ -62,9 +68,9 @@ EOF
 }
 
 members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= drop_promote= repair= world_mods= member_env= joiner_env= out=
-host_after= lag_member= park=
+host_after= lag_member= park= kill_copy_at=
 while [ $# -gt 0 ]; do
-    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--host-after|--lag-member|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--host-after|--kill-copy-at|--lag-member|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --members) members=$2; shift 2 ;;
@@ -84,6 +90,7 @@ while [ $# -gt 0 ]; do
         --drop-promote) clock=1 thin=1 stream_first=1 stay_thin=1 drop_promote=1; shift ;;
         --repair) repair=1; shift ;;
         --host-after) host_after=$2 copy_host=1 clock=1; shift 2 ;;
+        --kill-copy-at) kill_copy_at=$2 clock=1; shift 2 ;;
         --lag-member) lag_member=$2 members=2 thin=1 clock=1; shift 2 ;;
         --park) park=1 clock=1; shift ;;
         --world-mods) world_mods=$2; shift 2 ;;
@@ -103,6 +110,9 @@ while [ $# -gt 0 ]; do
 done
 case $members in 1|2) ;; *) fail "--members takes 1 or 2" ;; esac
 case ${host_after:-0} in *[!0-9]*) fail "--host-after takes whole seconds" ;; esac
+case ${kill_copy_at:-0} in *[!0-9]*) fail "--kill-copy-at takes whole seconds" ;; esac
+[ -z "$kill_copy_at" ] || [ -z "$copy_host" ] || fail "--kill-copy-at kills the copy the server runs itself: not with --copy-host or --host-after"
+[ -z "$kill_copy_at" ] || copy_hash=   # the copy that starts again would write the same hash file over the first one's
 case ${lag_member:-0} in *[!0-9]*) fail "--lag-member takes a fight frame" ;; esac
 [ -z "$lag_member" ] || [ "$members" -eq 2 ] || fail "--lag-member needs 2 members (it lags Bia)"
 [ -z "$desync_at" ] || [ "$members" -eq 2 ] || fail "--desync-at needs --members 2"
@@ -141,6 +151,7 @@ timing="--delay 3"   # lockstep with a fixed delay of 3 frames; on the clock eac
 [ -z "$clock" ] || timing="--server-clock"
 [ -z "$thin" ] || timing="$timing --thin-stream"
 [ -z "$drop_promote" ] || timing="$timing --test-drop-promote"
+[ -z "$kill_copy_at" ] || timing="$timing --copy-restart"
 bots=--world-bots   # bots on (the checks below seat a joiner in a bot's seat); a parked fight is a bots-off one
 [ -z "$park" ] || timing="$timing --world-park-seats" bots=
 # the copy's files: given to the server, or with --copy-host to the copy host (the server then gets the secret and its copy port)
@@ -218,21 +229,22 @@ has '^\[net\] start: player' "$out/Ana.err.log" || { tail -20 "$out/Ana.err.log"
 echo "== the fight runs"
 t0=$(date +%s)
 upto() { _left=$(($1 - ($(date +%s) - t0))); [ "$_left" -le 0 ] || sleep "$_left"; }   # <s>: until that many seconds into the fight
+step_t=0 step_since=
+step() {   # <what> <regex> <file>...: waits for it up to 90 s after step_t and prints when it came (after $step_since)
+    while [ $(($(date +%s) - step_t)) -lt 90 ]; do
+        if has "$2" "$3" ${4:+"$4"}; then
+            echo "   +$(($(date +%s) - step_t)) s after $step_since ($(($(date +%s) - t0)) s into the fight): $1"
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "   not within 90 s of $step_since: $1"
+}
 if [ -n "$host_after" ]; then
     upto "$host_after"
     echo "== the copy host connects, $host_after s into the fight"
-    host_t=$(date +%s)
+    step_t=$(date +%s) step_since="the host started"
     start_host
-    step() {   # <what> <regex> <file>: waits for it up to 90 s after the host started and prints when it came
-        while [ $(($(date +%s) - host_t)) -lt 90 ]; do
-            if has "$2" "$3"; then
-                echo "   +$(($(date +%s) - host_t)) s after the host started ($(($(date +%s) - t0)) s into the fight): $1"
-                return 0
-            fi
-            sleep 0.5
-        done
-        echo "   not within 90 s of the host's start: $1"
-    }
     step "the host connected" 'a copy host connected' "$out/server.log"
     step "the copy started" "copy of the fight starts on the copy host in the fight in progress" "$out/server.log"
     step "a member was asked for the state" "(Ana|Bia) sends? the fight's state at frame" "$out/server.log"
@@ -259,6 +271,26 @@ if [ "$join_after" -gt 0 ]; then
     cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash" $member_env $joiner_env)
     pids="$pids $cy_pid"
 fi
+if [ -n "$kill_copy_at" ]; then
+    upto "$kill_copy_at"
+    copy_pid=$(sed -n "s/.*the server's copy of the fight starts (pid \([0-9]*\)).*/\1/p" "$out/server.log" | head -n 1)
+    [ -n "$copy_pid" ] || fail "no copy pid in $out/server.log"
+    cp "$out/copy-WRLD.log" "$out/copy-WRLD.first.log" 2>/dev/null || true
+    echo "== the copy (pid $copy_pid) is killed, $kill_copy_at s into the fight"
+    step_t=$(date +%s) step_since="the kill"
+    kill -9 "$copy_pid"
+    step "the copy was out" "copy of the fight is out after deciding" "$out/server.log"
+    step "another copy was asked for" "copy of the fight starts again \(1 of" "$out/server.log"
+    step "it started" "copy of the fight starts \(pid [0-9]+\) in the fight in progress" "$out/server.log"
+    step "a member was asked for the state" "(Ana|Bia) sends? the fight's state at frame" "$out/server.log"
+    step "the state arrived" "the fight's state at frame [0-9]+ arrived" "$out/server.log"
+    step "the copy restored it" '^\[dropin\] restored the state of frame' "$out/copy-WRLD.log"
+    step "the copy referees" 'it referees from frame' "$out/server.log"
+    if [ -n "$stay_thin" ]; then
+        step "Cy drew again after a wait" '^\[thin\] a frame after [0-9]+ ms with none' "$out/Cy.err.log"
+        grep '^\[thin\] a frame after' "$out/Cy.err.log" | tail -n 3
+    fi
+fi
 left=$((run - ($(date +%s) - t0)))
 [ "$left" -gt 0 ] && sleep "$left"
 
@@ -271,7 +303,16 @@ if [ -n "$clock" ]; then
     check "the members were on the clock" "$(yes_if '^WOTM_NETCLOCK=1' "$out/Ana.env")"
 fi
 check "the copy runs headless" "$(yes_if '^\[boot\].*no window \(WOTM_HEADLESS\)' "$copy_log")"
-[ -n "$thin_exit" ] || check "the copy stayed in the fight" "$(no_if "copy of the fight is out" "$out/server.log")"
+[ -n "$thin_exit" ] || [ -n "$kill_copy_at" ] || check "the copy stayed in the fight" "$(no_if "copy of the fight is out" "$out/server.log")"
+if [ -n "$kill_copy_at" ]; then
+    check "the copy started again after the kill" "$(yes_if 'event=sim_restart restarts=1' "$out"/diag/*)"
+    check "the new copy restored a member's state" "$(yes_if '^\[dropin\] restored the state of frame' "$out/copy-WRLD.log")"
+    check "the new copy referees" "$(yes_if 'it referees from frame' "$out/server.log")"
+    if [ -n "$stay_thin" ]; then
+        check "Cy kept its seat through the restart" "$(no_if '^\[net\] stopped' "$out/Cy.err.log")"
+        check "Cy drew again after the kill" "$(yes_if '^\[thin\] a frame after [0-9]+ ms with none' "$out/Cy.err.log")"
+    fi
+fi
 check "no member's state left the copy alone" "$(no_if 'event=sim_desync' "$out"/diag/*)"
 check "Ana's fight went on" "$(no_if '^\[net\] stopped' "$out/Ana.err.log")"
 if [ -n "$host_after" ]; then
@@ -304,7 +345,7 @@ if [ "$join_after" -gt 0 ]; then
     check "the copy's state went to the joiner on its own" "$(yes_if 'arrived \(.*1 of 1 donor\(s\) alike\)' "$out/server.log")"
     if [ -n "$host_after" ]; then   # the members sent the copy its state; the joiner's came from the copy, with no fallback
         check "the copy answered the joiner's ask (no fallback to the members)" "$(no_if "\(server\) did not send the fight's state" "$out/server.log")"
-    else
+    elif [ -z "$kill_copy_at" ]; then   # (the copy started again after the kill takes a member's state)
         check "no member uploaded a state" "$(no_if '^\[dropin\] sent the state' "$out/Ana.err.log" "$out/Bia.err.log")"
     fi
     check "Cy restored the copy's state" "$(yes_if '^\[dropin\] restored the state of frame' "$out/Cy.err.log")"
@@ -387,7 +428,7 @@ for who in ana bia cy; do
 done
 echo "== the members leave: the match ends and the copy with it"
 for p in $ana_pid $bia_pid $cy_pid; do kill "$p" 2>/dev/null || true; done
-for i in $(seq 1 60); do has "copy of the fight is out after deciding" "$out/server.log" && break; sleep 1; done
+for i in $(seq 1 60); do has "copy of the fight is out after deciding [0-9]+ frame\(s\) of hashes: the fight is over" "$out/server.log" && break; sleep 1; done
 decided=$(sed -n "s/.*copy of the fight is out after deciding \([0-9]*\) frame(s) of hashes: the fight is over.*/\1/p" "$out/server.log" | tail -n 1)
 if [ "${decided:-0}" -gt 0 ]; then d=0; else d=1; fi
 [ -n "$thin_exit" ] || check "the copy decided ${decided:-0} frames of hashes and left with the fight's end" $d

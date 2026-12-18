@@ -60,7 +60,8 @@ namespace
                     "                    [--world-idle <minutes>] [--world-bots] [--world-park-seats] [--world-bigmap-monsters <17-30>]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
-                    "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start]] [--thin-stream] [--copy-stall-keeps-seats] [--test-drop-promote]]\n"
+                    "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start]] [--thin-stream] [--copy-stall-keeps-seats] [--copy-restart]\n"
+                    "                    [--test-drop-promote]]\n"
                     "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779] [--copy-wake <script> [--copy-wake-idle <minutes>]]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
@@ -118,6 +119,8 @@ namespace
                     "              delay advice waits for its own first second only, so a far or slow member's start costs the others nothing\n"
                     "  --copy-stall-keeps-seats  a copy late with its hashes is only late (judged without it, still drawing) until it catches\n"
                     "              up or 20 s pass; when it leaves, the seats whose game runs (stream-first, demoted) stay and run it\n"
+                    "  --copy-restart  when the copy leaves a world fight and another can start (its copy host connected), one starts at\n"
+                    "              once from a member's state (twice a fight at most); the thin seats wait 20 s for its drawing\n"
                     "  --thin-stream  with --sim-exe: a spectator whose device only draws (HELLO thin=1, wire level 7) gets the server's\n"
                     "              copy's drawing of a world fight instead of its inputs, and runs no game during the fight\n"
                     "  --copy-secret-file  with no --sim-exe: every world fight's copy runs on another machine, on the copy host that\n"
@@ -238,6 +241,8 @@ int main(int argc, char **argv)
             cfg.simEnv.push_back(argv[++i]);
         else if (a == "--copy-stall-keeps-seats")
             cfg.copyStallKeepsSeats = true;
+        else if (a == "--copy-restart")
+            cfg.copyRestart = true;
         else if (a == "--server-clock")
             cfg.serverClock = true;
         else if (a == "--clock-own-start")
