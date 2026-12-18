@@ -69,6 +69,8 @@ export function matchEnv(match, matchUrl, { demote = false, repair = false } = {
     ...(match.thin === '1' ? { WOTM_THIN: '1' } : {}),
     // a big-map stage (docs/ONLINE.md "Big maps"): the game arms the big-map gate, and the page loads its 128 MB build (boot.js)
     ...(match.bigmap === '1' ? { WOTM_BIGMAP: '1' } : {}),
+    // a fight past 16 monsters (wotm_server --world-bigmap-monsters, only for games that draw): the game forms it on the past-16 tables
+    ...(match.past16 === '1' ? { WOTM_PAST16: '1' } : {}),
     // a stream-first joiner (MATCH join=1 thin=1 promote=1) or a clock member that asked for demote=1: draws the copy's stream
     // while catching up hidden, then promotes (and demotes back if it falls behind the server clock)
     ...(match.promote === '1' || (demote && match.clock === '1' && match.thin !== '1' && match.watch !== '1') ? { WOTM_STREAMFIRST: '1' } : {}),

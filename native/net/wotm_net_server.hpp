@@ -112,6 +112,11 @@ namespace wotm_net
         // nobody's seat. More than 8 needs the clients' big-fight tables (native/wotm_bigfight.hpp) and a pinned worldBuild; 16 puts 4
         // players and 12 AIs in the game
         int worldMonsters = 8;
+        // monsters in a world fight on a big-map stage (bigMapStages) whose players all draw the server's copy (thin), 17 to 30: past
+        // the seats, the game's own AIs, slots 16 to 29 on the past-16 tables (WOTM_PAST16 on the copy and on each player's game, which
+        // only forms the fight to draw it). A player or a spectator whose game would run such a fight is refused while it lasts. 0: off
+        // (the fight has worldMonsters). Needs a pinned worldBuild, as worldMonsters past 8 does
+        int worldBigMapMonsters = 0;
         // voice chat (wotm_net_voice.hpp): the server only relays the pages' signaling; the audio goes through a TURN relay and never peer
         // to peer, so players never see each other's addresses. With no turnSecret (the relay's use-auth-secret secret) voice is off.
         // turnUrls is the comma-separated list of turn: URLs the pages get; each VOICE on hands out a credential good for turnTtlS
@@ -428,6 +433,7 @@ namespace wotm_net
             // a bots-off fight with parked seats (ServerConfig::worldParkSeats): every place seated, the free ones parked, joiners drop in
             bool parked = false;
             int gamePlayers = 4;           // the game's players, seats 1 to n (4; a parked fight's: proto::parkedGamePlayers)
+            bool past16 = false;           // past 16 monsters (ServerConfig::worldBigMapMonsters): only games that draw take part
             bool restartsOnJoin() const { return botsOff && !parked; }
             bool halfRate = false;
             InputTimeline inputs{0, 0};
@@ -687,6 +693,11 @@ namespace wotm_net
         // players in a lobby at most: past 8 only the world (--players up to 16 with --world-build: pad AIs past seat 8)
         static constexpr int kMaxLobbyPlayers = 8;
         static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
+        // ServerConfig::worldBigMapMonsters for --world-bigmap-monsters: 0 stays off, any other count 17 to 30
+        static int worldBigMapMonstersFor(int asked) { return asked == 0 ? 0 : std::clamp(asked, 17, 30); }
+        // monsters in a past-16 fight with `seats` seats: the setting, at most what the past-16 tables hold with those seats (the game's
+        // players, min(seats, 4), and 26 AIs: wotm_bigfight.hpp Past16Gate::kMaxPast16Ais) and never fewer than the seats
+        static int bigMapFightMonsters(int seats, int asked) { return std::max(seats, std::min(asked, std::min(seats, 4) + 26)); }
         // monsters in a drop-in world fight with `seats` seats: the seats alone at the default 8; past 8 the setting, at most what the
         // game holds with those seats (wotm_monsters::maxInFight: 2 seats and 16 give 14) and never fewer than the seats
         static int worldFightMonsters(int seats, int worldMonsters)

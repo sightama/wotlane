@@ -149,3 +149,30 @@ other 13 seats):
   threads, 3 followed seats). With 30 followed seats, each about 0.13 to 0.3 ms on the game thread, the game thread lands near or past
   33 ms. So 30 players need the per-seat work off the game thread (C1) or halved (C2) before H2 opens seats 17 to 30. H1 gives the
   real online number.
+
+## H1 measured (2026-12-18)
+
+H1 is `wotm_server --world-bigmap-monsters N` (`docs/ONLINE.md`, "Monsters past 16"). These runs used the M1 Max, a locked screen,
+load around 28, and every heavy-run slot held. The copy and the site were the same build, simulation id `wl-51f7916fa887bb07`, with
+this branch's page scripts.
+
+**Determinism.** `tools/synctest.sh --build build_server --step 2 --back 2` ran 30 monsters (4 players and 26 AIs, `WOTM_PAST16=1`,
+`WOTM_HEADLESS=1`) on the dense CENTRAL. The game said `[bigfight] 30 monsters (4 players): ... past-16 slots armed`. Result: 3600
+checks, 0 mismatches.
+
+**The world.** `tools/browser_mp_test/bigmap_world.mjs --seats 16 --c1 chrome --seconds 60 --no-native` ran the dense CENTRAL with
+two thin players, C1 (Chrome) and F1 (Firefox), and 14 bots in the seats. With `--monsters 30`, the copy and both pages formed 30
+monsters on the past-16 tables. N1, the windowed native player, hangs at its window while the screen is locked, so it was left out.
+
+| Monsters | Copy CPU a fight frame | Copy ps, median (max) | Stream recorded a frame | Wire a thin player, median (C1, F1) | Seat fps, median (min) |
+|---|---|---|---|---|---|
+| 16 | 24.7 and 21.3 ms | 74% and 66% (81%) | 262 and 218 KB | 9.9, 9.7 and 6.6, 9.7 Mbit/s | 30 (29.3) |
+| 30 | 31.3 and 29.7 ms | 95% and 88% (121%) | 292 and 316 KB | 10.5, 9.7 and 13.1, 10.1 Mbit/s | 30 (24.2) |
+
+- **Online factor at 30.** The copy costs 1.32 times its 16-monster cost: 30.5 against 23.0 ms a fight frame, about 0.54 ms per
+  monster past 16. Offline, the game alone cost 0.43 ms per monster past 16.
+- **How close to the frame.** At 30 the copy sits at 88 to 95% of a core, with peaks past one core (ps counts both threads). That is
+  with only two followed seats. More followed seats add their chase work to the game thread, which is what C1 moves off it.
+- **Stream and wire.** The stream grows about 27% (240 against 304 KB a frame), and a thin player's wire about 20%. The spread
+  between seats and runs (6.6 to 13.1 Mbit/s) is as large as that growth.
+- **Seat rate.** Both thin players held 30 fps at 30 monsters. One window dipped to 24.2, on a loaded Mac.

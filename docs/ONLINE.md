@@ -408,6 +408,14 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   2 seats 14. Past 8 every client needs a build with those tables, so the server refuses to start without `--world-build`. A 16-monster
   fight costs 1.6 to 2.5 times an 8-monster one per frame: in the games, and in the server's copy (`--sim-exe`) about 14 ms of a core
   per frame against 9.
+- **Monsters past 16.** `--world-bigmap-monsters N` (17 to 30, off by default, needs `--world-build`) makes a world fight on a big-map
+  city (`--bigmap-stages`) whose players all draw the copy's stream (thin, on the server clock) `N` monsters: the seats, then the game's
+  own AIs as above, slots 16 to 29 of the past-16 tables (`docs/passos/NATIVO.md`, `WOTM_PAST16`). `Server::bigMapFightMonsters` caps
+  `N` at the game's players (up to 4 of the seats) and 26 AIs. Its MATCH carries `past16=1`, and every game of the fight sets
+  `WOTM_PAST16=1`: the copy, which runs it, and each player's, which only forms it to draw it. So every `WOTM_MATCH` lists the same
+  monsters, and every configuration hash is the same. A fight with a player whose game runs it stays at its seats' monsters. While a
+  fight past 16 lasts, a joiner or a spectator whose game would run it is refused (`ERROR past16`, `ERROR watch-unsupported`): only
+  one that draws comes in.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken, or at once when the player who started it sends `SET start=1` (the waiting card's **Start now**, shown to that
   player only, as the bots button is; later players drop in). With no member left the world starts over: the next fight is on the stage the

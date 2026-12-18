@@ -57,7 +57,7 @@ namespace
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>] [--world-monsters <8-16>]\n"
-                    "                    [--world-idle <minutes>] [--world-bots] [--world-park-seats]]\n"
+                    "                    [--world-idle <minutes>] [--world-bots] [--world-park-seats] [--world-bigmap-monsters <17-30>]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
                     "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start]] [--thin-stream] [--copy-stall-keeps-seats] [--test-drop-promote]]\n"
@@ -91,6 +91,9 @@ namespace
                     "  --world-monsters monsters in a world fight, 8 (default) to 16: past the seats, the game's own AIs, at most 12 AIs in all\n"
                     "                   (8 seats and 16 is 4 players and 12 AIs in the game; 2 seats hold 14). Past 8 it needs\n"
                     "                   --world-build, a build with the big-fight tables\n"
+                    "  --world-bigmap-monsters monsters in a world fight on a big-map stage (--bigmap-stages) whose players all draw the copy's\n"
+                    "                   stream (thin), 17 to 30: the game's own AIs past slot 16 (WOTM_PAST16), a player or spectator whose game\n"
+                    "                   would run it refused while it lasts. Off by default; needs --world-build\n"
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
                     "  --world-idle     minutes a world player or watcher may do nothing (no press in a fight, no chat, vote or monster\n"
@@ -217,6 +220,8 @@ int main(int argc, char **argv)
             cfg.worldParkSeats = true;
         else if (a == "--world-monsters" && hasValue)
             cfg.worldMonsters = wotm_net::Server::worldMonstersFor(std::atoi(argv[++i]));
+        else if (a == "--world-bigmap-monsters" && hasValue)
+            cfg.worldBigMapMonsters = wotm_net::Server::worldBigMapMonstersFor(std::atoi(argv[++i]));
         else if (a == "--spectators" && hasValue)
             cfg.spectators = std::max(0, std::atoi(argv[++i]));
         else if (a == "--spectate-delay" && hasValue)

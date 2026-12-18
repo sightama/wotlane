@@ -8,7 +8,7 @@ import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox, startLoc
 import { envInit, sleep } from './lib/player.mjs';
 import { movedOffBigMap } from './lib/bigmap.mjs';
 
-const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome] [--copy-env K=V]... [--out <folder>] [--json <file>]
+const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome] [--copy-env K=V]... [--monsters N] [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city;
              the full Maua patch on CENTRAL is the dense case)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
@@ -18,6 +18,9 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder
              chromium
   --copy-env the server's copy also gets K=V (wotm_server --sim-env; repeatable), e.g. WOTM_THIN_AOI=1500 or WOTM_THIN_QPALETTE=1 to
              measure the thin stream's switches
+  --monsters the fight's monsters past 16 (wotm_server --world-bigmap-monsters, 17 to 30; the world pinned to the site's build): every
+             player is thin, so the copy and the players' games form the fight on the past-16 tables (MATCH past16=1)
+  --no-native no N1 (C1 starts the fight): N1 is a windowed game, which cannot open its window while the Mac's screen is locked
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, bots, the server clock and the thin stream, its copy the 128 MB
 native build (runtime/build_server) with the repo's mods and --mods; the pages' sites get the same mods (tools/web_mods.py). In order:
   1. N1, a native 128 MB thin player (tools/net_lobby.py --thin --ram 128; the same build, hidden and muted), starts the fight;
@@ -29,7 +32,7 @@ native build (runtime/build_server) with the repo's mods and --mods; the pages' 
 Exit 0 when every check passes. Run it under heavy-run.`;
 
 function args() {
-  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8, copyEnv: [] };
+  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8, copyEnv: [], monsters: 0, native: true };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -42,9 +45,12 @@ function args() {
     else if (k === '--c1') o.chrome = v();
     else if (k === '--seats') o.seats = Number(v());
     else if (k === '--copy-env') o.copyEnv.push(v());
+    else if (k === '--monsters') o.monsters = Number(v());
+    else if (k === '--no-native') o.native = false;
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
-  if (!o.mods || !['chromium', 'chrome'].includes(o.chrome) || o.copyEnv.some((e) => !/^[A-Z0-9_]+=/.test(e))) { console.error(USAGE); process.exit(2); }
+  if (!o.mods || !['chromium', 'chrome'].includes(o.chrome) || o.copyEnv.some((e) => !/^[A-Z0-9_]+=/.test(e)) ||
+    !(o.monsters === 0 || (o.monsters >= 17 && o.monsters <= 30))) { console.error(USAGE); process.exit(2); }
   return o;
 }
 
@@ -82,13 +88,14 @@ makeSite(site64, false);
 
 const iso = readFileSync(join(rt, '.wotm_iso'), 'utf8').trim();
 if (!(o.seats >= 2 && o.seats <= 16)) { console.error(`--seats takes 2 to 16\n${USAGE}`); process.exit(2); }
-// past 8 seats the server needs the world pinned to a build (one with 16 controllers): this site's
-const pin = o.seats > 8 ? ['--world-build', JSON.parse(readFileSync(join(site, 'version.json'), 'utf8')).sim] : [];
+// past 8 seats, or past 16 monsters, the server needs the world pinned to a build (one with 16 controllers, or the past-16 tables): this site's
+const pin = o.seats > 8 || o.monsters ? ['--world-build', JSON.parse(readFileSync(join(site, 'version.json'), 'utf8')).sim] : [];
 const local = await startLocal({
   site, data: join(rt, 'web_data'), server: join(REPO, 'native/net/build/wotm_server'), outDir: out, maxPlayers: o.seats,
   serverArgs: [...pin, '--world', '--world-bots', '--world-wait', '15', '--world-stages', '1,4', '--bigmap-stages', '1', '--server-clock',
     '--thin-stream', '--sim-exe', exe, '--sim-elf', join(rt, 'discroot/SCUS_971.97'), '--sim-iso', iso, '--sim-log', out,
-    '--sim-env', `WOTM_MODS=${mods}`, ...o.copyEnv.flatMap((e) => ['--sim-env', e])],
+    '--sim-env', `WOTM_MODS=${mods}`, ...o.copyEnv.flatMap((e) => ['--sim-env', e]),
+    ...(o.monsters ? ['--world-bigmap-monsters', String(o.monsters)] : [])],
 });
 const web64 = await freePort();
 const children = [];
@@ -157,18 +164,28 @@ try {
   firefox = await launchFirefox(pw, {});
   const base = `http://127.0.0.1:${local.webPort}`, base64 = `http://127.0.0.1:${web64}`;
 
-  // 1-2. N1 starts the fight; C1 and F1 join it
-  startNative();
-  const nativeUp = await runNative();
-  check(nativeUp, 'N1 (native, ram=128) got the big-map fight');
+  // 1-2. N1 starts the fight (C1 with --no-native); C1 and F1 join it
+  if (o.native) {
+    startNative();
+    check(await runNative(), 'N1 (native, ram=128) got the big-map fight');
+  }
   const [c1, f1] = await Promise.all([openPage(chromium, base, 'C1', 3), openPage(firefox, base, 'F1', 4)]);
-  const drawing = async () => thinLines(await c1.log()).length > 0 && thinLines(await f1.log()).length > 0 && thinLines(nativeLog()).length > 0;
+  const drawing = async () => thinLines(await c1.log()).length > 0 && thinLines(await f1.log()).length > 0 &&
+    (!o.native || thinLines(nativeLog()).length > 0);
   await until('every thin player drawing', drawing, 240000);
   let serverLog = local.serverLog();
   check(/match with \d+ player\(s\) \([^)]*\), stage 1,/.test(serverLog), 'the fight is on the big-map city (stage 1)');
-  for (const n of ['N1', 'C1', 'F1']) check(new RegExp(`${n} joined`).test(serverLog), `${n} is let into the big-map world`);
+  for (const n of [...(o.native ? ['N1'] : []), 'C1', 'F1']) check(new RegExp(`${n} joined`).test(serverLog), `${n} is let into the big-map world`);
   check(/\[web\] big-map stage: the 128 MB build \(big\/\)/.test(await c1.log()) && /\[web\] big-map stage: the 128 MB build/.test(await f1.log()),
     'C1 and F1 load their 128 MB build');
+  if (o.monsters) {   // past 16: the copy formed every monster on the past-16 tables, and the players' MATCH said so
+    const copyText = existsSync(join(out, 'copy-WRLD.log')) ? readFileSync(join(out, 'copy-WRLD.log'), 'utf8') : '';
+    check(new RegExp(`\\[bigfight\\] ${o.monsters} monsters \\(\\d+ players\\).*past-16 slots armed`).test(copyText),
+      `the copy forms ${o.monsters} monsters on the past-16 tables`);
+    check(o.native ? /^WOTM_PAST16=1$/m.test(readFileSync(n1.env, 'utf8')) : /past-16 slots armed/.test(await c1.log()),
+      o.native ? "N1's MATCH says past16=1" : "C1's game forms the fight on the past-16 tables (MATCH past16=1)");
+    result.monsters = o.monsters;
+  }
 
   // 3. S1 (64 MB) is refused
   const s1 = await openPage(chromium, base64, 'S1', 5);
@@ -186,7 +203,8 @@ try {
     if (copyPid) cpu.push(Number(spawnSync('ps', ['-o', '%cpu=', '-p', String(copyPid)], { encoding: 'utf8' }).stdout.trim() || 0));
     await sleep(5000);
   }
-  const during = { C1: thinLines(await c1.log()).slice(marks.c1), F1: thinLines(await f1.log()).slice(marks.f1), N1: thinLines(nativeLog()).slice(marks.n1) };
+  const during = { C1: thinLines(await c1.log()).slice(marks.c1), F1: thinLines(await f1.log()).slice(marks.f1),
+    ...(o.native ? { N1: thinLines(nativeLog()).slice(marks.n1) } : {}) };
   result.clients = Object.fromEntries(Object.entries(during).map(([k, v]) => [k, summary(v)]));
   const copyPart = copyLog().slice(copyMark);
   const headless = [...copyPart.matchAll(/\[headless\] fight frame \d+: ([\d.]+) frames\/s, ([\d.]+) ms of process CPU per frame/g)];
@@ -204,19 +222,21 @@ try {
   writeFileSync(join(out, 'c1.log'), await c1.log());
   writeFileSync(join(out, 'f1.log'), await f1.log());
 
-  // 5. every 128 MB player leaves; the world moves off the big map and S1 gets in
+  // 5. every 128 MB player leaves; the world moves off the big map and S1 gets in (with --no-native the world is empty by then: it
+  // moves off at S1's admission)
   for (const p of n1.procs) p.kill('SIGTERM');
   await c1.context.close();
   await f1.context.close();
-  const moved = await until('the world off the big map', async () =>
+  const moved = o.native && await until('the world off the big map', async () =>
     movedOffBigMap(local.serverLog(), '1', '4'), 180000);
-  check(moved, 'with no 128 MB fighter left, the world moves off the big map to stage 4');
+  if (o.native) check(moved, 'with no 128 MB fighter left, the world moves off the big map to stage 4');
   await s1.context.close();
   const s1b = await openPage(chromium, base64, 'S1', 5);
   const s1in = await until('S1 in a stage-4 fight', async () => /S1 joined/.test(local.serverLog()) && thinLines(await s1b.log()).length > 0, 240000);
   serverLog = local.serverLog();
   check(s1in && /match with \d+ player\(s\) \([^)]*S1[^)]*\), stage 4,/.test(serverLog), 'S1 (64 MB) then plays the world on stage 4',
     serverLog.split('\n').filter((l) => /S1|stage 4/.test(l)).slice(-3).join(' | '));
+  if (!o.native) check(movedOffBigMap(serverLog, '1', '4'), 'with no 128 MB fighter left, the world moves off the big map to stage 4');
   writeFileSync(join(out, 's1.log'), await s1b.log());
 } finally {
   for (const p of n1.procs) p.kill('SIGTERM');

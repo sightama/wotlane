@@ -32,6 +32,11 @@ namespace wotm_net
     {
         const char *const kBadPick = "ERROR bad monster (a monster number, or <monster>:<skin id> with a-z, 0-9 and _ in the skin id, "
                                      "not starting with a digit)";
+        // a game that would run a fight past 16 monsters (Match::past16) cannot hold them: only one that draws the copy's stream joins
+        const char *const kPast16Refusal = "ERROR past16 this fight has more monsters than a game that runs it can hold; join it as a thin "
+                                           "player, or join the next fight";
+        const char *const kPast16WatchRefusal = "ERROR watch-unsupported this fight has more monsters than a game that runs it can hold; "
+                                                "watch it as a thin spectator";
 
         // peer->data holds the match's (lobby, slot): 1 + lobby * kTagStride + slot (0 = no token yet). A slot is a seat (below
         // Server::kWatcherTag) or a watcher's entry (kWatcherTag + its index): a lobby has room for kTagStride - kWatcherTag watchers
@@ -214,6 +219,11 @@ namespace wotm_net
             if (cfg_.worldMonsters > 8 && cfg_.worldBuild.empty())
             {
                 err = "--world-monsters past 8 needs --world-build (the simulation id of a build with the big-fight tables)";
+                return false;
+            }
+            if (cfg_.worldBigMapMonsters > 0 && cfg_.worldBuild.empty())
+            {
+                err = "--world-bigmap-monsters needs --world-build (the simulation id of a build with the past-16 tables)";
                 return false;
             }
             openWorld();
@@ -797,6 +807,12 @@ namespace wotm_net
         std::string err;
         if (!midFightDropIn && !monsterFits(l, pick, err))
             return void(c.link->sendLine("ERROR " + err));
+        if (midFightDropIn && l.match->past16)   // only a game that draws the copy's stream takes a seat in a fight past 16 monsters
+        {
+            const int seat = takeableSeat(*l.match, pick.monster);
+            if (seat >= 0 && !thinPlayerFor(*l.match, c, static_cast<size_t>(seat), true, true))
+                return void(c.link->sendLine(kPast16Refusal));
+        }
         leaveLobby(ci);
         c.watcher = false;
         if (restartBotsOff)
@@ -853,6 +869,8 @@ namespace wotm_net
         // spectator needs none
         const bool midFight = l.match && l.match->started;
         const bool thin = l.match && thinFor(l, *l.match, c);
+        if (l.match && l.match->past16 && !thin)
+            return void(c.link->sendLine(kPast16WatchRefusal));
         if (midFight && !thin && !l.match->dropIn)
             return void(c.link->sendLine("ERROR watch-unsupported this fight can't send its state to a watcher (it has no drop-in); "
                                          "watch the next one from its start"));
@@ -3296,8 +3314,12 @@ namespace wotm_net
             botSeats.push_back(std::to_string(k));
         }
         m->bots = join(botSeats, ",");
+        // --world-bigmap-monsters: on a big-map city whose players all draw the copy's stream, the AIs go past slot 16
+        m->past16 = cfg_.worldBigMapMonsters > 0 && l.world && bigMapFight(l) && m->dropIn && !m->parked && m->clock.on &&
+                    std::all_of(m->slots.begin(), m->slots.begin() + humans, [](const Slot &s) { return s.thin; });
+        const int monsters = m->past16 ? bigMapFightMonsters(players, cfg_.worldBigMapMonsters) : worldFightMonsters(players, cfg_.worldMonsters);
         if (m->dropIn && !m->parked)   // --world-monsters past the seats: the game's own AIs after them, on no seat (none when parked)
-            for (int k = players; k < worldFightMonsters(players, cfg_.worldMonsters); ++k)
+            for (int k = players; k < monsters; ++k)
                 if (const int species = leastUsedSpecies(m->monsters))
                     m->monsters.push_back(std::to_string(species));
         for (Slot &s : m->slots)
@@ -3329,8 +3351,13 @@ namespace wotm_net
         if (l.world)
             startCopy(l, *l.match);
         for (int ci : l.members)   // the watchers waiting in the lobby see the fight from its first frame (after the copy: a thin one draws it)
-            if (conns_[static_cast<size_t>(ci)]->watcher)
-                addWatcher(l, *l.match, *conns_[static_cast<size_t>(ci)], false);
+            if (Conn &w = *conns_[static_cast<size_t>(ci)]; w.watcher)
+            {
+                if (l.match->past16 && !thinFor(l, *l.match, w))   // its game would run the fight: it watches the next one
+                    w.link->sendLine(kPast16WatchRefusal);
+                else
+                    addWatcher(l, *l.match, w, false);
+            }
     }
 
     // ---- the server's own copy of a world fight (docs/investigacoes/2026-12-05/server-sim) ----
@@ -3365,6 +3392,8 @@ namespace wotm_net
             env.push_back("WOTM_NETPARK=" + std::to_string(m.gamePlayers));
         if (copy.lateCopy)   // the fight runs already: it takes a member's state first, as a watcher joining mid-fight does
             env.push_back("WOTM_NETJOIN=1");
+        if (m.past16)   // the AIs past slot 16 on the past-16 tables, as the players' MATCH says (past16=1)
+            env.push_back("WOTM_PAST16=1");
         if (cfg_.thinStream && cfg_.spectateDelayMs == 0)   // it records its drawing for the thin spectators (none with a spectate delay)
             env.push_back("WOTM_THIN_STREAM=1");
         if (!cfg_.simIso.empty())
@@ -4192,6 +4221,8 @@ namespace wotm_net
                (m.clock.on ? " clock=1 rbk=" + std::to_string(cfg_.rollbackDefer) : "") +
                // a big-map stage: the page loads its 128 MB build and the game arms the big-map gate (WOTM_BIGMAP)
                (wotm::worldstages::isBigMap(bigMapList_, l.stage) ? " bigmap=1" : "") +
+               // monsters past 16 (ServerConfig::worldBigMapMonsters): the game forms the fight on the past-16 tables (WOTM_PAST16)
+               (m.past16 ? " past16=1" : "") +
                " you=" + std::to_string(seat) +
                " token=" + token + " port=" + std::to_string(cfg_.port);
     }

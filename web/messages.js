@@ -20,6 +20,9 @@ const MESSAGES = [
     : `Stage ${m[1]} is a big map that this game can't load yet (it needs the 128 MB version). Pick another stage.`)],
   [/^watch-full/, 'Too many people are watching that fight already. Try again in a minute.'],
   [/^watch-off/, 'The lobby\'s owner turned watching off.'],
+  // a fight past 16 monsters (wotm_server --world-bigmap-monsters): only a game that draws the server's stream joins or watches it
+  [/^past16 /, 'This fight has more monsters than this game can run. Join the next fight.'],
+  [/^watch-unsupported this fight has more monsters/, 'This fight has more monsters than this game can run. Watch the next one.'],
   [/^watch-unsupported/, 'This fight can\'t be watched while it runs. Watch the next one from its start.'],
   [/^watch-behind/, 'Your connection fell too far behind the fight. Watch again.'],
   [/^watchers don't vote/, 'Watchers don\'t vote: the fighters pick the next city.'],
