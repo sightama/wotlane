@@ -116,3 +116,13 @@ test('the watch refusals read as plain sentences', () => {
   assert.match(friendlyError('Wes only watches; the owner must play'), /own the lobby/i);
   assert.match(friendlyError('build differs from the lobby\'s (b1); reload the page for the current wotlane'), /Reload the page/);
 });
+
+test('a fight past 16 monsters that this game would have to run reads as a plain sentence, to join and to watch', () => {
+  // native/net/wotm_net_server.cpp kPast16Refusal and kPast16WatchRefusal (wotm_server --world-bigmap-monsters)
+  const join = friendlyError('past16 this fight has more monsters than a game that runs it can hold; join it as a thin player, or join the next fight');
+  const watch = friendlyError('watch-unsupported this fight has more monsters than a game that runs it can hold; watch it as a thin spectator');
+  assert.equal(join, 'This fight has more monsters than this game can run. Join the next fight.');
+  assert.equal(watch, 'This fight has more monsters than this game can run. Watch the next one.');
+  assert.equal(friendlyError('watch-unsupported this fight can\'t send its state to a watcher (it has no drop-in); watch the next one from its start'),
+    'This fight can\'t be watched while it runs. Watch the next one from its start.');   // the other watch-unsupported keeps its words
+});
