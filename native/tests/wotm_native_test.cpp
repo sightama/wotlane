@@ -58,6 +58,7 @@
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"
 #include "wotm_ordered_worker.hpp"
+#include "wotm_parallel.hpp"
 #include "wotm_aoi.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
@@ -14770,6 +14771,37 @@ namespace ordered_worker_test
         int frame = 0;
         std::unique_ptr<Token> payload;   // stands for a frame's snapshot: released before the next job may come in
     };
+}
+
+// run(n, f) calls f once for each index 0 to n - 1, on the caller and the pool's threads, and returns when every call has returned;
+// with no threads every call is on the caller. The pool takes run after run (the copy's chase cameras, once a frame)
+TEST(parallel_for_runs_each_index_once_and_returns_when_all_are_done)
+{
+    for (unsigned threads : {0u, 1u, 3u})
+    {
+        wotm::ParallelFor pool(threads);
+        CHECK(pool.threads() == threads);
+        const std::thread::id caller = std::this_thread::get_id();
+        for (int round = 0; round < 200; ++round)
+        {
+            const unsigned n = unsigned(round % 13);
+            std::vector<std::atomic<int>> calls(n);
+            std::atomic<int> offCaller{0};
+            pool.run(n, [&](unsigned i) {
+                if (round % 50 == 0)
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));   // a slow call: run still waits for it
+                calls[i].fetch_add(1);
+                if (std::this_thread::get_id() != caller)
+                    offCaller.fetch_add(1);
+            });
+            bool once = true;
+            for (unsigned i = 0; i < n; ++i)
+                once = once && calls[i].load() == 1;
+            CHECK(once);
+            if (threads == 0)
+                CHECK(offCaller.load() == 0);
+        }
+    }
 }
 
 // Every job handed over runs once, in order, on the worker's thread; when finish() returns all of them have run and it is joined
