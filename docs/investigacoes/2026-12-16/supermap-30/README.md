@@ -176,3 +176,31 @@ monsters on the past-16 tables. N1, the windowed native player, hangs at its win
 - **Stream and wire.** The stream grows about 27% (240 against 304 KB a frame), and a thin player's wire about 20%. The spread
   between seats and runs (6.6 to 13.1 Mbit/s) is as large as that growth.
 - **Seat rate.** Both thin players held 30 fps at 30 monsters. One window dipped to 24.2, on a loaded Mac.
+
+## H2 measured (2026-12-19)
+
+H2 adds `wotm_server --world-bigmap-seats N` (`docs/ONLINE.md`, "Seats past 16"). The copy and the site were built from the H2
+branch, simulation id `wl-4008f1c21604f50a`. Mac and settings: M1 Max, screen locked, every heavy-run slot held.
+
+**Determinism.** `tools/synctest.sh --build build_server --step 2 --back 2` ran 30 players on the dense CENTRAL (`WOTM_PLAYERS=30`,
+`WOTM_PAST16=1`, `WOTM_HEADLESS=1`). The game logged `[multi] players 5 to 30 on AIs 1 to 26, via pads 5 to 30` and `past-16 slots
+armed`. Result: 4200 checks, 0 mismatches.
+
+**The world.** Each run was `bigmap_world.mjs --seats 16 --c1 chrome --seconds 60 --no-native --monsters 30` on the dense CENTRAL,
+with C1 and F1 as thin players at wire 15, two rounds each, alternating. Two fights:
+- 16 seats (H1): the world's seats, then 14 of the game's own AIs.
+- 30 seats (`--big-seats 30`): 28 of the seats are bots on the copy's pad seats, 14 of them past 16.
+
+| Fight | Copy CPU a fight frame | Copy ps, median (max) | Stream recorded a frame | Wire a thin player, median (C1, F1) | Seat fps |
+|---|---|---|---|---|---|
+| 30 monsters, 16 seats | 29.9 and 29.1 ms | 88% and 86% (105%) | 310 and 307 KB | 11.7, 11.6 and 12.2, 11.1 Mbit/s | 30 |
+| 30 monsters, 30 seats | 29.3 and 29.1 ms | 91% and 86% (103%) | 260 and 280 KB | 8.9, 11.0 and 10.7, 11.5 Mbit/s | 30 |
+
+- **Seats cost nothing extra.** Turning the AIs past 16 into seats adds no copy cost that these runs can show: the pad seats past
+  16, a bot's input deciding each seat's AI every frame, cost what the game's plain AIs did. The stream and the wire are within run
+  to run noise.
+- **Followed seats are still the open cost.** Only C1's and F1's seats were followed (both below 16). Every followed seat past 16
+  adds a chase collection on the copy's game thread, so 30 followed seats still need C1 (#579), as the estimate above says.
+- **Not shown in a browser yet.** A page holding a seat past 16 needs a fight whose seats 1 to 16 are taken, because a joiner takes
+  the lowest bot seat of its species. The net tests cover the server's side of it (`bigmap_world_seats_past_16_*`), and the native
+  tests cover the copy's tables at 30.
