@@ -11,3 +11,19 @@ export function movedOffBigMap(log, from, to) {
   const atAdmission = new RegExp(`stage ${f} is a big map nobody here can play; the world moves to stage ${t}\\b`);
   return leftAlone.test(log) || atAdmission.test(log);
 }
+
+// the page's sentence refusing it a big-map world (web/messages.js bigmap-ram: no 128 MB game, or software rendering), or null
+export function bigMapRefusal(pageText) {
+  return /[^\n]*(big map that this game can't load|big map, and this browser draws without the graphics card)[^\n]*/.exec(pageText)?.[0] ?? null;
+}
+
+// A bigmap_join.mjs result against what the view expects: 'refused' (the page's gate keeps it off the big map) or 'joined' (it draws the
+// copy's stream). {ok, why}: a join needs a first frame, a thin frame rate and no unexpected console error
+export function judgeJoin(expect, r) {
+  const errors = r.consoleErrors?.count ? `; ${r.consoleErrors.count} console error(s), first: ${r.consoleErrors.first[0]}` : '';
+  if (r.refused) return { ok: expect === 'refused' && !errors, why: `refused: ${r.refused}${errors}` };
+  if (r.error) return { ok: false, why: `${r.error}${errors}` };
+  if (expect === 'refused') return { ok: false, why: `joined (first frame ${r.firstFrameS} s) where it must be refused` };
+  if (!r.seatFps?.thin) return { ok: false, why: `first frame ${r.firstFrameS} s, but no thin frame rate (it never drew the stream)${errors}` };
+  return { ok: !errors, why: `first frame ${r.firstFrameS} s, thin ${r.seatFps.thin} fps (min ${r.seatFps.thinMin})${errors}` };
+}

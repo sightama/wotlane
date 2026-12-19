@@ -24,3 +24,26 @@ test('the big-map line must name the stages asked about', () => {
   assert.equal(movedOffBigMap(leftAlone, '1', '9'), false);
   assert.equal(movedOffBigMap(atAdmission.replace('stage 1 is', 'stage 2 is'), '1', '4'), false);
 });
+
+test('bigMapRefusal finds the page\'s big-map refusal sentence (web/messages.js), either wording, and nothing else', async () => {
+  const { bigMapRefusal } = await import('../lib/bigmap.mjs');
+  const ram = 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version). The world moves to another city when nobody can play it: try again in a few minutes.';
+  const gl = 'The world is on a big map, and this browser draws without the graphics card, which can\'t keep up with it. Turn on hardware acceleration.';
+  assert.equal(bigMapRefusal(`Global world\n${ram}\nName`), ram);
+  assert.equal(bigMapRefusal(`x\n${gl}`), gl);
+  assert.equal(bigMapRefusal('Joining the world\nA fight is on in the world.'), null);
+});
+
+test('judgeJoin: a view that must be refused passes only on the refusal; one that must join needs a first frame, a thin rate, no error', async () => {
+  const { judgeJoin } = await import('../lib/bigmap.mjs');
+  const joined = { firstFrameS: 6.2, seatFps: { thin: 59.8, thinMin: 57 }, consoleErrors: { count: 0, first: [] } };
+  const refused = { refused: 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version).', consoleErrors: { count: 0, first: [] } };
+  assert.deepEqual(judgeJoin('refused', refused), { ok: true, why: 'refused: The world is on a big map that this game can\'t load yet (it needs the 128 MB version).' });
+  assert.deepEqual(judgeJoin('refused', joined), { ok: false, why: 'joined (first frame 6.2 s) where it must be refused' });
+  assert.deepEqual(judgeJoin('joined', joined), { ok: true, why: 'first frame 6.2 s, thin 59.8 fps (min 57)' });
+  assert.deepEqual(judgeJoin('joined', refused), { ok: false, why: `refused: ${refused.refused}` });
+  assert.deepEqual(judgeJoin('joined', { ...joined, seatFps: { thin: 0, thinMin: null } }), { ok: false, why: 'first frame 6.2 s, but no thin frame rate (it never drew the stream)' });
+  assert.deepEqual(judgeJoin('joined', { error: 'P1 drew no frame in 300 s', consoleErrors: { count: 0, first: [] } }), { ok: false, why: 'P1 drew no frame in 300 s' });
+  assert.deepEqual(judgeJoin('joined', { ...joined, consoleErrors: { count: 2, first: ['TypeError: x (http://h/a.js)'] } }),
+    { ok: false, why: 'first frame 6.2 s, thin 59.8 fps (min 57); 2 console error(s), first: TypeError: x (http://h/a.js)' });
+});

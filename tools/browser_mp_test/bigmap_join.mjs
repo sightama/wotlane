@@ -6,19 +6,24 @@ import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { REPO, launchBrowsers, launchFirefox, loadPlaywright, startLocal } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
+import { contextOptions } from './lib/phone.mjs';
+import { bigMapRefusal } from './lib/bigmap.mjs';
+import { unexpectedConsoleErrors } from './lib/logs.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder> --join thin|stream [--browser chrome|chromium|firefox] [--site <dist>] [--server <wotm_server>]
                                                      [--seconds S] [--phone | --phone-size] [--cpu-throttle N] [--device-memory GB] [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city)
   --join     thin: the page opens with ?thin=1 and only draws the copy's frames; stream: the page's default join (stream-first: it
              draws the copy's frames while its own game catches up hidden, then switches to the game)
-  --browser  chrome (the installed Chrome on its GPU; default), chromium (Playwright's, software GL: a slow drawing device) or firefox
+  --browser  chrome (the installed Chrome on its GPU; default), chromium (Playwright's, software GL: a slow drawing device), firefox or
+             webkit (Playwright's, Safari's engine, in a persistent profile for OPFS)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
   --server   the wotm_server to run (default native/net/build/wotm_server): another commit's, to measure a join rule against
   --seconds  how long the page is measured once it draws (default 90)
-  --phone    (chrome, chromium) a phone: 412x915 at 2.6x, touch, a mobile user agent: what web/lobby.js phoneDevice reads, so the
-             RAM gate (helloRam) keeps it to the 64 MB build and the big map refuses it (reported as refused)
-  --phone-size  a phone's screen (412x915 at 2.6x) with no phone signals: how a phone-class device the gate lets in draws
+  --phone    (chrome, chromium, webkit) a phone: in Chromium an Android phone (412x915 at 2.6x, touch, a mobile user agent), in WebKit
+             Playwright's iPhone 13 held sideways: what web/lobby.js phoneDevice reads, so the RAM gate (helloRam) keeps it to the 64 MB
+             build and the big map refuses it (reported as refused)
+  --phone-size  that phone's screen with no phone signals: how a phone-class device the gate lets in draws
   --cpu-throttle N  (chrome, chromium) CDP slows the page's main thread N times (its workers keep their speed)
   --device-memory GB  what navigator.deviceMemory says (Chrome reports 0.25 to 8; the gate refuses under 4)
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, bots, the server clock and the thin stream, its copy the 128 MB
@@ -26,9 +31,11 @@ native build (runtime/build_server) with the mods; N1, a native 128 MB thin play
 P1, one headless muted page of the --big site, joins it as --join says and is measured:
   - first frame: seconds from the join click to the first frame the page draws (the copy's stream, or its game);
   - seat rate: the page's frames a second (its [thin] lines while it draws the stream, its [native] lines once it runs the game);
-  - browser CPU (% of one core, the whole process tree, ps) and memory (MB resident, the tree), sampled every 5 s;
+  - browser CPU (% of one core, the whole process tree, ps) and memory (MB resident, the tree), sampled every 5 s; WebKit's pages run
+    in XPC services outside the tree, so for webkit only the page's own wasm memory (also reported for the others) is measured;
   - received: Mbit/s into the browser's processes (nettop), over the measured window;
-  - events: promoted, demoted, desync, repaired and taken out, from the server's log and the page's.
+  - events: promoted, demoted, desync, repaired and taken out, from the server's log and the page's;
+  - console errors: the page's, less the signed-out /api/me 401 and what a local dist lacks (lib/logs.mjs unexpectedConsoleErrors).
 Prints one summary line and writes --json. Run it under heavy-run; headless and muted.`;
 
 function args() {
@@ -51,8 +58,8 @@ function args() {
     else if (k === '--device-memory') o.deviceMemory = Number(v());
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
-  if (!o.mods || !['thin', 'stream'].includes(o.join) || !['chrome', 'chromium', 'firefox'].includes(o.browser) || !(o.seconds > 0) ||
-      ((o.phone || o.cpuThrottle > 1) && o.browser === 'firefox') || !(o.cpuThrottle >= 1) || !(o.deviceMemory >= 0)) {
+  if (!o.mods || !['thin', 'stream'].includes(o.join) || !['chrome', 'chromium', 'firefox', 'webkit'].includes(o.browser) || !(o.seconds > 0) ||
+      ((o.phone || o.phoneSize) && o.browser === 'firefox') || (o.cpuThrottle > 1 && !['chrome', 'chromium'].includes(o.browser)) || !(o.cpuThrottle >= 1) || !(o.deviceMemory >= 0)) {
     console.error(USAGE);
     process.exit(2);
   }
@@ -60,7 +67,6 @@ function args() {
 }
 
 const o = args();
-const PHONE_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const rt = join(REPO, 'runtime');
 const site0 = o.site || join(rt, 'web_dist');
 if (!existsSync(join(site0, 'big', 'wotm.wasm'))) { console.error(`no big/wotm.wasm in ${site0}: sh tools/build_web.sh --big`); process.exit(2); }
@@ -147,21 +153,34 @@ const firstFrameAt = (text) => {
   const m = /^([\d.]+)s \[(thin\] (stream-first: first frame|the fight's level is loaded)|native\] frame \d+ redraws=)/m.exec(text);
   return m ? Number(m[1]) : null;
 };
+// the stream's wire rate from the page's own [thin] lines ("... (59.8 a second), 412 kbit/s on the wire"), one per 300 frames
+const thinKbit = (text) => [...text.matchAll(/\[thin\] frame \d+: 300 frames drawn in [\d.]+ s \([\d.]+ a second\), (\d+) kbit\/s on the wire/g)]
+  .map((m) => Number(m[1]));
 
-let browser;
+let browser, profile = '';
+const consoleErrors = [];
 const result = { join: o.join, browser: o.browser, device: { phone: o.phone, phoneSize: o.phoneSize, cpuThrottle: o.cpuThrottle, deviceMemory: o.deviceMemory } };
 let failed = '';
 try {
   if (!(await startNative())) throw new Error('N1 got no big-map fight');
   const pw = await loadPlaywright();
-  browser = o.browser === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: o.browser }))[0];
   // the device: a phone (what the page's phoneDevice reads: a mobile user agent, touch, a coarse pointer), or a phone's screen alone
-  const context = await browser.newContext(o.phone ? { viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true, userAgent: PHONE_UA }
-    : o.phoneSize ? { viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625 } : { viewport: { width: 960, height: 540 } });
+  const device = contextOptions(pw.devices, o.browser, o.phone ? 'phone' : o.phoneSize ? 'phone-size' : 'desktop');
+  let context;
+  if (o.browser === 'webkit') {   // a persistent profile: Playwright's throwaway WebKit contexts refuse OPFS
+    profile = mkdtempSync(join(os.tmpdir(), 'bigmap-join-webkit-'));
+    context = browser = await pw.webkit.launchPersistentContext(profile, { headless: true, ...device });
+  } else {
+    browser = o.browser === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: o.browser }))[0];
+    context = await browser.newContext(device);
+  }
   await context.addInitScript(envInit, { WOTM_MUTE: '1' });
+  if (o.browser === 'webkit')   // WebKit has no mute switch: the page's master volume at 0 too (web/volume.js, front.js 'wotlane.' prefix)
+    await context.addInitScript(() => { try { localStorage.setItem('wotlane.volume', '0'); } catch { /* no storage */ } });
   if (o.deviceMemory)   // what navigator.deviceMemory says (Chrome: 0.25 to 8)
     await context.addInitScript((gb) => Object.defineProperty(Navigator.prototype, 'deviceMemory', { get: () => gb, configurable: true }), o.deviceMemory);
-  const page = await context.newPage();
+  const page = context.pages()[0] ?? await context.newPage();
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push({ text: m.text(), url: m.location().url ?? '' }); });
   if (o.cpuThrottle > 1)   // CDP slows the page's main thread only (not its workers)
     await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.cpuThrottle });
   const log = async () => (await page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '')) || '';
@@ -176,7 +195,7 @@ try {
   let first = null, refusal = '';
   while (Date.now() < end && first === null && !refusal) {
     first = firstFrameAt(await log());
-    refusal = (/[^\n]*(big map that this game can't load|big map, and this browser draws without the graphics card)[^\n]*/.exec(await pageText()) ?? [''])[0];
+    refusal = bigMapRefusal(await pageText()) ?? '';
     if (first === null && !refusal) await sleep(1000);
   }
   result.refused = refusal || null;   // the gate (helloRam: a phone, under 4 GB or software GL) keeps the page to its 64 MB build
@@ -184,12 +203,13 @@ try {
   if (first === null) throw new Error(`P1 drew no frame in 300 s; its log ends:\n${(await log()).split('\n').slice(-12).join('\n')}`);
   result.firstFrameS = Number((first - clickAt).toFixed(1));
   // the measured window
-  const before = rate(await log());
+  const textBefore = await log(), before = rate(textBefore);
   const pids0 = tree().pids, in0 = bytesIn(pids0), t0 = Date.now();
-  const cpu = [], mb = [];
+  const cpu = [], mb = [], wasmMb = [];
   while (Date.now() - t0 < o.seconds * 1000) {
     const t = tree();
     cpu.push(t.cpu), mb.push(t.mb);
+    wasmMb.push(await page.evaluate(() => (window.Module?.HEAPU8 ? window.Module.HEAPU8.buffer.byteLength / 1048576 : 0)).catch(() => 0));
     await sleep(5000);
   }
   const secs = (Date.now() - t0) / 1000, in1 = bytesIn(tree().pids);
@@ -200,8 +220,12 @@ try {
   Object.assign(result, {
     seatFps: { thin: median(thinFps), thinMin: thinFps.length ? Math.min(...thinFps) : null, game: median(gameFps),
       gameMin: gameFps.length ? Math.min(...gameFps) : null },
-    cpuPct: { median: median(cpu), max: Math.max(...cpu) }, memMb: { median: Math.round(median(mb)), max: Math.round(Math.max(...mb)) },
-    mbitIn: Number(((in1 - in0) * 8 / secs / 1e6).toFixed(2)),
+    // WebKit's processes are not in the tree (XPC services): no CPU, resident memory or nettop bytes for it
+    cpuPct: o.browser === 'webkit' ? null : { median: median(cpu), max: Math.max(...cpu) },
+    memMb: o.browser === 'webkit' ? null : { median: Math.round(median(mb)), max: Math.round(Math.max(...mb)) },
+    wasmMb: Math.round(Math.max(...wasmMb)),   // the page's wasm memory (the 128 MB build's guest RAM and the heap around it)
+    mbitIn: o.browser === 'webkit' ? null : Number(((in1 - in0) * 8 / secs / 1e6).toFixed(2)),
+    wireKbit: median(thinKbit(text).slice(thinKbit(textBefore).length)),   // the page's own [thin] lines: the stream's kbit/s
     events: {
       promoted: count(/event=promoted player=P1/g, server) + count(/\[dropin\] stream-first: promoted/g, text),
       demoted: count(/\[dropin\] demotion/g, text), desync: count(/P1[^\n]*desync|desync[^\n]*P1/gi, server),
@@ -215,9 +239,13 @@ try {
 } finally {
   for (const p of n1.procs) p.kill('SIGTERM');
   await browser?.close().catch(() => {});
+  if (profile) rmSync(profile, { recursive: true, force: true });
   for (const c of children) c.kill('SIGTERM');
   await local.stop();
 }
+const unexpected = unexpectedConsoleErrors(consoleErrors, { localSite: `http://127.0.0.1:${local.webPort}/` });
+result.consoleErrors = { count: unexpected.length, first: unexpected.slice(0, 3).map((e) => `${e.text} (${e.url})`) };
+writeFileSync(join(out, 'p1-console.log'), consoleErrors.map((e) => `${e.text} (${e.url})`).join('\n') + '\n');
 if (failed) result.error = failed;
 if (o.json) writeFileSync(o.json, JSON.stringify(result, null, 1));
 console.log(JSON.stringify(result));
