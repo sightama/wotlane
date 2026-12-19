@@ -16,7 +16,8 @@ namespace wotm::rollback {
 using Blob = std::shared_ptr<const std::vector<uint8_t>>;
 
 // Serialized state: bytes, plus data that never changes once made (a music stream's samples), shared by every snapshot instead of
-// copied each frame. A blob is stored as its index in the snapshot's table.
+// copied each frame. A blob is stored as its index in the snapshot's table, which has an entry per blob saved, even when two are one
+// buffer (two sounds sharing a load): the table's shape is then the state's, the same on every PC whatever loads it shared.
 struct Writer {
     std::vector<uint8_t> &out;
     std::vector<Blob> &blobs;
@@ -32,10 +33,8 @@ struct Writer {
         bytes(&v, sizeof v);
     }
     void blob(const Blob &b) {
-        uint32_t i = 0;
-        while (i < blobs.size() && blobs[i] != b) ++i;
-        if (i == blobs.size()) blobs.push_back(b);
-        pod(i);
+        pod(static_cast<uint32_t>(blobs.size()));
+        blobs.push_back(b);
     }
 };
 
