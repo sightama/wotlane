@@ -14535,6 +14535,7 @@ namespace
         CHECK(waitFor([&] { return second->client.status() == MatchClient::Status::Running; }, 5000));
         second->client.stop();   // it leaves with no hash: it never refereed
         const auto env = f.starts.wait(3);
+        CHECK(!env.empty());   // a third copy started
         CHECK(waitForDiag(f.dir, "event=sim_restart restarts=2").find("restarts=2") != std::string::npos);
         CHECK(readDiagDir(f.dir).find("event=sim_referee") == std::string::npos && f.thinSeatsRunning());
         if (env.empty())
@@ -14554,6 +14555,7 @@ namespace
         const uint32_t left = f.copy->frame;
         f.copyLeaves();
         const auto env = f.starts.wait(2);
+        CHECK(!env.empty());   // the copy started again
         LineSocket b;
         auto bia = startJoiner(f.cfg, b, "Bia");
         CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
@@ -14578,6 +14580,7 @@ namespace
         const uint32_t left = f.copy->frame;
         f.copyLeaves();
         const auto env = f.starts.wait(2);
+        CHECK(!env.empty());   // the copy started again
         bia->client.stop();   // Bia leaves meanwhile
         CHECK(waitForDiag(f.dir, "event=left player=Bia").find("player=Bia") != std::string::npos);
         if (env.empty())
