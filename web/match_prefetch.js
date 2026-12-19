@@ -18,8 +18,9 @@ function costumesFor(members) {
 
 // The chunks of game.iso a match on `stage` (a stage number, or a map id: no stage list) with `members` ({monster, skin}) loads, sorted.
 // `music: false` leaves out the stage chunks only its music covers (table.music), which the game reads once the stage is on screen
-// A fight of 3 fighters or more loads the low resolution sound banks (table.many) in place of the 2-fighter ones: a monster's chunks
-// that only its 2-fighter bank covers (its `few`) are left out then, unless another list of the match has them
+// A fight of 3 fighters or more loads the low resolution sound banks (table.many) in place of the 2-fighter ones (of exactly 3, but the
+// first fighter's: SoundManager::loadRTSoundBanks): a monster's chunks that only its 2-fighter bank covers (its `few`) are left out
+// then, unless another list of the match has them
 function matchChunkList(table, stage, members, { music = true } = {}) {
   const late = new Set(music ? [] : table.music?.[stage] ?? []);
   const out = new Set((table.stages?.[stage] ?? []).filter((c) => !late.has(c)));
@@ -28,7 +29,8 @@ function matchChunkList(table, stage, members, { music = true } = {}) {
   costumesFor(members).forEach((costume, i) => {
     const m = table.monsters?.[members[i].monster];
     if (!m) return;
-    const few = new Set(many ? m.few ?? [] : []);
+    const full = !many || (members.length === 3 && i === 0);
+    const few = new Set(full ? [] : m.few ?? []);
     for (const c of m.all) if (!few.has(c)) out.add(c);
     for (const c of (costume === null ? [] : m.costumes[costume] ?? [])) out.add(c);
   });
