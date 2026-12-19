@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
-import { netStart, unexpectedConsoleErrors, worldJoined } from './lib/logs.mjs';
+import { netStart, unexpectedConsoleErrors, worldJoinLine } from './lib/logs.mjs';
+import { runViews } from './lib/views.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/webkit_check.mjs [--site DIR] [--data DIR | --url URL] [--world] [--server FILE] [--secs N] [--view mac|iphone|both] [--out DIR]
   --site   built page (default <runtime>/web_dist)        --data  game.iso and SCUS_971.97 (default <runtime>/web_data)
@@ -64,10 +65,8 @@ function muteInit() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FRAME = /\[native\] frame (\d+) redraws=/;
 
-// `base`: the page's address; `world`: the local world server ({wsPort, log()}) or null
-async function runView(pw, o, base, world, view) {
-  const rows = [];
-  const check = (name, ok, detail = '') => rows.push({ name: `[${view}] ${name}`, ok, detail: String(detail) });
+// `base`: the page's address; `world`: the local world server ({wsPort, log()}) or null; `check(name, ok, detail)` adds a row (runViews)
+async function runView(pw, o, base, world, view, check) {
   const profile = mkdtempSync(join(tmpdir(), 'webkit_profile_'));
   const device = view === 'iphone' ? pw.devices['iPhone 13 landscape'] : { viewport: { width: 1280, height: 720 } };
   const context = await pw.webkit.launchPersistentContext(profile, { headless: true, ...device });
@@ -170,8 +169,9 @@ async function runView(pw, o, base, world, view) {
         if ((await page.evaluate(() => window.wotmFrames?.frames ?? 0).catch(() => 0)) > 0 && netStart((await log()).join('\n'))) { first = true; break; }
         await sleep(1000);
       }
-      check('the server lets the page into the world with a monster', worldJoined(world.log(), name),
-        world.log().split('\n').filter((l) => l.includes('WRLD')).slice(-2).join(' | '));
+      const joinLine = worldJoinLine(world.log(), name);
+      check('the server lets the page into the world with a monster', joinLine !== null,
+        joinLine ?? `no "${name} joined (monster" line in ${join(o.out, 'server.log')}`);
       check('a solo world join reaches the fight\'s first frame', first,
         first ? `${((Date.now() - w0) / 1000).toFixed(1)} s` : (await log()).slice(-3).join(' | '));
       if (first) {
@@ -193,7 +193,6 @@ async function runView(pw, o, base, world, view) {
     await context.close().catch(() => {});
     rmSync(profile, { recursive: true, force: true });
   }
-  return rows;
 }
 
 async function main() {
@@ -215,9 +214,8 @@ async function main() {
     world = { wsPort, log: () => readFileSync(logPath, 'utf8') };
   }
   const pw = await loadPlaywright();
-  const rows = [];
   try {
-    for (const view of o.view === 'both' ? ['mac', 'iphone'] : [o.view]) rows.push(...await runView(pw, o, base, world, view));
+    rows = await runViews(o.view === 'both' ? ['mac', 'iphone'] : [o.view], (view, check) => runView(pw, o, base, world, view, check));
   } finally {
     for (const c of children) c.kill();
   }

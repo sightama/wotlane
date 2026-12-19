@@ -87,9 +87,9 @@ export function joinerChecked(serverLog, name) {
   return serverLog.includes(` ${name}'s state matches the fight's`);
 }
 
-// whether wotm_server's log says `name` joined the global world (lobby WRLD) with a monster: a fighter, not a watcher
-export function worldJoined(serverLog, name) {
-  return serverLog.includes(`lobby WRLD: ${name} joined (monster `);
+// wotm_server's line that lets `name` into the global world (lobby WRLD) with a monster, a fighter and not a watcher; null if none
+export function worldJoinLine(serverLog, name) {
+  return serverLog.split('\n').find((l) => l.includes(`lobby WRLD: ${name} joined (monster `)) ?? null;
 }
 
 // The page's console errors ({text, url}, as Playwright reports them) less the one a signed-out player always gets: /api/me answers
@@ -100,7 +100,8 @@ export function worldJoined(serverLog, name) {
 export function unexpectedConsoleErrors(entries, { localSite = '' } = {}) {
   const path = (e) => new URL(e.url, 'http://x/').pathname;
   const host = localSite ? new URL(localSite).host : null;
-  const localMiss = (e) => (/status of 404\b/.test(e.text) && ['/manifest.webmanifest', '/api/config'].includes(path(e))) ||
+  const localMiss = (e) => (/status of 404\b/.test(e.text) && new URL(e.url, 'http://x/').host === host &&
+    ['/manifest.webmanifest', '/api/config'].includes(path(e))) ||
     e.text.startsWith(`WebSocket connection to 'ws://${host}/lobby' failed`);
   return entries.filter((e) => !(path(e) === '/api/me' && /status of 401\b/.test(e.text)) && !(host && localMiss(e)));
 }
