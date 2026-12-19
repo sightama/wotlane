@@ -50,7 +50,9 @@ What is known:
 - a C4D core runs this code at the M1 Max's speed: a bigger VM does not make one thread faster.
 
 Measured here: the game alone at 30 monsters on the dense CENTRAL is 20.7 ms a frame offline. 30 followed seats on one game thread
-is then about 20.7 + 26 x 0.13 + 4 x 0.3 = 25 ms offline, times 1.59 online = 40 ms: past the 33 ms frame.
+is then about 20.7 + 26 x 0.13 + 4 x 1.1 = 28.5 ms offline (thin-copy-cost measured a game view's capture at 1.1 ms at 16 seats), times
+1.59 online = 45 ms: past the 33 ms frame. C1 moves only the chase collections; the game views' captures run inside the game's own
+draw, so they stay on its thread.
 
 | Option | What | Lines (est) |
 |---|---|---|
@@ -65,7 +67,7 @@ PR #315) that is about $13.50 an hour. A frame also grows with the monsters in v
 
 | Option | What | Lines (est) |
 |---|---|---|
-| E1. Area of interest and quantized palettes | Both are built and off by default (`WOTM_THIN_AOI`, `WOTM_THIN_QPALETTE`, copy-side only; every thin client reads both). On stock CENTRAL at 16 seats they took a chase seat's frame from 21.6 to 11.2 KB. Turning them on for big-map worlds is a server setting | 0 to 30 |
+| E1. Area of interest and quantized palettes | Both are built and off by default (`WOTM_THIN_AOI`, `WOTM_THIN_QPALETTE`, copy-side only; every thin client reads both). On stock CENTRAL at 16 seats they took a chase seat's packed frame from 21.6 to 11.2 KB (`docs/investigacoes/2026-12-10/game-state-stream/README.md`, section 8). Turning them on for big-map worlds is a server setting | 0 to 30 |
 | E2. Chase seats at 15 Hz | C2: half the frames for seats 5 and up | (C2) |
 | E3. Phase 3 steps 3 and 4 | Particles and debris from events, the HUD from values: about a third of a packed frame | 1,000 to 1,400 |
 | E4. Phase 3 in full | State only. Step 1 found a monster's animation is a pointer tree, not a few bytes, so the palettes stay (quantized) and the 0.3 to 0.5 Mbit/s estimate is low | 3,250 to 5,150 |
@@ -145,9 +147,10 @@ other 13 seats):
 **What this says about 30 players**
 - Egress: with the area of interest, 30 thin players at 2.5 to 6 Mbit/s each is 75 to 180 Mbit/s for the room, against about
   350 Mbit/s without it. E1 is the first lever, and it costs no code.
-- Copy CPU: the game alone takes 62% of a core at 30. The world at 16 seats cost twice its offline game (29.3 against 14.7 ms, both
-  threads, 3 followed seats). With 30 followed seats, each about 0.13 to 0.3 ms on the game thread, the game thread lands near or past
-  33 ms. So 30 players need the per-seat work off the game thread (C1) or halved (C2) before H2 opens seats 17 to 30. H1 gives the
+- Copy CPU: the game alone takes 62% of a core at 30. The world at 16 seats cost about twice its offline game (29.3 ms, both threads,
+  3 followed seats, against 14.7 ms). That ratio mixes builds: the world ran wip/browser before #535 and the 14.7 ms is after it (the
+  same run before #535 gave 14.9). With 30 followed seats, each about 0.13 to 0.3 ms on the game thread, the game thread lands near or
+  past 33 ms. So 30 players need the per-seat work off the game thread (C1) or halved (C2) before H2 opens seats 17 to 30. H1 gives the
   real online number.
 
 ## H1 measured (2026-12-18)
@@ -176,3 +179,53 @@ monsters on the past-16 tables. N1, the windowed native player, hangs at its win
 - **Stream and wire.** The stream grows about 27% (240 against 304 KB a frame), and a thin player's wire about 20%. The spread
   between seats and runs (6.6 to 13.1 Mbit/s) is as large as that growth.
 - **Seat rate.** Both thin players held 30 fps at 30 monsters. One window dipped to 24.2, on a loaded Mac.
+
+## C1: the chase seats collected on a pool of threads (2026-12-17 and 18)
+
+Built (`native/wotm_parallel.hpp` `ParallelFor`; `wotm_framecapture.inc` `chasePool`, `WOTM_CHASE_THREADS`): after the game's frame, the
+followed chase seats' cameras, collections and snapshots run on a pool of threads beside the game's, which waits for them; the game
+does not run meanwhile. The results are taken in seat order on the game's thread. The local player's chase seat stays on the game's
+thread, because its snapshot publishes the page's result and voice cells, which only that thread writes. The pool's default is one
+thread fewer than the cores, at most 4, on the headless copy with more than 2 cores, and none elsewhere (a 2-vCPU VM, where the copy also has its recording thread, is not measured).
+
+Measured offline (`tools/headless_cost.sh`, `build_server`, dense CENTRAL with 40 driving cars, 4 players, the copy's view
+`WOTM_LOCALPLAYER=1`, the stream on and every other seat followed `WOTM_THIN_SEATS=0xFFFE`, 90 s, each run in an exclusive slot, two
+rounds in alternating order). Unpaced frames a second, so the game thread's time a frame is 1000 / that:
+
+| Monsters | Pool off | Pool on (4 threads) | Game thread a frame, off to on |
+|---|---|---|---|
+| 16 | 55.0, 53.0 | 59.3, 57.6 | 18.2 to 18.9 ms, then 16.9 to 17.4 ms |
+| 30 (`WOTM_PAST16=1`) | 41.8, 41.7 | 43.0, 42.0 | 23.9 to 24.0 ms, then 23.3 to 23.8 ms |
+
+- The pool saves the game thread about 1.3 ms a frame at 16 monsters and about 0.5 ms at 30. Process CPU rises a little (22.7 to
+  23.2 ms becomes 23.4 to 23.6 at 16), and each chase collection takes longer on the pool (0.21 to 0.25 ms at 16, 0.24 to 0.31 at 30):
+  the threads share the memory and the caches.
+- Only seats 5 to 16 are chase seats (12 of them, about 2.5 to 3 ms of collection in all). The rest of the game thread's frame is the
+  game and the 4 game views' captures, which C1 cannot move. So at 30 monsters the game thread stays near 24 ms offline: C1 alone does
+  not open 30 followed seats.
+- The output matches: in every 300-frame window of the 16-monster runs (16 of 16), the followed seats' frames average the same size
+  (to the 0.1 KB the log prints) with the pool on and off. That is a strong sign, not a byte-for-byte comparison.
+- Determinism is untouched (presentation only, the simulation id unchanged): rollback's synctest, headless, 16 monsters, the stream on
+  with every other seat followed and the pool on: 1500 checks, 0 mismatches.
+
+## The copy's online factor, measured on its game thread (2026-12-18)
+
+The 1.59 above is the paced copy's process CPU against an unpaced offline run, at 8 monsters (server-sim). What limits the copy is its
+game thread, so it was measured on the thread. Same build (#565's, `wl-060831c409ffadcf`), dense CENTRAL, 16 monsters, each run in an
+exclusive slot:
+
+| | Game thread a fight frame | Other threads | Process CPU a frame |
+|---|---|---|---|
+| Online: the 16-seat world, 3 thin players (C1, F1, N1) and 13 bots, server clock, 120 s (`bigmap_world.mjs`'s per-thread CPU) | 19.4 ms | 7.2 ms (the recording thread), 1.0, 0.1 | 26.9 ms |
+| Offline: `headless_cost.sh`, the copy's own seat recorded, unpaced at 62.0 frames/s | 16.1 ms (1000 / 62.0) | | 17.2 ms |
+
+- The game thread's online factor is about 1.21 (19.4 / 16.1), not 1.59. The online thread also collected the 3 followed seats, which
+  the offline run did not, so the game's own factor is a little lower still. The rest of the 1.56 for the process is the recording
+  thread.
+- Applied at 30 monsters: the offline game thread with 15 seats followed is 23.9 ms with the pool off and 23.3 to 23.8 ms with it on
+  (C1 above). Times 1.21, that is about 29 ms online, under the 33 ms frame with about 4 ms to spare. 14 more chase seats (seats 17 to
+  30) add about 1.8 ms of collection, which the pool moves off the thread.
+- So 30 followed seats look feasible on one game thread with C1: per-seat cuts, not Phase 3, are what comes next. H1's world at 30
+  monsters (above: 29.7 to 31.3 ms of process CPU, both threads, 2 followed seats) fits that estimate once the recording thread's share
+  is taken out. The game thread's own time at 30 online, with many seats followed, is the number still to take. The margin is thin. In this run, with the area of interest off and about 10.5 Mbit/s a thin player, the seat
+  rates dipped to minimums of 24.6 to 26.1.

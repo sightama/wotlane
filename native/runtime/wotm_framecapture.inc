@@ -1,6 +1,7 @@
 // ABOUTME: What the window draws, collected on the EE thread: the HUD, text and fade hooks, the chase camera, the scene and
 // ABOUTME: frame capture and the damage numbers; included by wotm_live.inc (presentation: keeps the simulation id).
 #include "wotm_frameshots.hpp"   // WOTM_FRAMESHOTS: which presented frames to capture (frameShot)
+#include "wotm_parallel.hpp"     // the chase pool: followed chase seats collected beside the game's thread
 #ifdef __EMSCRIPTEN__
 #include <emscripten/em_js.h>
 // WOTM_FRAMESHOTS in the browser: the page can't read the game's files, so the frame goes to window.wotmFrameShots[want] (the present
@@ -696,6 +697,19 @@ static wotm::Scene &chaseScene(int k)
     static wotm::Scene s[wotm::chasecam::kSeats];   // collection only, like captureScene
     return s[std::clamp(k, 0, wotm::chasecam::kSeats - 1)];
 }
+// The threads that collect the chase seats thin spectators follow, beside the game's thread (WOTM_CHASE_THREADS, 0 to 11; default
+// wotm::ParallelFor::defaultThreads: on the headless server's copy with more than 2 cores, one fewer than the cores, at most 4; elsewhere
+// none, every seat on the game's thread). The chase scenes are made first, so they outlive the pool's threads at exit
+static wotm::ParallelFor &chasePool()
+{
+    static wotm::ParallelFor pool([] {
+        chaseScene(0);
+        if (const char *e = std::getenv("WOTM_CHASE_THREADS"))
+            return unsigned(std::clamp(std::atoi(e), 0, wotm::chasecam::kSeats - 1));
+        return wotm::ParallelFor::defaultThreads(std::thread::hardware_concurrency(), wotmHeadless());
+    }());
+    return pool;
+}
 static wotm::GameCamera chaseCamera(const wotm::Ram &ram, uint32_t monster, float fovy, int k)
 {
     ChaseCam &cc = g_chaseCam[std::clamp(k, 0, wotm::chasecam::kSeats - 1)];
@@ -941,14 +955,14 @@ static void wotmCollectFrame(const uint8_t *rdram)
     // players 5..16: the whole scene (without the game views' culling) with the chase camera; its particles go into the shadow copy
     // and project with view 0's matrix swapped for the chase camera's (Snapshot::fxCam, Scene::aimFxRam)
     // (a local player's of seat 5 to 16, and on the server's copy every such seat a thin spectator follows: wotm_thin::g_chase)
+    // Each chase seat's camera, collection and snapshot read guest RAM and touch only that seat's scene and camera, so the seats thin
+    // spectators follow are collected on the chase pool's threads (WOTM_CHASE_THREADS) while this thread waits: the game does not run
+    // meanwhile. The local player's seat stays on this thread (its snapshot publishes the page's result and voice cells, which only
+    // this thread writes). The results are then taken in seat order, as one thread would.
     const int localChase = wotm_live::localView() >= 4 ? wotm_live::localView() - 4 : -1;
-    for (int k = 0; k < wotm::chasecam::kSeats && haveScene; ++k)
-    {
-        if (k != localChase && !wotm_thin::chaseWanted(k))
-        {
-            wotm_live::g_chaseCam[k] = {};   // drawn again later, it starts over at its monster
-            continue;
-        }
+    struct ChaseOut { std::shared_ptr<wotm::Snapshot> ch; double ms = 0; };
+    ChaseOut chaseOut[wotm::chasecam::kSeats];
+    const auto collectChase = [&](int k) {
         const auto chaseAt = std::chrono::steady_clock::now();   // a followed seat's costs the copy this (wotm_thin::chaseDrawn)
         const uint32_t m = ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(4 + k));   // TheGame::m_monsters[4 + k]
         if (ram.ok(m, 0x100))
@@ -975,7 +989,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
                                                     wotm_live::kChaseCullAspect, cc.nativeEye.target, wotm_live::g_chaseCam[k].reach);
             }
             cc.collect(ram);
-            auto ch = std::make_shared<wotm::Snapshot>(cc.takeSnapshot(ram, sn.g));
+            auto ch = std::make_shared<wotm::Snapshot>(cc.takeSnapshot(ram, sn.g, k == localChase));
             const wotm::GameCamera v0 = ch->cam;   // view 0's camera, which is in the particles' shadow copy
             ch->cam = chaseCam;
             ch->hud.clear();
@@ -984,6 +998,29 @@ static void wotmCollectFrame(const uint8_t *rdram)
             ch->hpOverlay.clear();
             ch->screenPolys.clear();
             ch->fxCam = v0;
+            chaseOut[k].ch = std::move(ch);
+        }
+        chaseOut[k].ms = wotm_thin::msSince(chaseAt);
+    };
+    int pooled[wotm::chasecam::kSeats], nPooled = 0;
+    for (int k = 0; k < wotm::chasecam::kSeats && haveScene; ++k)
+    {
+        if (k != localChase && !wotm_thin::chaseWanted(k))
+            wotm_live::g_chaseCam[k] = {};   // drawn again later, it starts over at its monster
+        else if (k == localChase)
+            collectChase(k);
+        else
+            pooled[nPooled++] = k;
+    }
+    wotm_live::chasePool().run(unsigned(nPooled), [&](unsigned i) { collectChase(pooled[i]); });
+    for (int k = 0; k < wotm::chasecam::kSeats && haveScene; ++k)
+    {
+        if (k != localChase && !wotm_thin::chaseWanted(k))
+            continue;
+        if (std::shared_ptr<wotm::Snapshot> &ch = chaseOut[k].ch)
+        {
+            const uint32_t m = ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(4 + k));
+            wotm::Scene &cc = wotm_live::chaseScene(k);
             if (!multi)
                 fxAll = sn.fx;
             for (const wotm::FxSystem &s : ch->fx)
@@ -1010,7 +1047,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
                 wotm_thin::g_chase[k] = std::move(ch);
         }
         if (wotm_thin::chaseWanted(k))
-            wotm_thin::chaseDrawn(wotm_thin::msSince(chaseAt));
+            wotm_thin::chaseDrawn(chaseOut[k].ms);
     }
     static float prevMats[wotm_live::kMaxViews][16];
     static bool havePrev = false;
