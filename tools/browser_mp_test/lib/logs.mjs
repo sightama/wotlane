@@ -87,6 +87,17 @@ export function joinerChecked(serverLog, name) {
   return serverLog.includes(` ${name}'s state matches the fight's`);
 }
 
+// whether wotm_server's log says `name` joined the global world (lobby WRLD) with a monster: a fighter, not a watcher
+export function worldJoined(serverLog, name) {
+  return serverLog.includes(`lobby WRLD: ${name} joined (monster `);
+}
+
+// The page's console errors ({text, url}, as Playwright reports them) less the one a signed-out player always gets: /api/me answers
+// 401 (web/cloud_saves.js reads that as "signed out"), and every browser logs a failed resource load as a console error
+export function unexpectedConsoleErrors(entries) {
+  return entries.filter((e) => !(new URL(e.url, 'http://x/').pathname === '/api/me' && /status of 401\b/.test(e.text)));
+}
+
 // every "[match] round N ended" line counts one round
 export function roundsEnded(log) {
   return [...log.matchAll(/\[match\] round \d+ ended/g)].length;
