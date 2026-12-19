@@ -211,7 +211,7 @@ try {
   while (Date.now() - t0 < o.seconds * 1000) {
     const t = tree();
     cpu.push(t.cpu), mb.push(t.mb);
-    wasmMb.push(await page.evaluate(() => (window.Module?.HEAPU8 ? window.Module.HEAPU8.buffer.byteLength / 1048576 : 0)).catch(() => 0));
+    wasmMb.push(await page.evaluate(() => (window.Module?.HEAPF32 ? window.Module.HEAPF32.buffer.byteLength / 1048576 : 0)).catch(() => 0));
     await sleep(5000);
   }
   const secs = (Date.now() - t0) / 1000, in1 = bytesIn(tree().pids);
