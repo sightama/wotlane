@@ -14729,6 +14729,74 @@ namespace
         CHECK(f.starts.count() == static_cast<size_t>(Server::kCopyRestarts) + 1u && !f.ana->failed);
     }
 
+    // a copy started again that leaves before it referees is started again too, and the thin seats wait on (their wait counts from the
+    // first copy leaving): the third copy draws for them
+    TEST(copy_restart_second_copy_lost_before_it_referees_starts_a_third)
+    {
+        ThinSeatsOnCopy f(true);
+        const uint32_t left = f.copy->frame;
+        f.copyLeaves();
+        auto second = playCopy(f.starts.wait(2), 0, "cfg", std::chrono::milliseconds(5), p::kWire, [](WorldMember &c) { c.noHashes = true; });
+        CHECK(waitFor([&] { return second->client.status() == MatchClient::Status::Running; }, 5000));
+        second->client.stop();   // it leaves with no hash: it never refereed
+        const auto env = f.starts.wait(3);
+        CHECK(!env.empty());   // a third copy started
+        CHECK(waitForDiag(f.dir, "event=sim_restart restarts=2").find("restarts=2") != std::string::npos);
+        CHECK(readDiagDir(f.dir).find("event=sim_referee") == std::string::npos && f.thinSeatsRunning());
+        if (env.empty())
+            return;
+        auto third = playCopy(env);
+        CHECK(waitForDiag(f.dir, "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        SceneSender drawing(*third, true);
+        CHECK(drawsPast(f.wes, left) && drawsPast(f.tia.client, left));
+        CHECK(f.thinSeatsRunning() && !f.ana->failed && !third->failed);
+    }
+
+    // a member that joins while the copy starts again gets the fight's state from a member (there is no copy to send it), takes its
+    // seat, and the new copy referees and draws for the thin seats after
+    TEST(copy_restart_member_joins_while_the_copy_starts_again)
+    {
+        ThinSeatsOnCopy f(true);
+        const uint32_t left = f.copy->frame;
+        f.copyLeaves();
+        const auto env = f.starts.wait(2);
+        CHECK(!env.empty());   // the copy started again
+        LineSocket b;
+        auto bia = startJoiner(f.cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(readDiagDir(f.dir).find("donors=Ana") != std::string::npos && f.thinSeatsRunning());
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(f.dir, "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        SceneSender drawing(*copy, true);
+        CHECK(drawsPast(f.wes, left) && drawsPast(f.tia.client, left));
+        CHECK(f.thinSeatsRunning() && !f.ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a member that leaves while the copy starts again changes nothing for the others: the new copy takes its state from the member
+    // left, referees, and draws for the thin seats
+    TEST(copy_restart_member_leaves_while_the_copy_starts_again)
+    {
+        ThinSeatsOnCopy f(true);
+        LineSocket b;
+        auto bia = startJoiner(f.cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const uint32_t left = f.copy->frame;
+        f.copyLeaves();
+        const auto env = f.starts.wait(2);
+        CHECK(!env.empty());   // the copy started again
+        bia->client.stop();   // Bia leaves meanwhile
+        CHECK(waitForDiag(f.dir, "event=left player=Bia").find("player=Bia") != std::string::npos);
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(f.dir, "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        SceneSender drawing(*copy, true);
+        CHECK(drawsPast(f.wes, left) && drawsPast(f.tia.client, left));
+        CHECK(f.thinSeatsRunning() && !f.ana->failed && !copy->failed);
+    }
+
 #ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)
     // with the copy on a copy host, a host that went away cannot start another: no restart, and the fight goes on without a copy
     TEST(copy_restart_needs_a_copy_host)

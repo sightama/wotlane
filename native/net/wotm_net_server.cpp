@@ -4256,7 +4256,12 @@ namespace wotm_net
                 log("lobby %s: the server's copy of the fight starts again (%d of %d); its thin seats wait for its drawing", l.code.c_str(),
                     m.copyRestarts, kCopyRestarts);
                 diagEvent(l, "event=sim_restart restarts=" + std::to_string(m.copyRestarts));
-                startCopy(l, m, true);
+                if (!startCopy(l, m, true) && m.copyRestarting)   // (one that failed to start let them go already; this is any other way)
+                {
+                    m.copyRestarting = false, m.copyGoneAt = {};
+                    dropThinSpectators(m, "the server could not draw this fight; watch again");
+                    dropThinPlayers(m, "the server could not draw this fight; join again");
+                }
             }
         for (auto it = retiring_.begin(); it != retiring_.end();)
         {
