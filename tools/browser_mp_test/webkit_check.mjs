@@ -1,36 +1,47 @@
 // ABOUTME: Checks a built web dist in Playwright's WebKit (Safari's engine, headless and muted): as Safari on a Mac and as an iPhone held
-// ABOUTME: sideways, it boots an AI vs AI fight and prints a table: support check, fight start, frames, GPU drawing, saves, touch controls.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+// ABOUTME: sideways, it boots an AI vs AI fight and joins a local world alone, and prints a table: support, frames, GPU, saves, touch, errors.
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
+import { netStart, unexpectedConsoleErrors, worldJoined } from './lib/logs.mjs';
 
-const USAGE = `usage: node tools/browser_mp_test/webkit_check.mjs [--site DIR] [--data DIR] [--secs N] [--view mac|iphone|both] [--out DIR]
+const USAGE = `usage: node tools/browser_mp_test/webkit_check.mjs [--site DIR] [--data DIR | --url URL] [--world] [--server FILE] [--secs N] [--view mac|iphone|both] [--out DIR]
   --site   built page (default <runtime>/web_dist)        --data  game.iso and SCUS_971.97 (default <runtime>/web_data)
+  --url    a live site instead of --site/--data (read only: the offline fight, no world join; e.g. https://playwotm.com/)
+  --world  also join the global world alone on a local wotm_server --world, and wait for the fight's first frame (not with --url)
+  --server the wotm_server for --world (default native/net/build/wotm_server; build it with sh tools/test_net.sh notest)
   --secs   how long the fight runs after it starts, at least 10 (default 30)   --view  which views to run (default both)
   --out    where screenshots and logs go (default a new folder under the OS temp dir)
 Each view runs in its own new WebKit profile (persistent, so OPFS works as in Safari: Playwright's throwaway contexts refuse OPFS).
 The game is muted (WOTM_MUTE=1 and the page volume at 0): WebKit has no mute switch. Exit 1 when a check fails.
-Run it under heavy-run: it boots the whole game.`;
+A console error fails the run, except /api/me's 401 (signed out) and, on a local dist, what serve_web.py lacks (logs.mjs
+  unexpectedConsoleErrors); every one is in <view>-console.log. Headless WebKit has no sound device: sound is not checked.
+Run it under heavy-run: it boots the whole game. Before a release: --world on the dist, then --url on the live site.`;
 
 function args() {
-  const o = { site: '', data: '', secs: 30, view: 'both', out: '' };
+  const o = { site: '', data: '', url: '', world: false, server: '', secs: 30, view: 'both', out: '' };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
     if (k === '-h' || k === '--help') { console.log(USAGE); process.exit(0); }
     else if (k === '--site') o.site = v();
     else if (k === '--data') o.data = v();
+    else if (k === '--url') o.url = v();
+    else if (k === '--world') o.world = true;
+    else if (k === '--server') o.server = v();
     else if (k === '--secs') o.secs = Number(v());
     else if (k === '--view') o.view = v();
     else if (k === '--out') o.out = v();
     else { console.error(USAGE); process.exit(2); }
   }
-  if (!['mac', 'iphone', 'both'].includes(o.view) || !(o.secs >= 10)) { console.error(USAGE); process.exit(2); }
+  if (!['mac', 'iphone', 'both'].includes(o.view) || !(o.secs >= 10) || (o.url && (o.world || o.site || o.data))) { console.error(USAGE); process.exit(2); }
   const rt = join(REPO, 'runtime');
   o.site = resolve(o.site || join(rt, 'web_dist'));
   o.data = resolve(o.data || join(rt, 'web_data'));
+  o.server = resolve(o.server || join(REPO, 'native/net/build/wotm_server'));
+  if (o.world && !existsSync(o.server)) { console.error(`no ${o.server}: build it with sh tools/test_net.sh notest, or pass --server`); process.exit(2); }
   o.out = resolve(o.out || mkdtempSync(join(tmpdir(), 'webkit_check_')));
   mkdirSync(o.out, { recursive: true });
   return o;
@@ -53,19 +64,22 @@ function muteInit() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FRAME = /\[native\] frame (\d+) redraws=/;
 
-async function runView(pw, o, port, view) {
+// `base`: the page's address; `world`: the local world server ({wsPort, log()}) or null
+async function runView(pw, o, base, world, view) {
   const rows = [];
   const check = (name, ok, detail = '') => rows.push({ name: `[${view}] ${name}`, ok, detail: String(detail) });
   const profile = mkdtempSync(join(tmpdir(), 'webkit_profile_'));
   const device = view === 'iphone' ? pw.devices['iPhone 13 landscape'] : { viewport: { width: 1280, height: 720 } };
   const context = await pw.webkit.launchPersistentContext(profile, { headless: true, ...device });
   const errors = [];
+  const consoleErrors = [];
   try {
     await context.addInitScript(muteInit);
     const page = context.pages()[0] ?? await context.newPage();
     page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push({ text: m.text(), url: m.location().url ?? '' }); });
     for (let t = 0; t < 60; t++) {   // the page server takes a moment
-      try { await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=3,1,1&WOTM_AIVSAI=1&PS2X_STATS=1`); break; } catch { await sleep(500); }
+      try { await page.goto(new URL('?WOTM_MATCH=3,1,1&WOTM_AIVSAI=1&PS2X_STATS=1', base).href); break; } catch { await sleep(500); }
     }
     const problem = await page.evaluate(() => (typeof window.wotmSupportProblem === 'function' ? window.wotmSupportProblem() : 'no support.js'));
     check('the support check lets the game run', problem === null, problem ?? '');
@@ -141,7 +155,40 @@ async function runView(pw, o, port, view) {
     }
     await page.screenshot({ path: join(o.out, `${view}.png`) });
     writeFileSync(join(o.out, `${view}.log`), (await log()).join('\n') + '\n');
+
+    if (world) {
+      // the front panel on the local world server, a fighter named for this view, alone: the world's fight starts by itself
+      const name = `WebKit${view}`;
+      await page.goto(new URL(`?world=1&server=ws://127.0.0.1:${world.wsPort}`, base).href);
+      await page.fill('#name', name);
+      const button = page.locator('#joinWorld:not([hidden]):not([disabled])');
+      await button.waitFor({ timeout: 60000 }).catch(() => {});
+      if (view === 'iphone') await button.tap().catch(() => {}); else await button.click().catch(() => {});
+      const w0 = Date.now();
+      let first = false;
+      while (Date.now() - w0 < 240000) {
+        if ((await page.evaluate(() => window.wotmFrames?.frames ?? 0).catch(() => 0)) > 0 && netStart((await log()).join('\n'))) { first = true; break; }
+        await sleep(1000);
+      }
+      check('the server lets the page into the world with a monster', worldJoined(world.log(), name),
+        world.log().split('\n').filter((l) => l.includes('WRLD')).slice(-2).join(' | '));
+      check('a solo world join reaches the fight\'s first frame', first,
+        first ? `${((Date.now() - w0) / 1000).toFixed(1)} s` : (await log()).slice(-3).join(' | '));
+      if (first) {
+        await sleep(5000);
+        const frames = await page.evaluate(() => window.wotmFrames?.frames ?? 0);
+        await sleep(5000);
+        const later = await page.evaluate(() => window.wotmFrames?.frames ?? 0);
+        check('the world fight keeps drawing', later > frames, `frames ${frames} -> ${later}`);
+      }
+      await page.screenshot({ path: join(o.out, `${view}-world.png`) });
+      writeFileSync(join(o.out, `${view}-world.log`), (await log()).join('\n') + '\n');
+    }
     check('no page errors', errors.length === 0, errors[0] ?? '');
+    const unexpected = unexpectedConsoleErrors(consoleErrors, { localSite: o.url ? '' : base });
+    writeFileSync(join(o.out, `${view}-console.log`), consoleErrors.map((e) => `${e.text} (${e.url})`).join('\n') + '\n');
+    check(`no console errors (but signed-out /api/me${o.url ? '' : ' and what only a local dist lacks'})`, unexpected.length === 0,
+      unexpected.length ? `${unexpected.length}, first: ${unexpected[0].text} (${unexpected[0].url}); all in ${view}-console.log` : '');
   } finally {
     await context.close().catch(() => {});
     rmSync(profile, { recursive: true, force: true });
@@ -151,16 +198,30 @@ async function runView(pw, o, port, view) {
 
 async function main() {
   const o = args();
-  const port = await freePort();
-  const web = spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', o.site, '--data', o.data], { stdio: 'ignore' });
+  const children = [];
+  let base = o.url, world = null;
+  if (!o.url) {
+    const port = await freePort();
+    children.push(spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', o.site, '--data', o.data], { stdio: 'ignore' }));
+    base = `http://127.0.0.1:${port}/`;
+  }
+  if (o.world) {
+    // the world alone: its fight starts 2 s after the first fighter joins and stays on its first city
+    const [tcpPort, wsPort] = [await freePort(), await freePort()];
+    const logPath = join(o.out, 'server.log');
+    const serverLog = openSync(logPath, 'w');
+    children.push(spawn(o.server, ['--port', String(tcpPort), '--ws-port', String(wsPort), '--world', '--world-wait', '2', '--world-rotate', '0'],
+      { stdio: ['ignore', serverLog, serverLog] }));
+    world = { wsPort, log: () => readFileSync(logPath, 'utf8') };
+  }
   const pw = await loadPlaywright();
   const rows = [];
   try {
-    for (const view of o.view === 'both' ? ['mac', 'iphone'] : [o.view]) rows.push(...await runView(pw, o, port, view));
+    for (const view of o.view === 'both' ? ['mac', 'iphone'] : [o.view]) rows.push(...await runView(pw, o, base, world, view));
   } finally {
-    web.kill();
+    for (const c of children) c.kill();
   }
-  console.log(`\nWebKit ${pw.webkit.name()} (${o.site})`);
+  console.log(`\nWebKit ${pw.webkit.name()} (${o.url || o.site})`);
   for (const r of rows) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);
   const bad = rows.filter((r) => !r.ok).length;
   console.log(`\n${rows.length - bad}/${rows.length} passed; screenshots and logs in ${o.out}`);
