@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { chromiumOptions, firefoxOptions, freePort, loadPlaywright, REPO } from './lib/infra.mjs';
 import { startThrottleProxy } from './lib/throttle_proxy.mjs';
 import { startProdSite, ensureChunks, ensureBrotli } from './lib/prod_site.mjs';
-import { joinMarks, chunkKind } from './lib/joinmarks.mjs';
+import { joinMarks, chunkKind, visitEnd } from './lib/joinmarks.mjs';
 
 const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --dist <dir>      the web dist (default <repo>/runtime/web_dist); the server and its copy must be of the same build
@@ -161,9 +161,8 @@ async function visit(n) {
       const text = s.lines.join('\n');
       if (/\[thin\] stream-first: first frame/.test(text)) mark('firstFrame', t);
       if (/\[dropin\] stream-first: promoted/.test(text)) mark('promoted', t);
-      if (at.promoted && endAt === Infinity) endAt = Date.now() + staySecs * 1000;
-      if (/\[net\] start: player/.test(text) && endAt === Infinity) endAt = Date.now() + staySecs * 1000;   // its own game started the fight
-      if (untilRuntime && /starting the runtime/.test(text) && endAt === Infinity) endAt = Date.now() + 500;
+      const end = endAt === Infinity && visitEnd(text, { cold, untilRuntime });
+      if (end) endAt = Date.now() + (end === 'runtime' ? 500 : staySecs * 1000);
     }
     await sleep(100);
   }

@@ -2,7 +2,7 @@
 // ABOUTME: resource timings and the bytes sampled over its line. Run with `node --test tools/browser_mp_test/test/`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chunkKind, joinMarks } from '../lib/joinmarks.mjs';
+import { chunkKind, joinMarks, visitEnd } from '../lib/joinmarks.mjs';
 
 const lists = {
   boot: { 'game.iso': [0, 1], 'SCUS_971.97': [0] },
@@ -62,4 +62,14 @@ test('joinMarks places a member\'s own fight start (its game, no stream: a cold 
   const r = joinMarks({ seen, samples: [[0, 0], [20000, 5000]], at: {}, perf: null, kind: () => 'page' });
   assert.deepEqual(r.marks.ownStart, { t: 20700, bytes: 5000 });
   assert.equal(r.marks.firstFrame, undefined);
+});
+
+test('visitEnd: a visit stays on after its promotion, after a cold world\'s own fight start, and ends at the runtime\'s start with --until runtime', () => {
+  const streamFirst = '[dropin] on: joining on the stream first (bots 1,2)\n[net] start: player 5 of 8, delay 2 frames';
+  assert.equal(visitEnd(streamFirst, {}), null);   // a stream-first joiner's game starts as a member before its stream's first frame
+  assert.equal(visitEnd(`${streamFirst}\n[thin] stream-first: first frame`, {}), null);
+  assert.equal(visitEnd(`${streamFirst}\n[dropin] stream-first: promoted at frame 900`, {}), 'promoted');
+  assert.equal(visitEnd('[net] start: player 1 of 1, delay 2 frames', { cold: true }), 'ownStart');
+  assert.equal(visitEnd('[boot] 0.03 s starting the runtime', { untilRuntime: true }), 'runtime');
+  assert.equal(visitEnd('[boot] 0.03 s starting the runtime', {}), null);
 });
