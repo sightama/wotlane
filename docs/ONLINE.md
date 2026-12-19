@@ -402,7 +402,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **Seats past 8.** `--players` up to 16 gives the world that many seats (lobbies keep 8, `Server::kMaxLobbyPlayers`). Seats 9 to 16
   are pad AIs of a big fight (`docs/passos/NATIVO.md`, `WOTM_PLAYERS`), so every seat is a monster and every client needs a build
   with 16 controllers and the big-fight tables: the server refuses `--players` past 8 without `--world` and `--world-build`. Humans
-  take seats 1 to 4 first, then 5 to 16; bots past the ten species take the species the fight plays least.
+  take seats 1 to 4 first, then 5 to 16 (to 30 with "Seats past 16"); bots past the ten species take the species the fight plays least.
 - **Monsters past the seats.** `--world-monsters N` (8 to 16, default 8) makes a drop-in world fight `N` monsters: after the seats in
   `MATCH ... monsters=` come `N` minus the seats more, each the stock species the fight plays least (at most four of one,
   `Server::leastUsedSpecies`). At the default 8 nothing is added, whatever `--players` is. They are no seat and nobody's: the game's own
@@ -885,7 +885,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   no `join=1` even mid-fight, since it needs no state. A client below level 9, a server without `--thin-stream`, or one with
   `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`. Deploy the
   server before the page: a page at 9 reads the seat in each `ScenePart`, which a server at 8 does not send.
-- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8, Shift + 1 to 8 for seats 9 to 16), and it says so
+- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8, Shift + 1 to 8 for seats 9 to 16, Tab for every seat in turn, the
+  only key for a big-map world's seats 17 to 30), and it says so
   (`SceneSeat`, a seat the fight has); the server tells its copy every seat followed (`SceneSeats`, a mask of 32: `proto::kSceneSeats`). The copy draws seat 1's view always and every followed seat's besides, each `ScenePart`
   naming its seat: seats 2 to 4 from its game views 1 to 3 (the quadrants), each with its own HUD (the hooks keep a followed seat's
   fades, health-icon quads, text and enemy bars apart, moved to the whole screen as that seat's player sees them; from the frame after
