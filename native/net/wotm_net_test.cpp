@@ -13609,6 +13609,10 @@ namespace
         CHECK(starts([](ServerConfig &c) { c.bigMapStages.clear(); }).find("--bigmap-stages") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.thinStream = false; }).find("--thin-stream") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.serverClock = false; }).find("--server-clock") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = Server::worldBigMapSeatsFor("abc"); }).find("--world-bigmap-seats takes") !=
+              std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 30, c.worldBigMapMonsters = 24; }).find("at least as many") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 24; }).empty());   // seats within the monsters: it starts
     }
 
     // ---- seats 17 to 30 for thin players (--world-bigmap-seats; docs/investigacoes/2026-12-16/supermap-30, H2) ----
@@ -13646,6 +13650,22 @@ namespace
         CHECK(seats(30, 30, p::kWireSeatsPast16 - 1) == ServerConfig{}.maxPlayers);   // Tia's build knows 16 seats
         CHECK(seats(0, 30, p::kWireSeatsPast16) == ServerConfig{}.maxPlayers);        // the setting off
         CHECK(seats(24, 30, p::kWireSeatsPast16) == 24);
+        const auto watched = [](int watcherWire) {   // with a thin watcher waiting for the start at `watcherWire`
+            CopyStarts starts;
+            ServerConfig cfg = past16Config(starts, 30);
+            cfg.worldBigMapSeats = 30;
+            cfg.worldStartWaitMs = 1500;
+            RunningServer rs(cfg);
+            LineSocket w;
+            hello(w, cfg.port, "b1", "wire=" + std::to_string(watcherWire) + " thin=1 ram=128");
+            w.sendLine("WATCH WRLD Wes");
+            CHECK(readUntil(w, "") == "JOINED WRLD");
+            LineSocket t;
+            CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+            return std::atoi(worldMatch(t).at("players").c_str());
+        };
+        CHECK(watched(p::kWireSeatsPast16) == 30);
+        CHECK(watched(p::kWireSeatsPast16 - 1) == ServerConfig{}.maxPlayers);   // the watcher's build knows 16 seats
     }
 
     // once a fight seats past 16, a joiner or spectator whose client does not know seats past 16 is refused (its game holds 16 seats),
