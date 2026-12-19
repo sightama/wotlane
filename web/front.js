@@ -2,7 +2,7 @@
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
-import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam, bigMapBlock } from './lobby.js';
+import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam, bigMapBlock, phoneOwnGameOnBigMap } from './lobby.js';
 import { ServerPath, openLobby, openMatchSocket } from './server_path.js';
 import { bindWorldBots, bindWorldStartNow, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
@@ -535,6 +535,8 @@ function wireLobby(client, build, state) {
   };
   client.onMatch = async (match) => {
     if (lobby !== client) return;   // this page left that lobby (Play instead) as its fight began: it plays the world it joined instead
+    if (phoneOwnGameOnBigMap(match, window))   // a phone let onto a big map (WOTM_BIGMAP_PHONE) only draws the stream, never its own game
+      return backToChoice(friendlyError(`bigmap-ram ${match.lobby === WORLD_CODE ? `this world's city, stage ${match.stage}, is` : `stage ${match.stage} is`} a big map`));
     if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
     const watch = match.watch === '1';   // this page watches: the game gets WOTM_NETWATCH (matchEnv) and follows seat `you` first
     leaveFront(watch ? 'Watching the fight...' : 'Starting match...');

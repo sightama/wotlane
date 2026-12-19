@@ -246,13 +246,21 @@ export function helloRam(version, win) {
 // Why this page keeps to its 64 MB build ('' when it can play big maps): 'none' (the site has no 128 MB build), 'phone', 'memory' (a
 // computer that says it has under 4 GB: navigator.deviceMemory; Firefox and Safari do not say) or 'gl' (the browser draws without the
 // graphics card, readSoftwareGl: it can't keep a big map's pace, and the server takes such a page out of the fight). web/messages.js
-// words the big-map refusal by it (window.wotmBigMapBlock)
+// words the big-map refusal by it (window.wotmBigMapBlock). A phone opened with WOTM_BIGMAP_PHONE=1 (off by default, until a real
+// phone shows it can) may load big maps, only to draw the copy's stream: the server lets a 30 Hz device in only on the stream, and
+// phoneOwnGameOnBigMap leaves a fight that would run the phone's own game
 export function bigMapBlock(version, win) {
   if (!(Number(version?.big?.ram) > 0)) return 'none';
-  if (phoneDevice(win)) return 'phone';
+  if (phoneDevice(win) && new URLSearchParams(win.location?.search ?? '').get('WOTM_BIGMAP_PHONE') !== '1') return 'phone';
   const gb = win.navigator?.deviceMemory;
   if (gb !== undefined && gb < 4) return 'memory';
   return readSoftwareGl(win) === 1 ? 'gl' : '';
+}
+
+// whether a MATCH (its fields) would have this phone run its own game on a big map (bigmap=1) instead of only drawing the copy's stream
+// (thin=1 with no promote=1): a phone can't keep a big map's pace, so its page leaves with the big-map refusal instead (WOTM_BIGMAP_PHONE)
+export function phoneOwnGameOnBigMap(match, win) {
+  return match.bigmap === '1' && phoneDevice(win) && !(match.thin === '1' && match.promote !== '1');
 }
 
 // what a request is refused with when the socket closes under it
