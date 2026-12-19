@@ -27,6 +27,26 @@ class ServerAddressTest(unittest.TestCase):
         self.assertEqual(net_lobby.server_address('203.0.113.7:7000'), ('203.0.113.7', 7000))
 
 
+class DefaultBuildTest(unittest.TestCase):
+    # the runtime is found as the other scripts find it (gamecheck.runtime_dir, posix_env.sh): WOTM_RECOMP_DIR first
+    def test_the_build_next_to_the_runtime_wotm_recomp_dir_names(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            exe_dir = Path(d) / 'build_dev' / 'ps2xRuntime'
+            exe_dir.mkdir(parents=True)
+            (exe_dir / 'wotm.buildid').write_text('wl-0123456789abcdef\n')
+            old = os.environ.get('WOTM_RECOMP_DIR')
+            os.environ['WOTM_RECOMP_DIR'] = d
+            try:
+                self.assertEqual(net_lobby.default_build(), 'wl-0123456789abcdef')
+            finally:
+                if old is None:
+                    del os.environ['WOTM_RECOMP_DIR']
+                else:
+                    os.environ['WOTM_RECOMP_DIR'] = old
+
+
 class MatchEnvTest(unittest.TestCase):
     # a world fight's bot seats and a mid-fight join reach the game (web/lobby.js matchEnv does the same)
     def test_world_bots_and_join(self):
