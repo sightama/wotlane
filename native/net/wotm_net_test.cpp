@@ -1888,8 +1888,8 @@ namespace
         p::Score back;
         CHECK(p::decode(p::encode(s), back) && back.frame == 123 && back.kills == s.kills && back.deaths == s.deaths);
         std::vector<uint8_t> hostile = p::encode(p::Score{1, {}, {}});
-        hostile[5] = static_cast<uint8_t>(p::kMaxPlayers + 1);   // the count after the frame
-        hostile.resize(hostile.size() + 4u * (p::kMaxPlayers + 1u), 0);
+        hostile[5] = static_cast<uint8_t>(p::kMaxSeats + 1);   // the count after the frame
+        hostile.resize(hostile.size() + 4u * (p::kMaxSeats + 1u), 0);
         CHECK(!p::decode(hostile, back));
         std::vector<uint8_t> cut = p::encode(s);
         cut.pop_back();
@@ -1904,6 +1904,35 @@ namespace
         s.kills[15] = 3, s.deaths[8] = 2;
         p::Score back;
         CHECK(p::decode(p::encode(s), back) && back.kills == s.kills && back.deaths == s.deaths);
+    }
+
+    // a big-map fight of thin players may seat up to kMaxSeats (wire kWireSeatsPast16): every per-seat field carries seats past 16 and
+    // no further
+    TEST(proto_carries_seats_past_16_up_to_kMaxSeats)
+    {
+        CHECK(p::kMaxSeats == 30 && p::kMaxPlayers == 16 && p::kWireSeatsPast16 > p::kWirePast16);
+        p::Score s{9, std::vector<uint16_t>(30, 0), std::vector<uint16_t>(30, 0)};
+        s.kills[29] = 4, s.deaths[20] = 1;
+        p::Score sb;
+        CHECK(p::decode(p::encode(s), sb) && sb.kills == s.kills && sb.deaths == s.deaths);
+        p::Input in;
+        in.acks.assign(30, 7u);
+        in.own.player = 29;
+        in.own.first = 7;
+        in.own.states = {pressed(1)};
+        p::Input ib;
+        CHECK(p::decode(p::encode(in), ib) && ib.acks == in.acks && ib.own.player == 29);
+        in.acks.assign(31, 7u);
+        CHECK(!p::decode(p::encode(in), ib));
+        p::ScenePart part;
+        part.seat = 29, part.frame = 3, part.total = 4, part.data = {1, 2, 3, 4};
+        p::ScenePart pb;
+        CHECK(p::decode(p::encode(part), pb) && pb.seat == 29);
+        part.seat = 30;
+        CHECK(!p::decode(p::encode(part), pb));
+        p::SceneSeat seat{29}, seatBack;
+        CHECK(p::decode(p::encode(seat), seatBack) && seatBack.seat == 29);
+        CHECK(!p::decode(p::encode(p::SceneSeat{30}), seatBack));
     }
 
     TEST(proto_inputs_roundtrip_with_repeated_states)
@@ -2194,7 +2223,7 @@ namespace
         std::vector<uint8_t> cut = p::encode(last);
         cut.pop_back();
         CHECK(!p::decode(cut, out));
-        p::ScenePart noSeat{7, 1000, 900, std::vector<uint8_t>(100, 3), p::kMaxPlayers};   // a seat the fight cannot have
+        p::ScenePart noSeat{7, 1000, 900, std::vector<uint8_t>(100, 3), p::kMaxSeats};   // a seat the fight cannot have
         CHECK(!p::decode(p::encode(noSeat), out));
     }
 
@@ -2204,7 +2233,7 @@ namespace
         p::SceneSeat a;
         CHECK(p::decode(p::encode(p::SceneSeat{6}), a) && a.seat == 6u);
         CHECK(p::decode(p::encode(p::SceneSeat{12}), a) && a.seat == 12u);   // a seat past 8 (kWireWideSeats)
-        CHECK(!p::decode(p::encode(p::SceneSeat{p::kMaxPlayers}), a));   // a seat the fight cannot have
+        CHECK(!p::decode(p::encode(p::SceneSeat{p::kMaxSeats}), a));   // a seat the fight cannot have
         p::SceneSeats m;
         CHECK(p::decode(p::encode(p::SceneSeats{0x85}), m) && m.seats == 0x85u);
         // seats 1 to 8 alone go in the one byte a copy below kWireWideSeats reads; seats past 8 add the whole mask after it
@@ -13611,12 +13640,29 @@ namespace
         CHECK(why.rfind("ERROR past16 ", 0) == 0 && why.find("thin player") == std::string::npos && why.find("drawing") != std::string::npos);
     }
 
+    // a page from another build that asks to watch a fight past 16 is told to reload for the world's build first: that is what it
+    // can act on, whatever else it lacks
+    TEST(bigmap_world_past_16_watcher_of_another_build_is_told_to_reload)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).count("past16"));
+        LineSocket w;
+        hello(w, cfg.port, "b0", "wire=" + std::to_string(p::kWirePast16 - 1) + " thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR build differs ", 0) == 0);
+    }
+
     // --world-bigmap-monsters takes 0 or 17 to 30, and runs only where it can: a world with big-map cities, the thin stream and the
     // server clock. Anything else is refused at the start, not ignored
     TEST(bigmap_world_past_16_setting_is_refused_where_it_cannot_run)
     {
-        CHECK(Server::worldBigMapMonstersFor(0) == 0 && Server::worldBigMapMonstersFor(30) == 30);
-        CHECK(Server::worldBigMapMonstersFor(-1) < 0 && Server::worldBigMapMonstersFor(16) < 0 && Server::worldBigMapMonstersFor(31) < 0);
+        CHECK(Server::worldBigMapMonstersFor("0") == 0 && Server::worldBigMapMonstersFor("30") == 30 && Server::worldBigMapSeatsFor("24") == 24);
+        for (const char *bad : {"-1", "16", "31", "abc", "", "3x", "+17", " 20"})   // not a count of 17 to 30: refused, not read as 0
+            CHECK(Server::worldBigMapMonstersFor(bad) < 0 && Server::worldBigMapSeatsFor(bad) < 0);
         const auto starts = [](const std::function<void(ServerConfig &)> &change) {
             CopyStarts cs;
             ServerConfig cfg = past16Config(cs, 30);
@@ -13627,10 +13673,94 @@ namespace
             return s.start(err) ? std::string() : err;
         };
         CHECK(starts([](ServerConfig &) {}).empty());
-        CHECK(starts([](ServerConfig &c) { c.worldBigMapMonsters = Server::worldBigMapMonstersFor(-1); }).find("17 to 30") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapMonsters = Server::worldBigMapMonstersFor("abc"); }).find("17 to 30") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.bigMapStages.clear(); }).find("--bigmap-stages") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.thinStream = false; }).find("--thin-stream") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.serverClock = false; }).find("--server-clock") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = Server::worldBigMapSeatsFor("abc"); }).find("--world-bigmap-seats takes") !=
+              std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 30, c.worldBigMapMonsters = 24; }).find("at least as many") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 24; }).empty());   // seats within the monsters: it starts
+    }
+
+    // ---- seats 17 to 30 for thin players (--world-bigmap-seats; docs/investigacoes/2026-12-16/supermap-30, H2) ----
+
+    // with --world-bigmap-seats 30, a past-16 fight (H1) whose members all know seats past 16 (kWireSeatsPast16) seats its AIs too: 30
+    // seats, every free one a bot a thin joiner can take. The copy plays 30 players (WOTM_PLAYERS) with those bots (WOTM_NETBOTS)
+    TEST(bigmap_world_of_thin_players_seats_past_16)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 30;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        const auto match = worldMatch(t);
+        CHECK(match.at("players") == "30" && splitList(match.at("monsters")).size() == 30u && match.at("past16") == "1");
+        CHECK(splitList(match.at("names")).size() == 30u && splitList(match.at("bots")).size() == 29u);
+        const auto env = starts.wait();
+        CHECK(env.at("WOTM_PLAYERS") == "30" && env.at("WOTM_NETBOTS") == match.at("bots"));
+    }
+
+    // a member whose client does not know seats past 16, off by default, and without H1's monsters past 16: the seats stay the world's
+    TEST(bigmap_world_seats_past_16_only_when_every_member_knows_them)
+    {
+        const auto seats = [](int bigSeats, int bigMonsters, int wire) {
+            CopyStarts starts;
+            ServerConfig cfg = past16Config(starts, bigMonsters);
+            cfg.worldBigMapSeats = bigSeats;
+            RunningServer rs(cfg);
+            LineSocket t;
+            CHECK(joinWorldAt(t, cfg.port, "Tia", 2, wire, "thin=1 ram=128") == "JOINED WRLD");
+            return std::atoi(worldMatch(t).at("players").c_str());
+        };
+        CHECK(seats(30, 30, p::kWireSeatsPast16) == 30);
+        CHECK(seats(30, 30, p::kWireSeatsPast16 - 1) == ServerConfig{}.maxPlayers);   // Tia's build knows 16 seats
+        CHECK(seats(0, 30, p::kWireSeatsPast16) == ServerConfig{}.maxPlayers);        // the setting off
+        CHECK(seats(24, 30, p::kWireSeatsPast16) == 24);
+        const auto watched = [](int watcherWire) {   // with a thin watcher waiting for the start at `watcherWire`
+            CopyStarts starts;
+            ServerConfig cfg = past16Config(starts, 30);
+            cfg.worldBigMapSeats = 30;
+            cfg.worldStartWaitMs = 1500;
+            RunningServer rs(cfg);
+            LineSocket w;
+            hello(w, cfg.port, "b1", "wire=" + std::to_string(watcherWire) + " thin=1 ram=128");
+            w.sendLine("WATCH WRLD Wes");
+            CHECK(readUntil(w, "") == "JOINED WRLD");
+            LineSocket t;
+            CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+            return std::atoi(worldMatch(t).at("players").c_str());
+        };
+        CHECK(watched(p::kWireSeatsPast16) == 30);
+        CHECK(watched(p::kWireSeatsPast16 - 1) == ServerConfig{}.maxPlayers);   // the watcher's build knows 16 seats
+    }
+
+    // once a fight seats past 16, a joiner or spectator whose client does not know seats past 16 is refused (its game holds 16 seats),
+    // even one that only draws; one that knows them takes a bot's seat or watches
+    TEST(bigmap_world_seats_past_16_take_only_clients_that_know_them)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 30;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).at("players") == "30");
+        LineSocket old;
+        CHECK(joinWorldAt(old, cfg.port, "Old", 4, p::kWireSeatsPast16 - 1, "thin=1 ram=128").rfind("ERROR past16 ", 0) == 0);
+        LineSocket c;
+        CHECK(joinWorldAt(c, cfg.port, "Cy", 5, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        const auto cm = p::keyValues(p::words(readUntil(c, "MATCH")));
+        CHECK(cm.count("join") && cm.count("thin") && cm.at("players") == "30");
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWireSeatsPast16 - 1) + " thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR watch-unsupported ", 0) == 0);
+        LineSocket v;
+        hello(v, cfg.port, "b1", "wire=" + std::to_string(p::kWireSeatsPast16) + " thin=1 ram=128");
+        v.sendLine("WATCH WRLD Val");
+        CHECK(p::keyValues(p::words(readUntil(v, "MATCH"))).count("thin"));
     }
 
     // a thin player joining a fight in progress takes a bot's seat with no state: the copy is asked for none, and its seat is its own from

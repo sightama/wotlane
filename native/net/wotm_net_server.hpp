@@ -118,6 +118,10 @@ namespace wotm_net
         // only forms the fight to draw it). A player or a spectator whose game would run such a fight is refused while it lasts. 0: off
         // (the fight has worldMonsters). Needs a pinned worldBuild, as worldMonsters past 8 does
         int worldBigMapMonsters = 0;
+        // seats in such a fight (worldBigMapMonsters) whose members all know seats past 16 (proto::kWireSeatsPast16), 17 to
+        // proto::kMaxSeats and at most worldBigMapMonsters: past the world's seats, its AIs are seats too, bots a thin joiner that knows
+        // them can take. While such a fight lasts, a client that does not know them is refused. 0: off (the world's seats, maxPlayers)
+        int worldBigMapSeats = 0;
         // voice chat (wotm_net_voice.hpp): the server only relays the pages' signaling; the audio goes through a TURN relay and never peer
         // to peer, so players never see each other's addresses. With no turnSecret (the relay's use-auth-secret secret) voice is off.
         // turnUrls is the comma-separated list of turn: URLs the pages get; each VOICE on hands out a credential good for turnTtlS
@@ -421,6 +425,7 @@ namespace wotm_net
 
         struct Match
         {
+            Match() { std::fill(std::begin(sceneFrame), std::end(sceneFrame), kNoFrame); }
             int lobby = 0;
             std::vector<Slot> slots;
             std::vector<Slot> watchers;    // the spectators (Slot::watcher); one that left stays `gone` (its index tags its peer) and is reused
@@ -515,12 +520,9 @@ namespace wotm_net
             // the copy's drawing (ServerConfig::thinStream), by seat: its parts arriving, and the newest whole frame (sceneFrame
             // kNoFrame: none yet); and the seats thin spectators follow, as the copy was last told (sceneSeats, sent to the referee slot
             // sceneSeatsTo)
-            proto::SceneAssembly sceneIn[proto::kMaxPlayers];
-            uint32_t sceneFrame[proto::kMaxPlayers] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
-                                                       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
-                                                       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
-            static_assert(proto::kMaxPlayers == 16, "sceneFrame: one kNoFrame per seat");
-            std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxPlayers];
+            proto::SceneAssembly sceneIn[proto::kMaxSeats];
+            uint32_t sceneFrame[proto::kMaxSeats];   // (Match(): kNoFrame for every seat)
+            std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxSeats];
             // a copy numbers its frames of drawing by its own count from 1: one that referees after another (ServerConfig::copyRestart)
             // has them numbered from past the newest frame the last one's went out as (sceneBase, set from sceneTop), so the numbers a thin
             // client gets only grow
@@ -708,8 +710,18 @@ namespace wotm_net
         // started for ever)
         static constexpr int kCopyRestarts = 2;
         static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
-        // ServerConfig::worldBigMapMonsters for --world-bigmap-monsters: 0 (off) or 17 to 30; anything else -1, which Server::start refuses
-        static int worldBigMapMonstersFor(int asked) { return asked == 0 || (asked >= 17 && asked <= 30) ? asked : -1; }
+        // a count the flag gives as text, 0 or `low` to `high` (digits only); anything else -1, which Server::start refuses
+        static int countFor(const std::string &text, int low, int high)
+        {
+            if (text.empty() || text.size() > 3 || !std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; }))
+                return -1;
+            const int n = std::atoi(text.c_str());
+            return n == 0 || (n >= low && n <= high) ? n : -1;
+        }
+        // ServerConfig::worldBigMapMonsters for --world-bigmap-monsters: 0 (off) or 17 to 30
+        static int worldBigMapMonstersFor(const std::string &text) { return countFor(text, 17, 30); }
+        // ServerConfig::worldBigMapSeats for --world-bigmap-seats: 0 (off) or 17 to proto::kMaxSeats
+        static int worldBigMapSeatsFor(const std::string &text) { return countFor(text, 17, proto::kMaxSeats); }
         // monsters in a past-16 fight with `seats` seats: the setting, at most what the past-16 tables hold with those seats (the game's
         // players, min(seats, 4), and 26 AIs: wotm_bigfight.hpp Past16Gate::kMaxPast16Ais) and never fewer than the seats
         static int bigMapFightMonsters(int seats, int asked) { return std::max(seats, std::min(asked, std::min(seats, 4) + 26)); }
@@ -816,8 +828,9 @@ namespace wotm_net
         uint32_t watcherNeed(const Match &m, const Slot &w) const;
         // a watcher's state hash against the frames the room agreed on: one that differs is told (Desync) and dropped, the room untouched
         void checkWatcher(Match &m, size_t wi);
-        // peer->data of a watcher: slot index kWatcherTag + its index (Match::watchers), apart from the seats' 0 to kMaxPlayers
+        // peer->data of a watcher: slot index kWatcherTag + its index (Match::watchers), apart from the seats' 0 to kMaxSeats
         static constexpr int kWatcherTag = 32;
+        static_assert(kWatcherTag >= proto::kMaxSeats, "a seat's tag stays below the watchers'");
         // the Slot a match connection belongs to (a seat or a watcher), or null
         Slot *receiverOf(Match &m, int slot);
         // ---- the server's own copy of a world fight (docs/investigacoes/2026-12-05/server-sim) ----
@@ -983,6 +996,11 @@ namespace wotm_net
         void onProposals(Match &m, int si, const proto::InputRun &own);
         // what a member is told it may stop resending (Inputs.ackOwn): its proposals received, or in lockstep its inputs received
         static uint32_t ownAck(const Match &m, size_t slot);
+        // the wire level a client needs to join or watch a fight past 16 monsters: kWirePast16, and kWireSeatsPast16 once it seats past 16
+        static int past16Wire(const Match &m)
+        {
+            return m.slots.size() > static_cast<size_t>(proto::kMaxPlayers) ? proto::kWireSeatsPast16 : proto::kWirePast16;
+        }
         void sendInputs(Match &m, int slot);
         // the first frame of player q's inputs not to send to `slot`: what has arrived, and of its own seat only what came before its
         // own inputs (a joiner's seat before its takeover: the bot's)
