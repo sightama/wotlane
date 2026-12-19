@@ -2544,7 +2544,6 @@ namespace
 
     std::atomic<const char *> g_testName{""};   // the test running now (main), for the stall line
 
-
     // The time this test process could not run: a thread wakes every kTickMs and counts, of each wake more than kLateMs late, the time
     // past its tick. A stall of a second or more is said with the test it hit (STALL lines), so a flake on a loaded machine shows it
     class StallClock
@@ -2644,8 +2643,9 @@ namespace
     }
 
     // MatchClient::waitStarted for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no start missing.
-    // A wait that ends with the client past joining (running, rejected, failed) returns then
-    bool waitStartedRunning(MatchClient &client, int ms)
+    // A wait that ends with the client past joining (running, rejected, failed) returns then. `expected`: a start the test needs, so one
+    // that does not come prints the client's status and message (a test that expects a refusal passes false)
+    bool waitStartedRunning(MatchClient &client, int ms, bool expected = true)
     {
         const RunDeadline until(ms);
         for (;;)
@@ -2655,7 +2655,8 @@ namespace
             const Status st = client.status();
             if ((st != Status::Connecting && st != Status::Waiting) || until.passed())
             {
-                std::printf("  the client did not start: status %d, \"%s\"\n", static_cast<int>(st), client.message().c_str());
+                if (expected)
+                    std::printf("  the client did not start: status %d, \"%s\"\n", static_cast<int>(st), client.message().c_str());
                 return false;
             }
         }
@@ -4261,7 +4262,7 @@ namespace
         Member fake;
         fake.match["token"] = "0000000000000000";
         CHECK(bad.start(clientFor(cfg.port, fake), err));
-        CHECK(!waitStartedRunning(bad, 1500) && bad.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(bad, 1500, false) && bad.status() == Status::Rejected);
         CHECK(bad.message().find("token") != std::string::npos);
 
         MatchClient a, b;
@@ -4272,7 +4273,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(a.status() == Status::Waiting);
         CHECK(b.start(clientFor(cfg.port, *ms[1], "cfgB"), err));
-        CHECK(!waitStartedRunning(b, 1500) && b.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(b, 1500, false) && b.status() == Status::Rejected);
         CHECK(b.message().find("configuration") != std::string::npos);
 
         // the same settings with other mods: the refusal says the mods differ
@@ -4284,7 +4285,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(c.status() == Status::Waiting);
         CHECK(d.start(clientFor(cfg.port, *ms2[1], "1111:bbbb"), err));
-        CHECK(!waitStartedRunning(d, 1500) && d.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(d, 1500, false) && d.status() == Status::Rejected);
         CHECK(d.message().find("game configuration differs from the others: the mods (creations) differ") != std::string::npos);
     }
 
@@ -4304,8 +4305,8 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(a.status() == Status::Waiting);
         CHECK(b.start(clientFor(cfg.port, *ms[1], "1111:bbbb"), err));
-        CHECK(!waitStartedRunning(b, 1500) && b.status() == Status::Rejected);
-        CHECK(!waitStartedRunning(a, 3000));   // past the join timeout
+        CHECK(!waitStartedRunning(b, 1500, false) && b.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(a, 3000, false));   // past the join timeout
         CHECK(a.status() == Status::Rejected);
         CHECK(a.message().find("Bia") != std::string::npos);
         CHECK(a.message().find("the mods (creations) differ") != std::string::npos);
@@ -10055,7 +10056,7 @@ namespace
         c->state.assign(50000, 0x5A);
         std::string err;
         CHECK(c->client.start(cc, err));
-        const bool started = waitStartedRunning(c->client, 5000);
+        const bool started = waitStartedRunning(c->client, 5000, config == "cfg");
         CHECK(started || config != "cfg");   // another configuration may be refused before the fight starts
         if (started)
             c->play();
