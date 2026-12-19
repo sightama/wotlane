@@ -48,6 +48,13 @@ namespace wotm_netstatus
         std::lock_guard<std::mutex> lk(g_mx);
         return g_message;
     }
+    // clears the line only while it is still `m` (another's line, set since, stays)
+    inline void clearMessage(const std::string &m)
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        if (g_message == m)
+            g_message.clear();
+    }
     inline void setNames(const std::vector<std::string> &names)
     {
         std::lock_guard<std::mutex> lk(g_mx);

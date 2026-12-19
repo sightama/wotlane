@@ -14800,6 +14800,18 @@ TEST(hudedge_bar_view_reaches_seats_9_to_16)
     CHECK(wotm::hudedge::barView(wotm_netstatus::localViewOf("16")) == wotm_netstatus::localViewOf("16"));
 }
 
+// a line clears only while it is still the one the caller set: another's (a stream-first "catching up") stays
+TEST(netstatus_clears_a_message_only_while_it_is_that_one)
+{
+    wotm_netstatus::setMessage("Reconnecting to the server's drawing");
+    wotm_netstatus::clearMessage("Reconnecting to the server's drawing");
+    CHECK(wotm_netstatus::message().empty());
+    wotm_netstatus::setMessage("Catching up with the fight");
+    wotm_netstatus::clearMessage("Reconnecting to the server's drawing");
+    CHECK(wotm_netstatus::message() == "Catching up with the fight");
+    wotm_netstatus::setMessage("");
+}
+
 TEST(netstatus_local_view_reaches_seats_9_to_16)
 {
     CHECK(wotm_netstatus::localViewOf(nullptr) == -1);
