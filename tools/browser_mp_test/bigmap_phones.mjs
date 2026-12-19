@@ -7,11 +7,14 @@ import os from 'node:os';
 import { REPO } from './lib/infra.mjs';
 import { judgeJoin } from './lib/bigmap.mjs';
 
+// Android views run in the installed Chrome (its GPU): Playwright's Chromium draws in software, which the page refuses big maps for anyway
 const VIEWS = [
   { name: 'iphone', args: ['--browser', 'webkit', '--phone'], expect: 'refused', what: 'iPhone 13 sideways, WebKit' },
-  { name: 'android', args: ['--browser', 'chromium', '--phone'], expect: 'refused', what: 'Android phone, Chromium mobile emulation' },
+  { name: 'android', args: ['--browser', 'chrome', '--phone'], expect: 'refused', what: 'Android phone, Chrome mobile emulation' },
   { name: 'iphone-size', args: ['--browser', 'webkit', '--phone-size'], expect: 'joined', what: "an iPhone's screen, no phone signals, WebKit" },
-  { name: 'android-size', args: ['--browser', 'chrome', '--phone-size'], expect: 'joined', what: "an Android phone's screen, no phone signals, the installed Chrome (GPU)" },
+  { name: 'android-size', args: ['--browser', 'chrome', '--phone-size'], expect: 'joined', what: "an Android phone's screen, no phone signals, Chrome" },
+  { name: 'iphone-flag', args: ['--browser', 'webkit', '--phone', '--bigmap-phone'], expect: 'joined', what: 'iPhone 13 sideways, WebKit, WOTM_BIGMAP_PHONE=1' },
+  { name: 'android-flag', args: ['--browser', 'chrome', '--phone', '--bigmap-phone'], expect: 'joined', what: 'Android phone, Chrome mobile emulation, WOTM_BIGMAP_PHONE=1' },
 ];
 const USAGE = `usage: node tools/browser_mp_test/bigmap_phones.mjs --mods <folder> [--site <dist>] [--seconds S] [--only a,b] [--out <folder>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (e.g. a copy of mods/_bigmap_trial without the _)
@@ -22,7 +25,8 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_phones.mjs --mods <folde
 Each view is one bigmap_join.mjs run (its own wotm_server --world on a big-map city, the 128 MB copy and N1, a native thin player that
 starts the fight), joined the page's default way (on a big map the server seats a page as a thin player):
 ${VIEWS.map((v) => `  ${v.name.padEnd(13)} ${v.what}: must be ${v.expect}`).join('\n')}
-A phone is refused (web/lobby.js bigMapBlock keeps it to the 64 MB build); a phone's screen alone stands in for a phone-class device the
+A phone is refused (web/lobby.js bigMapBlock keeps it to the 64 MB build) unless its page has WOTM_BIGMAP_PHONE=1 (off by default), which
+lets it draw the copy's stream (the server lets a 30 Hz device onto a big map only so); a phone's screen alone stands in for a phone-class device the
 gate let in. Prints first frame, the thin seat rate, the stream's kbit/s, the page's wasm memory, the browser's resident memory (not
 for WebKit, whose processes run outside the tree) and console errors. Exit 1 when a view fails. Run it under heavy-run.`;
 

@@ -24,6 +24,7 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder>
              Playwright's iPhone 13 held sideways: what web/lobby.js phoneDevice reads, so the RAM gate (helloRam) keeps it to the 64 MB
              build and the big map refuses it (reported as refused)
   --phone-size  that phone's screen with no phone signals: how a phone-class device the gate lets in draws
+  --bigmap-phone  the page is opened with WOTM_BIGMAP_PHONE=1: a phone may load big maps, to draw the copy's stream only (web/lobby.js)
   --cpu-throttle N  (chrome, chromium) CDP slows the page's main thread N times (its workers keep their speed)
   --device-memory GB  what navigator.deviceMemory says (Chrome reports 0.25 to 8; the gate refuses under 4)
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, bots, the server clock and the thin stream, its copy the 128 MB
@@ -39,7 +40,7 @@ P1, one headless muted page of the --big site, joins it as --join says and is me
 Prints one summary line and writes --json. Run it under heavy-run; headless and muted.`;
 
 function args() {
-  const o = { site: '', mods: '', join: '', browser: 'chrome', seconds: 90, out: '', json: '', server: '', phone: false, phoneSize: false, cpuThrottle: 1, deviceMemory: 0 };
+  const o = { site: '', mods: '', join: '', browser: 'chrome', seconds: 90, out: '', json: '', server: '', phone: false, phoneSize: false, bigmapPhone: false, cpuThrottle: 1, deviceMemory: 0 };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -54,6 +55,7 @@ function args() {
     else if (k === '--json') o.json = resolve(v());
     else if (k === '--phone') o.phone = true;
     else if (k === '--phone-size') o.phoneSize = true;
+    else if (k === '--bigmap-phone') o.bigmapPhone = true;
     else if (k === '--cpu-throttle') o.cpuThrottle = Number(v());
     else if (k === '--device-memory') o.deviceMemory = Number(v());
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
@@ -159,7 +161,7 @@ const thinKbit = (text) => [...text.matchAll(/\[thin\] frame \d+: 300 frames dra
 
 let browser, profile = '';
 const consoleErrors = [];
-const result = { join: o.join, browser: o.browser, device: { phone: o.phone, phoneSize: o.phoneSize, cpuThrottle: o.cpuThrottle, deviceMemory: o.deviceMemory } };
+const result = { join: o.join, browser: o.browser, device: { phone: o.phone, phoneSize: o.phoneSize, bigmapPhone: o.bigmapPhone, cpuThrottle: o.cpuThrottle, deviceMemory: o.deviceMemory } };
 let failed = '';
 try {
   if (!(await startNative())) throw new Error('N1 got no big-map fight');
@@ -185,7 +187,7 @@ try {
     await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.cpuThrottle });
   const log = async () => (await page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '')) || '';
   const pageText = async () => (await page.evaluate(() => document.body.innerText).catch(() => '')) || '';
-  await page.goto(`http://127.0.0.1:${local.webPort}/?world=1${o.join === 'thin' ? '&thin=1' : ''}&server=ws://127.0.0.1:${local.wsPort}`, { timeout: 120000 });
+  await page.goto(`http://127.0.0.1:${local.webPort}/?world=1${o.join === 'thin' ? '&thin=1' : ''}${o.bigmapPhone ? '&WOTM_BIGMAP_PHONE=1' : ''}&server=ws://127.0.0.1:${local.wsPort}`, { timeout: 120000 });
   await page.fill('#name', 'P1');
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 90000 });
   await page.selectOption('#monster', '3');
