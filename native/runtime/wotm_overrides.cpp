@@ -50,6 +50,7 @@
 #include "wotm_matchresult.hpp"       // the kills and deaths the page reads (wotm_world.inc publishes them)
 #include "wotm_netstatus.h"          // on-screen network message and disabled debug keys (wotm_live.inc)
 #include "wotm_latency.hpp"          // input latency probes for the page's diagnostics report (wotm_sync.inc, wotm_live.inc)
+#include "wotm_threadclass.hpp"      // the game thread's scheduling class and CPU time (wotm_sync.inc headlessProgress, the [field] line)
 #include "wotm_keylatch.hpp"         // pad presses during an online wait reach the samples (wotm_sync.inc)
 #include "wotm_rollback.hpp"         // snapshots of the game state and the synctest schedule (wotm_rollback.inc)
 #include "wotm_memhash.hpp"          // the desync check's block hashes (wotm_sync.inc netHash)
@@ -1249,7 +1250,9 @@ namespace
         static uint32_t lastTics = 0;
         const uint32_t tics = g_nativeTimer ? gameTics() : READ32(0x6F8DC4u);
         static double lastCpuMs = 0.0;   // EE thread CPU (user + kernel): a slow frame with little CPU = blocked outside idle
-        const double cpuMs = wotmThreadCpuMs();
+        double cpuMs = wotm::threadclass::threadCpuMs();   // POSIX; Windows has its own (ps2_hostprof.cpp)
+        if (cpuMs == 0.0)
+            cpuMs = wotmThreadCpuMs();
         // the line in a single write: stderr is unbuffered, and each fprintf would be a system call on the EE thread
         char line[512];
         int len = 0;
@@ -3606,6 +3609,24 @@ void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t
         wotm_sync::g_net->sendScene(frame, bytes, seat);
 }
 uint32_t wotmNetSceneSeats() { return wotm_sync::g_net ? wotm_sync::g_net->sceneSeats() : 0u; }
+// Since the last report: the frames of drawing handed to the match connection and the ones a newer frame of their seat replaced before
+// the link sent them (thin clients never got those), with the link's own numbers now
+void wotmNetSceneLinkReport()
+{
+    if (!wotm_sync::g_net)
+        return;
+    static wotm_net::MatchClient::SceneOut last;
+    const wotm_net::MatchClient::SceneOut now = wotm_sync::g_net->sceneOut();
+    const wotm_net::Transport::LinkStats l = wotm_sync::g_net->linkStats();
+    const uint64_t queued = now.queued - last.queued, replaced = now.replaced - last.replaced;
+    last = now;
+    std::fprintf(stderr, "[thin] link: %llu frames handed over, %llu replaced before they left (%.1f%%)", static_cast<unsigned long long>(queued),
+                 static_cast<unsigned long long>(replaced), queued ? 100.0 * double(replaced) / double(queued) : 0.0);
+    if (l.ok)
+        std::fprintf(stderr, "; round trip %u ms (variance %u), throttle %u/32, loss %u per mille, %u KB in transit", l.rttMs, l.rttVarMs,
+                     l.throttle, l.lossPerMille, l.inTransitBytes / 1024u);
+    std::fprintf(stderr, "\n");
+}
 // A thin player's samples as it sent them (the net frame each fills, oldest first): its local camera turns by the ones not sealed yet
 // (wotmThinAhead), and its presses show at once (wotmThinPresses)
 constexpr size_t kThinSentKept = 64;   // more than a delay and a frame's way back

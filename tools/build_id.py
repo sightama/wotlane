@@ -62,6 +62,8 @@ PRESENTATION = (
     'native/wotm_ordered_worker.hpp',
     # the copy's chase pool: the followed chase seats collected on other threads while the game waits, never the game's state
     'native/wotm_parallel.hpp',
+    # the game thread's scheduling class on the host and its CPU time for the logs: when frames run, never what they compute
+    'native/wotm_threadclass.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',

@@ -45,6 +45,18 @@ namespace wotm_net
 
             bool drained() const override { return !peer_ || enet_list_empty(&peer_->outgoingSendReliableCommands); }
 
+            LinkStats linkStats() const override
+            {
+                LinkStats s;
+                if (!peer_)
+                    return s;
+                s.ok = true;
+                s.rttMs = peer_->roundTripTime, s.rttVarMs = peer_->roundTripTimeVariance, s.throttle = peer_->packetThrottle;
+                s.lossPerMille = static_cast<uint32_t>(uint64_t(peer_->packetLoss) * 1000u / ENET_PEER_PACKET_LOSS_SCALE);
+                s.inTransitBytes = peer_->reliableDataInTransit;
+                return s;
+            }
+
             bool poll(TransportEvent &ev, int waitMs) override
             {
                 if (!host_)

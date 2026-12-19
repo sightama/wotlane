@@ -127,6 +127,15 @@ namespace wotm_net
             uint64_t frames = 0, wireBytes = 0, refused = 0;
         };
         SceneStats sceneStats() const;
+        // the copy's side: frames of drawing handed to sendScene, and the ones a newer frame of their seat replaced before the link
+        // had sent them (its thin clients never got those)
+        struct SceneOut
+        {
+            uint64_t queued = 0, replaced = 0;
+        };
+        SceneOut sceneOut() const;
+        // the link's own numbers as the network thread last saw them (Transport::LinkStats; ok false before it runs)
+        Transport::LinkStats linkStats() const;
         // waits for the server to acknowledge every local input already sent
         bool waitAcked(int ms);
         uint32_t dropFrame(int player) const;   // 0xFFFFFFFF if not dropped
@@ -221,6 +230,8 @@ namespace wotm_net
         // by seat, the newest frame of the copy's drawing not sent yet, in parts (sent once the frames before have left:
         // Transport::drained); and the seats thin spectators follow, as the server says
         std::map<uint8_t, std::vector<std::vector<uint8_t>>> sceneQueue_;
+        SceneOut sceneOut_;
+        Transport::LinkStats linkStats_;   // sampled by the network thread
         uint32_t sceneSeats_ = 0;
         // the copy's drawing arriving (a thin spectator): its parts put together, every frame unpacked against the one before (so none
         // can be skipped), the newest kept for takeScene

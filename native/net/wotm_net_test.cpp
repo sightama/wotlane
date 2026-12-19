@@ -2406,6 +2406,21 @@ namespace
 
     // the stream to a thin spectator: the first frame alone, then each against the one before, back byte for byte; a frame against the
     // one before is far smaller than alone
+    // The copy's frames of drawing wait per seat until the link has sent the ones before; a newer frame of a seat replaces one not sent
+    // yet. sceneOut counts both, so a copy whose link falls behind says how many frames its thin clients never got
+    TEST(match_client_counts_scene_frames_replaced_before_they_left)
+    {
+        wotm_net::MatchClient c;   // not started: nothing leaves
+        const std::vector<uint8_t> frame(100, 1);
+        CHECK(c.sceneOut().queued == 0 && c.sceneOut().replaced == 0);
+        c.sendScene(1, frame, 2);
+        c.sendScene(2, frame, 2);   // seat 2's frame 1 had not left
+        c.sendScene(2, frame, 3);
+        const wotm_net::MatchClient::SceneOut o = c.sceneOut();
+        CHECK(o.queued == 3 && o.replaced == 1);
+        CHECK(!c.linkStats().ok);   // no link yet: nothing to say
+    }
+
     TEST(scenezip_packs_each_frame_against_the_one_before)
     {
         wotm_net::scenezip::Packer pack;

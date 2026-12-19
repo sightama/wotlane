@@ -33,6 +33,14 @@ namespace wotm_net
         virtual uint32_t rttMs() const = 0;
         // nothing sent reliably waits to leave (a sender of big messages sends the next only then); a transport that cannot tell: true
         virtual bool drained() const { return true; }
+        // what the link says of itself now (ENet: its round trip and the variance, its packet throttle out of 32, packets lost per
+        // thousand, reliable bytes sent and not acknowledged); a transport that cannot tell: ok false
+        struct LinkStats
+        {
+            bool ok = false;
+            uint32_t rttMs = 0, rttVarMs = 0, throttle = 0, lossPerMille = 0, inTransitBytes = 0;
+        };
+        virtual LinkStats linkStats() const { return {}; }
         // leaves politely (the server sees the player go at once) and frees everything
         virtual void close() = 0;
     };

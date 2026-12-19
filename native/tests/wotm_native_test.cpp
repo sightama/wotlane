@@ -60,6 +60,7 @@
 #include "wotm_soundstream.hpp"
 #include "wotm_ordered_worker.hpp"
 #include "wotm_parallel.hpp"
+#include "wotm_threadclass.hpp"
 #include "wotm_aoi.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
@@ -15105,6 +15106,27 @@ TEST(parallel_for_default_threads)
     CHECK(wotm::ParallelFor::defaultThreads(3, true) == 2 && wotm::ParallelFor::defaultThreads(4, true) == 3);
     CHECK(wotm::ParallelFor::defaultThreads(10, true) == 4);
     CHECK(wotm::ParallelFor::defaultThreads(10, false) == 0 && wotm::ParallelFor::defaultThreads(0, true) == 0);
+}
+
+// WOTM_GAME_THREAD=interactive asks the host to schedule the game thread in its interactive class; anything else leaves it alone.
+// threadCpuMs is the calling thread's own CPU time: it grows with work done on the thread and not with time spent asleep
+TEST(threadclass_reads_its_switch_and_the_thread_s_cpu_time)
+{
+    namespace tc = wotm::threadclass;
+    CHECK(tc::wantFrom(nullptr) == tc::Want::Default && tc::wantFrom("") == tc::Want::Default && tc::wantFrom("1") == tc::Want::Default);
+    CHECK(tc::wantFrom("interactive") == tc::Want::Interactive);
+    CHECK(tc::apply(tc::Want::Default) == nullptr);   // nothing asked, nothing to say
+    const double t0 = tc::threadCpuMs();
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const double slept = tc::threadCpuMs() - t0;
+    volatile double x = 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
+    while (std::chrono::steady_clock::now() < until)
+        x = x + 1.0;
+    const double busy = tc::threadCpuMs() - t0 - slept;
+#ifndef _WIN32
+    CHECK(slept < 10.0 && busy > 15.0);
+#endif
 }
 
 // Every job handed over runs once, in order, on the worker's thread; when finish() returns all of them have run and it is joined

@@ -18,6 +18,7 @@
 // the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
 void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat);   // a frame drawn for that seat's view
 uint32_t wotmNetSceneSeats();            // the copy: the seats thin spectators follow (bit n: seat n), as the server says
+void wotmNetSceneLinkReport();           // the copy: a [thin] link line (frames replaced before they left, the link's numbers)
 void wotmThinFinish();                   // below: the recording thread sends what it holds and ends
 bool wotmThinSample();                   // wotm_overrides.cpp: a thin player's pad sample for the next sealed frame, when due
 namespace wotm_levelpatch   // wotm_levelpatch.inc (wotm_overrides.cpp): the last stage load's signature (wotm_levelsig.hpp)
@@ -1173,6 +1174,8 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
         std::fprintf(stderr, "[thin] %s: 300 frames recorded, %.1f KB a frame (largest %.1f), record %.2f ms%s",
                      streaming() ? "stream" : "round trip", bytesSum / 300.0 / 1024.0, bytesMax / 1024.0, recordMs / 300.0,
                      selftest() ? "" : "\n");
+        if (streaming())
+            wotmNetSceneLinkReport();
         if (selftest())
         {
             std::fprintf(stderr, ", play %.2f ms, %u that did not come back the same; packed %.1f KB a frame (%.2f Mbit/s at 30 a second), "

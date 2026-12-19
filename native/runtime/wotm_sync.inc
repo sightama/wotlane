@@ -1138,19 +1138,31 @@ namespace wotm_sync
     void headlessProgress(uint32_t index)
     {
         static std::chrono::steady_clock::time_point at{};
-        static double cpuAt = 0.0;
-        if (!wotmHeadless() || !g_levelLoaded || index % kHeadlessEvery != 0u)
+        static double cpuAt = 0.0, gameAt = 0.0;
+        static bool classAsked = false;
+        if (!wotmHeadless() || !g_levelLoaded)
+            return;
+        if (!classAsked)   // the game thread's scheduling class, asked once on it (WOTM_GAME_THREAD)
+        {
+            classAsked = true;
+            if (const char *how = wotm::threadclass::apply(wotm::threadclass::wantFrom(std::getenv("WOTM_GAME_THREAD"))))
+                std::fprintf(stderr, "[headless] the game thread asked for %s\n", how);
+        }
+        if (index % kHeadlessEvery != 0u)
             return;
         const auto now = std::chrono::steady_clock::now();
-        const double cpu = processCpuMs();
+        const double cpu = processCpuMs(), game = wotm::threadclass::threadCpuMs();
         if (index > 0u && at != std::chrono::steady_clock::time_point{})
         {
             const double wallMs = std::chrono::duration<double, std::milli>(now - at).count();
-            std::fprintf(stderr, "[headless] fight frame %u: %.1f frames/s, %.2f ms of process CPU per frame over the last %u\n", index,
-                         wallMs > 0.0 ? kHeadlessEvery * 1000.0 / wallMs : 0.0, (cpu - cpuAt) / kHeadlessEvery, kHeadlessEvery);
+            std::fprintf(stderr, "[headless] fight frame %u: %.1f frames/s, %.2f ms of process CPU per frame over the last %u (the game "
+                                 "thread %.2f)\n",
+                         index, wallMs > 0.0 ? kHeadlessEvery * 1000.0 / wallMs : 0.0, (cpu - cpuAt) / kHeadlessEvery, kHeadlessEvery,
+                         (game - gameAt) / kHeadlessEvery);
         }
         at = now;
         cpuAt = cpu;
+        gameAt = game;
     }
 
     // fieldCounterAtStart/fieldCounter: D_006F8DC0/D_006F8DBC; fieldsForAverage: D_006F8DE4 (fields since timerSetFrameStart)

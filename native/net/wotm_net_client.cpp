@@ -363,6 +363,7 @@ namespace wotm_net
             aways.swap(awayQueue_);
             windows.swap(windowQueue_);
             controls.swap(controlQueue_);
+            linkStats_ = net_->linkStats();
             if (net_->drained())   // the frames of drawing before have left: no queue of them builds up behind a slow server
             {
                 for (auto &seat : sceneQueue_)
@@ -667,7 +668,22 @@ namespace wotm_net
             for (const proto::ScenePart &p : proto::splitScene(frame, bytes, seat))
                 parts.push_back(proto::encode(p));
         std::lock_guard<std::mutex> lk(mu_);
-        sceneQueue_[seat] = std::move(parts);
+        std::vector<std::vector<uint8_t>> &queued = sceneQueue_[seat];
+        ++sceneOut_.queued;
+        sceneOut_.replaced += !queued.empty();
+        queued = std::move(parts);
+    }
+
+    MatchClient::SceneOut MatchClient::sceneOut() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return sceneOut_;
+    }
+
+    Transport::LinkStats MatchClient::linkStats() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return linkStats_;
     }
 
     uint32_t MatchClient::sceneSeats() const
