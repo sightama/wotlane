@@ -227,6 +227,8 @@ def main():
     ap.add_argument('--only', default='')
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--port', type=int, default=7811)
+    ap.add_argument('--server-arg', action='append', default=[],
+                    help='one more wotm_server argument for every check (repeatable), e.g. --server-arg=--server-clock')
     a = ap.parse_args()
     if a.list:
         print('\n'.join(CHECKS))
@@ -246,7 +248,9 @@ def main():
                 print(f'FAILED  setup: {e}')
                 failed.append(name)
                 continue
-        if subprocess.run([sys.executable, str(Path(__file__).with_name('net_check.py'))] + args_for(check) + ['--port', str(a.port)]).returncode != 0:
+        extra = [f'--server-arg={arg}' for arg in a.server_arg]
+        if subprocess.run([sys.executable, str(Path(__file__).with_name('net_check.py'))] + args_for(check) + ['--port', str(a.port)] +
+                          extra).returncode != 0:
             failed.append(name)
             continue
         if 'after' in check:
