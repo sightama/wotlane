@@ -191,7 +191,7 @@ try {
     check(o.native ? /^WOTM_PAST16=1$/m.test(readFileSync(n1.env, 'utf8')) : /past-16 slots armed/.test(await c1.log()),
       o.native ? "N1's MATCH says past16=1" : "C1's game forms the fight on the past-16 tables (MATCH past16=1)");
     result.monsters = o.monsters;
-    if (o.bigSeats) check(new RegExp(`match with ${o.bigSeats} player\\(s\\), stage 1,`).test(serverLog), `the fight seats ${o.bigSeats} (seats past 16)`);
+    if (o.bigSeats) check(new RegExp(`match with ${o.bigSeats} player\\(s\\) \\([^)]*\\), stage 1,`).test(serverLog), `the fight seats ${o.bigSeats} (seats past 16)`);
     result.bigSeats = o.bigSeats;
   }
 
