@@ -89,8 +89,10 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
   once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces; the
   game's boot asks again at once for what is still missing. A fight of 3 fighters or more (a world fight) loads the low resolution
-  sound banks (`SND/*_LS.BNK`, `many` in `match_chunks.json`) in place of the 2-fighter `_S` ones (so its prefetch leaves out a monster's
-  `few`: the chunks that only its `SND/<MONSTER>_S.BNK` covers, unless another list of the match has them), and the stage's music (`music`: the
+  sound banks (`SND/*_LS.BNK` whose names the game's ELF holds, `many` in `match_chunks.json`; the disc's `3MILE_LS` and `GENMN_LS` are
+  loaded by nothing) in place of the 2-fighter `_S` ones, but for the first fighter of exactly 3 (`SoundManager::loadRTSoundBanks`), so its
+  prefetch leaves out the other fighters' `few`: the chunks that only their monster's `SND/<MONSTER>_S.BNK` covers, unless another list of
+  the match has them; and it loads the stage's music (`music`: the
   stage chunks that only `VAG/*.VPK` streams of 2 MiB or more cover) once the stage is on screen; the music's header sectors are read
   during the load, on demand (prefetched, a header would make the whole stream load at once, beside the load). The boot's prefetch is
   what the load reads: the banks in, the music out, so the music's download does not share the line with the load; the range disc reads
@@ -104,7 +106,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   request while the main thread waits on one). `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
   in both seats on stage 1, one per stage) then `python3 tools/web_match_chunks.py <data>/game.iso runtime/match_logs`: a file read in
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
-  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name; `music` and `many` come from the disc's directory alone (`--disc-lists` adds
+  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name; `music` and `many` come from the disc alone, its directory and the bank names in its ELF (`--disc-lists` adds
   them to an existing file without logs). A map of the player's own (a map id as the stage) prefetches its monsters
   only. Once the boot's chunks and the wasm are in, `web/game_prefetch.js` fetches the rest of the game in the background: every chunk
   of `match_chunks.json` (every stage, every monster with all its costumes, the banks of fights of 3 or more) and the boot's, about 270 MiB, two 2 MiB runs at a time

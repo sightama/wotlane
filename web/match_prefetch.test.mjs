@@ -169,11 +169,20 @@ test('a fight of 3 fighters or more also needs the low resolution sound banks, w
 });
 
 
-test('a fight of 3 fighters or more leaves out the chunks only a monster\'s sound bank of fights of 2 covers, unless another list has them', () => {
+test('a fight of 4 fighters or more leaves out the chunks only a monster\'s sound bank of fights of 2 covers, unless another list has them', () => {
   const table = { ...TABLE, many: [5, 6], monsters: { ...TABLE.monsters, 1: { all: [20, 25, 26], few: [25, 26], costumes: TABLE.monsters[1].costumes } } };
   const two = [{ monster: 1, skin: '' }, { monster: 1, skin: '' }];
+  const goliaths = [{ monster: 13, skin: '' }, { monster: 13, skin: '' }];   // costumes 1 and 2 (no list for 2)
   assert.deepEqual(matchChunkList(table, '4', two), [12, 13, 20, 21, 22, 25, 26]);
-  assert.deepEqual(matchChunkList(table, '4', [...two, { monster: 13, skin: '' }]), [5, 6, 12, 13, 20, 21, 22, 30, 32]);
+  assert.deepEqual(matchChunkList(table, '4', [...two, ...goliaths]), [5, 6, 12, 13, 20, 21, 22, 30, 32]);
   const sharing = { ...table, stages: { ...table.stages, 4: [12, 13, 26] } };   // the stage reads a file in chunk 26 too
-  assert.deepEqual(matchChunkList(sharing, '4', [...two, { monster: 13, skin: '' }]), [5, 6, 12, 13, 20, 21, 22, 26, 30, 32]);
+  assert.deepEqual(matchChunkList(sharing, '4', [...two, ...goliaths]), [5, 6, 12, 13, 20, 21, 22, 26, 30, 32]);
+});
+
+test('in a fight of exactly 3 the first fighter keeps its monster\'s 2-fighter bank (SoundManager::loadRTSoundBanks), the others do not', () => {
+  const table = { ...TABLE, many: [5], monsters: { 1: { all: [20, 25], few: [25], costumes: [[21], [22]] }, 13: { all: [30, 35], few: [35], costumes: [[31], [32]] } } };
+  const ape = { monster: 1, skin: '' }, goliath = { monster: 13, skin: '' };
+  assert.deepEqual(matchChunkList(table, '4', [ape, goliath, goliath]), [5, 12, 13, 20, 21, 25, 30, 32]);   // Goliath 1 and 2: costumes 1, 2
+  assert.deepEqual(matchChunkList(table, '4', [goliath, ape, ape]), [5, 12, 13, 20, 21, 22, 30, 32, 35]);
+  assert.deepEqual(matchChunkList(table, '4', [ape, goliath, goliath, ape]), [5, 12, 13, 20, 21, 22, 30, 32]);   // 4: every bank low resolution
 });

@@ -15,6 +15,7 @@ FIGHT = re.compile(r'\[match\] 1: monster (.*), stage (\d+)')
 LOADED = 'ready: stage on screen'
 COSTUME = re.compile(r'^((?:MON|RST)/[A-Z]+)(\d)(\..*)$')   # MON/LIZARD0.NGP, RST/LIZARD0.AIC: one costume's file
 FEW_BANK = re.compile(r'^SND/[A-Z0-9]+_S\.BNK$')   # SND/LIZARD_S.BNK: a sound bank of fights of 2 (SND/LIZRD_LS.BNK for 3 or more)
+BANK_IN_CODE = re.compile(rb'([A-Za-z0-9]+_l?s\.bnk)', re.IGNORECASE)   # "Lizrd_ls.bnk" in SoundManager's code
 
 
 def iso_files(iso):
@@ -97,9 +98,23 @@ def music_chunks(chunks, files):
     return out
 
 
-def table(monster_logs, stage_logs, files):
+def banks_in_code(code):
+    """The sound banks (SND/<NAME>_S.BNK and _LS.BNK) whose file names the game's code (SCUS_971.97's bytes) holds: the ones it can load."""
+    return {'SND/' + m.decode('ascii').upper() for m in BANK_IN_CODE.findall(code)}
+
+
+def read_file(iso, files, name):
+    """The bytes of the ISO's file `name`."""
+    lsn, size = next((lsn, size) for lsn, size, n in files if n == name)
+    with open(iso, 'rb') as f:
+        f.seek(lsn * SECTOR)
+        return f.read(size)
+
+
+def table(monster_logs, stage_logs, files, code):
     """match_chunks.json's content. `monster_logs`: one fight per monster with only that monster in it, all on one stage (what every
-    one of them reads is the stage's, not a monster's); `stage_logs`: one fight per stage, with monsters that have a monster log."""
+    one of them reads is the stage's, not a monster's); `stage_logs`: one fight per stage, with monsters that have a monster log;
+    `code`: the game's ELF (with_disc_lists)."""
     names = {name for _, _, name in files}
     runs = {}
     for log in monster_logs:
@@ -132,15 +147,17 @@ def table(monster_logs, stage_logs, files):
         if missing:
             raise ValueError(f'stage {stage}: no monster log for {missing}')
         stages[str(stage)] = chunks_of(fight_files(log, files) - set().union(*(owned[m] for m in players)), files)
-    return with_disc_lists({'stages': stages, 'monsters': monsters}, files)
+    return with_disc_lists({'stages': stages, 'monsters': monsters}, files, code)
 
 
-def with_disc_lists(t, files):
+def with_disc_lists(t, files, code):
     """`t` with what the disc's directory tells: 'music', each stage's music chunks (music_chunks), which its list keeps as well (the
     whole-game prefetch wants them), and 'many', the chunks of the low resolution sound banks (SND/*_LS.BNK) that fights of 3 fighters
-    or more load in place of the _S ones (native/runtime/wotm_snd.inc): the monster runs, of one monster in both seats, never read them."""
+    or more load in place of the _S ones (native/runtime/wotm_snd.inc): the monster runs, of one monster in both seats, never read them.
+    Only the banks the game's code names (`code`, SCUS_971.97): the disc has _LS banks that nothing loads (3MILE_LS, GENMN_LS)."""
     music = {stage: music_chunks(chunks, files) for stage, chunks in t['stages'].items()}
-    many = chunks_of([name for _, _, name in files if name.startswith('SND/') and name.endswith('_LS.BNK')], files)
+    loads = banks_in_code(code)
+    many = chunks_of([name for _, _, name in files if name.startswith('SND/') and name.endswith('_LS.BNK') and name in loads], files)
     return {**t, 'music': {stage: chunks for stage, chunks in music.items() if chunks}, 'many': many}
 
 
@@ -153,15 +170,16 @@ def main():
     ap.add_argument('--out', default=str(Path(__file__).resolve().parent.parent / 'web' / 'match_chunks.json'))
     a = ap.parse_args()
     files = iso_files(a.iso)
+    code = read_file(a.iso, files, 'SCUS_971.97')
     if a.disc_lists:
-        t = with_disc_lists(json.loads(Path(a.out).read_text()), files)
+        t = with_disc_lists(json.loads(Path(a.out).read_text()), files, code)
         Path(a.out).write_text(json.dumps(t, separators=(',', ':')) + '\n')
         print(f"{a.out}: music for {len(t['music'])} stages, {len(t['many'])} chunks for fights of 3 or more")
         return
     if not a.logs:
         ap.error('logs is needed unless --disc-lists')
     read = lambda pattern: [p.read_text(errors='replace').splitlines() for p in sorted(Path(a.logs).glob(pattern))]
-    t = table(read('monster-*.log'), read('stage-*.log'), files)
+    t = table(read('monster-*.log'), read('stage-*.log'), files, code)
     if not t['stages'] or not t['monsters']:
         sys.exit(f'{a.logs}: needs monster-<n>.log and stage-<n>.log files')
     Path(a.out).write_text(json.dumps(t, separators=(',', ':')) + '\n')
