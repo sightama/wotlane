@@ -5526,6 +5526,9 @@ namespace wotm_net
         // clockGraceMs after both the frames moving and the member's own first frame; a member whose game never ran its first frame is
         // taken out clockStartTimeoutMs after the start
         const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
+        // a private match (ServerConfig::privateClock) gives a member behind clockLoadMs: a stage reloaded mid-match stops a slow device's
+        // game that long, and nobody else waits for it
+        const int behindFor = l.world ? cfg_.clockBehindMs : std::max(cfg_.clockBehindMs, cfg_.clockLoadMs);
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             Slot &s = m.slots[i];
@@ -5561,7 +5564,7 @@ namespace wotm_net
             }
             if (c.behindSince[i] == Clock::time_point{})
                 c.behindSince[i] = now;
-            if (now - c.behindSince[i] < std::chrono::milliseconds(cfg_.clockBehindMs))
+            if (now - c.behindSince[i] < std::chrono::milliseconds(behindFor))
                 continue;
             const double behindS = (c.sealed - next) * proto::frameMs(m.step) / 1000.0;
             if (demote(m, i, behindS))

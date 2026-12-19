@@ -12235,8 +12235,9 @@ namespace
         return out;
     }
 
-    // the command line's rules on the clock (Server::clockArgsError): --server-clock needs the server's copy unless --private-clock asks
-    // for it in private matches (which have no copy); --private-clock needs --server-clock
+    // the command line's rules on the clock (Server::clockArgsError): --server-clock needs the server's copy, unless --private-clock asks
+    // for it in private matches only (which have no copy): a world (--world) on the clock always needs a copy; --private-clock needs
+    // --server-clock
     TEST(private_clock_command_line_rules)
     {
         ServerConfig c;
@@ -12246,8 +12247,12 @@ namespace
         c.simExe = "wotm";
         CHECK(Server::clockArgsError(c).empty());
         c.simExe.clear(), c.privateClock = true;
-        CHECK(Server::clockArgsError(c).empty());   // the clock with no copy: private matches (and world fights, as with no copy host)
-        c.serverClock = false;
+        CHECK(Server::clockArgsError(c).empty());   // the clock with no copy, for private matches only
+        c.world = true;
+        CHECK(Server::clockArgsError(c).find("needs --sim-exe or --copy-secret-file") != std::string::npos);   // a world needs its copy
+        c.copySecret = "0123456789abcdef";
+        CHECK(Server::clockArgsError(c).empty());
+        c.copySecret.clear(), c.world = false, c.serverClock = false;
         CHECK(Server::clockArgsError(c).find("--private-clock needs --server-clock") != std::string::npos);
     }
 
@@ -12300,12 +12305,13 @@ namespace
         CHECK(!ana->failed && !bia->failed && !cy->failed);
     }
 
-    // a friend whose game stops holds nobody back, and once it is clockBehindMs behind the server's frames it is taken out (no bot takes a
-    // private seat: it plays neutral) while the others play on at the server's pace
+    // a friend whose game stops holds nobody back, and once it has been behind the server's frames for ServerConfig::clockLoadMs it is
+    // taken out (no bot takes a private seat: it plays neutral) while the others play on at the server's pace
     TEST(private_clock_member_behind_is_taken_out_and_the_match_goes_on)
     {
         ServerConfig cfg = privateClockConfig(true);
         cfg.clockBehindMs = 1000;
+        cfg.clockLoadMs = 1000;
         cfg.clockGraceMs = 0;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<Member>> lobby;
@@ -12323,6 +12329,53 @@ namespace
         CHECK(ana->inputsOf(f) == cy->inputsOf(f));
         CHECK(ana->client.status() == MatchClient::Status::Running && cy->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !cy->failed);
+    }
+
+    // a friend whose game stops for a stage reload mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART: lockstep waited for it)
+    // keeps its seat for ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile
+    TEST(private_clock_member_reloading_keeps_its_seat_for_the_load_allowance)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockBehindMs = 1000;   // the world's rule would take it out about 2 s into the stop
+        cfg.clockLoadMs = 6000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        bia->halt();   // its game loads; its connection stays
+        std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+        CHECK(bia->client.status() == MatchClient::Status::Running);
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(1);   // loaded: it runs the frames sealed meanwhile
+        bia->play();
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
+        const uint32_t f = std::min({ana->frame.load(), bia->frame.load(), cy->frame.load()}) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == cy->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // the world keeps its rule: a member whose game stops that long is taken out after clockBehindMs (a bot takes its seat)
+    TEST(private_clock_load_allowance_is_for_private_matches_only)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.privateClock = true;
+        cfg.clockBehindMs = 1000;
+        cfg.clockLoadMs = 6000;
+        cfg.clockGraceMs = 0;
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ms[0]->frame > 60 && ms[1]->frame > 60; }, 10000));
+        ms[1]->halt();
+        CHECK(waitFor([&] { return ms[1]->client.status() == MatchClient::Status::Rejected; }, 4500));
+        CHECK(!ms[0]->failed);
     }
 
     // a member whose build is older than the clock (below proto::kWireClock) keeps the private match in lockstep, as in the world

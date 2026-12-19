@@ -204,6 +204,10 @@ namespace wotm_net
         // --private-clock: with serverClock, a private lobby's match runs on the clock too (its members all at proto::kWireClock), so one
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
         bool privateClock = false;
+        // on the private clock, how long a member may stay behind the server's frames before it is taken out, in place of clockBehindMs:
+        // a stage reloaded mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART) stops a slow device's game that long, and lockstep
+        // waited for it; a private seat has no bot to take it, so the member behind slows nobody else
+        int clockLoadMs = 20000;
         // --clock-own-start: on the clock each member starts at its own delay (clock::adviseDelay of its own round trip) instead of the
         // farthest member's, and its delay advice waits for its own first second only, not every member's (Server::pace): a far or slow
         // member's start costs the others nothing
@@ -715,8 +719,10 @@ namespace wotm_net
         {
             if (c.privateClock && !c.serverClock)
                 return "--private-clock needs --server-clock";
-            if (c.serverClock && !c.privateClock && c.simExe.empty() && c.copySecret.empty())
-                return "--server-clock needs --sim-exe or --copy-secret-file (the server's copy of the fight), or --private-clock";
+            // a world on the clock always has its copy; --private-clock asks for the clock in private matches, which have none
+            if (c.serverClock && (c.world || !c.privateClock) && c.simExe.empty() && c.copySecret.empty())
+                return c.world ? "--server-clock needs --sim-exe or --copy-secret-file (the server's copy of the world's fights)"
+                               : "--server-clock needs --sim-exe or --copy-secret-file (the server's copy of the fight), or --private-clock";
             return "";
         }
         static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
