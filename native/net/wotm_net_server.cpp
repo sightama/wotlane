@@ -125,15 +125,29 @@ namespace wotm_net
 
     void Server::log(const char *fmt, ...)
     {
-        if (!cfg_.log)
+        if (!cfg_.log && !cfg_.logSink)
             return;
         va_list ap;
         va_start(ap, fmt);
-        std::printf("[server] ");
-        std::vprintf(fmt, ap);
-        std::printf("\n");
-        std::fflush(stdout);
+        va_list again;
+        va_copy(again, ap);
+        const int n = std::vsnprintf(nullptr, 0, fmt, ap);
+        std::string line = "[server] ";
+        if (n > 0)
+        {
+            std::vector<char> text(static_cast<size_t>(n) + 1u);
+            std::vsnprintf(text.data(), text.size(), fmt, again);
+            line += text.data();
+        }
+        va_end(again);
         va_end(ap);
+        if (cfg_.log)
+        {
+            std::printf("%s\n", line.c_str());
+            std::fflush(stdout);
+        }
+        if (cfg_.logSink)
+            cfg_.logSink(line);
     }
 
     bool Server::start(std::string &err)
@@ -3020,6 +3034,8 @@ namespace wotm_net
             std::printf("[diag] %s\n", line.c_str());
             std::fflush(stdout);
         }
+        if (cfg_.logSink)
+            cfg_.logSink("[diag] " + line);
         archive_.append(file, diag::utcNow() + " " + line, fromServer);
     }
 

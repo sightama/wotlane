@@ -36,6 +36,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -2343,6 +2344,44 @@ namespace
 
     uint16_t g_nextPort = 27770;
 
+    // The lines the servers under test logged during the test running now (ServerConfig::logSink), kLines at most (the newest): main
+    // prints them when the test fails, so a failure on a CI runner, which runs without WOTM_NET_TEST_LOG, still says what the server did
+    class TestLog
+    {
+    public:
+        static constexpr size_t kLines = 3000;
+        static TestLog &get()
+        {
+            static TestLog t;
+            return t;
+        }
+        void add(const std::string &line)
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            lines_.push_back(line);
+            if (lines_.size() > kLines)
+                lines_.pop_front(), ++dropped_;
+        }
+        void clear()
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            lines_.clear(), dropped_ = 0;
+        }
+        void print()
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            std::printf("  the servers' log of this test (%zu line(s)%s):\n", lines_.size(),
+                        dropped_ ? (", the first " + std::to_string(dropped_) + " left out").c_str() : "");
+            for (const std::string &l : lines_)
+                std::printf("    %s\n", l.c_str());
+        }
+
+    private:
+        std::mutex mu_;
+        std::deque<std::string> lines_;
+        size_t dropped_ = 0;
+    };
+
     // server running on a thread for the duration of the test
     struct RunningServer
     {
@@ -2379,10 +2418,13 @@ namespace
                 thread.join();
         }
         ~RunningServer() { halt(); }
-        // WOTM_NET_TEST_LOG=1: the servers under test log to stdout (to see what a failing test did)
+        // WOTM_NET_TEST_LOG=1: the servers under test log to stdout (to see what a failing test did); without it their lines are kept for
+        // a failing test (TestLog)
         static ServerConfig withQuiet(ServerConfig c)
         {
             c.log = std::getenv("WOTM_NET_TEST_LOG") != nullptr;
+            if (!c.log && !c.logSink)
+                c.logSink = [](const std::string &line) { TestLog::get().add(line); };
             return c;
         }
     };
@@ -2601,8 +2643,9 @@ namespace
     }
 
     // MatchClient::waitStarted for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no start missing.
-    // A wait that ends with the client past joining (running, rejected, failed) returns then
-    bool waitStartedRunning(MatchClient &client, int ms)
+    // A wait that ends with the client past joining (running, rejected, failed) returns then. `expected`: a start the test needs, so one
+    // that does not come prints the client's status and message (a test that expects a refusal passes false)
+    bool waitStartedRunning(MatchClient &client, int ms, bool expected = true)
     {
         const RunDeadline until(ms);
         for (;;)
@@ -2611,7 +2654,11 @@ namespace
                 return true;
             const Status st = client.status();
             if ((st != Status::Connecting && st != Status::Waiting) || until.passed())
+            {
+                if (expected)
+                    std::printf("  the client did not start: status %d, \"%s\"\n", static_cast<int>(st), client.message().c_str());
                 return false;
+            }
         }
     }
 
@@ -2702,6 +2749,27 @@ namespace
         c.name = "x";
         c.clock = m.match.count("clock") != 0u && m.match.at("clock") == "1";
         return c;
+    }
+
+    // ServerConfig::logSink gets every line the server prints with ServerConfig::log, as printed, whether it prints them or not (the test
+    // harness keeps a test's and prints them when it fails)
+    TEST(server_log_sink_gets_the_lines_it_would_print)
+    {
+        std::mutex mu;
+        std::vector<std::string> lines;
+        ServerConfig cfg = testConfig();
+        cfg.log = false;
+        cfg.logSink = [&](const std::string &line) {
+            std::lock_guard<std::mutex> lk(mu);
+            lines.push_back(line);
+        };
+        Server server(cfg);
+        std::string err;
+        CHECK(server.start(err));
+        std::lock_guard<std::mutex> lk(mu);
+        CHECK(std::any_of(lines.begin(), lines.end(), [&](const std::string &l) {
+            return l.rfind("[server] listening on port " + std::to_string(cfg.port), 0) == 0;
+        }));
     }
 
     // Wire changes are additive (docs/ONLINE.md "Wire versions"): a client says its wire level in HELLO (wire=<n>, none = 0) and the
@@ -4194,7 +4262,7 @@ namespace
         Member fake;
         fake.match["token"] = "0000000000000000";
         CHECK(bad.start(clientFor(cfg.port, fake), err));
-        CHECK(!waitStartedRunning(bad, 1500) && bad.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(bad, 1500, false) && bad.status() == Status::Rejected);
         CHECK(bad.message().find("token") != std::string::npos);
 
         MatchClient a, b;
@@ -4205,7 +4273,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(a.status() == Status::Waiting);
         CHECK(b.start(clientFor(cfg.port, *ms[1], "cfgB"), err));
-        CHECK(!waitStartedRunning(b, 1500) && b.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(b, 1500, false) && b.status() == Status::Rejected);
         CHECK(b.message().find("configuration") != std::string::npos);
 
         // the same settings with other mods: the refusal says the mods differ
@@ -4217,7 +4285,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(c.status() == Status::Waiting);
         CHECK(d.start(clientFor(cfg.port, *ms2[1], "1111:bbbb"), err));
-        CHECK(!waitStartedRunning(d, 1500) && d.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(d, 1500, false) && d.status() == Status::Rejected);
         CHECK(d.message().find("game configuration differs from the others: the mods (creations) differ") != std::string::npos);
     }
 
@@ -4237,8 +4305,8 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(a.status() == Status::Waiting);
         CHECK(b.start(clientFor(cfg.port, *ms[1], "1111:bbbb"), err));
-        CHECK(!waitStartedRunning(b, 1500) && b.status() == Status::Rejected);
-        CHECK(!waitStartedRunning(a, 3000));   // past the join timeout
+        CHECK(!waitStartedRunning(b, 1500, false) && b.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(a, 3000, false));   // past the join timeout
         CHECK(a.status() == Status::Rejected);
         CHECK(a.message().find("Bia") != std::string::npos);
         CHECK(a.message().find("the mods (creations) differ") != std::string::npos);
@@ -9988,7 +10056,7 @@ namespace
         c->state.assign(50000, 0x5A);
         std::string err;
         CHECK(c->client.start(cc, err));
-        const bool started = waitStartedRunning(c->client, 5000);
+        const bool started = waitStartedRunning(c->client, 5000, config == "cfg");
         CHECK(started || config != "cfg");   // another configuration may be refused before the fight starts
         if (started)
             c->play();
@@ -16816,6 +16884,7 @@ int main(int argc, char **argv)
             continue;
         const int before = g_failures;
         g_testName = t.name;
+        TestLog::get().clear();
         try
         {
             t.run();
@@ -16825,6 +16894,8 @@ int main(int argc, char **argv)
             ++g_failures;
             std::printf("  EXCEPTION %s\n", e.what());
         }
+        if (g_failures != before)
+            TestLog::get().print();
         std::printf("%s %s\n", g_failures == before ? "ok     " : "FAILED ", t.name);
     }
     std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
