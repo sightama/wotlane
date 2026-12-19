@@ -906,7 +906,7 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR name already taken in the lobby"));
         if (!l.watch)
             return void(c.link->sendLine("ERROR watch-off the lobby's owner turned watching off"));
-        if (bigMapRefused(c, l.stage))   // a watcher loads the stage too
+        if (bigMapRefused(c, l.stage, true))   // a watcher loads the stage too
             return void(c.link->sendLine("ERROR " + wotm::worldstages::bigMapRefusal(l.stage, l.world, c.ramMb)));
         if (!l.build.empty() && l.build != c.build)   // a watcher runs the fight too
             return void(c.link->sendLine("ERROR build differs from the " + std::string(l.world ? "world's" : "lobby's") + " (" + l.build +
@@ -1927,9 +1927,17 @@ namespace wotm_net
         return {};
     }
 
-    bool Server::bigMapRefused(const Conn &c, const std::string &stage) const
+    bool Server::bigMapRefused(const Conn &c, const std::string &stage, bool watcher) const
     {
-        return wotm::worldstages::isBigMap(bigMapList_, stage) && !wotm::worldstages::playsBigMaps(c.ramMb);
+        if (!wotm::worldstages::isBigMap(bigMapList_, stage))
+            return false;
+        if (!wotm::worldstages::playsBigMaps(c.ramMb))
+            return true;
+        // a 30 Hz device (a phone whose page says ram=128 only with WOTM_BIGMAP_PHONE, web/lobby.js bigMapBlock) can't keep a big map's
+        // pace with its own game: it plays or watches one only on the copy's stream, so it is refused where it would run its game
+        const bool onStream = cfg_.thinStream && cfg_.serverClock && copyCanStart() && c.wire >= proto::kWireThinPlayer &&
+                              (c.thin || (!watcher && c.promote && c.wire >= proto::kWireStreamFirst));
+        return c.halfRate && !onStream;
     }
 
     bool Server::anyPlaysBigMaps(const Lobby &l) const

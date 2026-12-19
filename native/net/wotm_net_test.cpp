@@ -14571,6 +14571,50 @@ namespace
         CHECK(!ana->failed);
     }
 
+    // A phone (HELLO hz=30) that says it can load big maps (ram=128: a page opened with WOTM_BIGMAP_PHONE=1, web/lobby.js bigMapBlock)
+    // plays a big map only on the copy's stream, never its own game: it is let in when it asks for the stream and a copy can start
+    TEST(phone_on_the_stream_starts_thin_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";   // starts on 1, the big map
+        cfg.bigMapStages = "1";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        const auto match = worldMatch(a);
+        CHECK(match.at("bigmap") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("promote"));
+    }
+    // ...and refused, with the big-map reason, when it would run its own game: it asked for no stream, or no copy can start to draw
+    TEST(phone_that_would_run_its_own_game_is_refused_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket keeper, a;
+        CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");   // a computer that plays the big map holds the city
+        CHECK(readUntil(keeper, "SETTINGS").find("stage=1 ") != std::string::npos);
+        const std::string noStream = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 ram=128");
+        CHECK(noStream.rfind("ERROR bigmap-ram ", 0) == 0);
+
+        const fs::path dir = tempDir("bigmapphone");
+        ServerConfig hosted = hostedCopyConfig(dir);   // the copy only from a copy host: none here
+        hosted.port = static_cast<uint16_t>(cfg.port + 1);
+        hosted.serverClock = hosted.thinStream = true;
+        hosted.worldStages = "1,4";
+        hosted.bigMapStages = "1";
+        hosted.worldRotateMs = 60000;
+        RunningServer rh(hosted);
+        LineSocket k2, b;
+        CHECK(joinWorld(k2, hosted.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(readUntil(k2, "SETTINGS").find("stage=1 ") != std::string::npos);
+        const std::string noCopy = joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128");
+        CHECK(noCopy.rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
     // being sealed when it came: its inputs then start at the state's frame, so its game can run from there
     TEST(stream_first_joiner_sharing_a_transfer_gets_inputs_from_the_states_frame)
