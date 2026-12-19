@@ -14870,10 +14870,11 @@ namespace
         CHECK(waitProgressing([&] { return n >= 600; }, [&] { return n.load(); }, 1000, 60000));
         stop = true;
         steps.join();
-        const auto t0 = std::chrono::steady_clock::now();
-        CHECK(!waitProgressing([&] { return n > 600; }, [&] { return n.load(); }, 300, 60000));   // stuck: gives up after 300 ms
-        const auto took = std::chrono::steady_clock::now() - t0;
-        CHECK(took >= std::chrono::milliseconds(250) && took < std::chrono::milliseconds(5000));
+        // stuck: gives up after 300 ms of the time this process runs, as the helper counts it (a stall of the machine is not counted)
+        const int64_t t0 = StallClock::nowMs(), stalled0 = StallClock::get().stalledMs();
+        CHECK(!waitProgressing([&] { return n > 600; }, [&] { return n.load(); }, 300, 60000));
+        const int64_t took = StallClock::nowMs() - t0 - (StallClock::get().stalledMs() - stalled0);
+        CHECK(took >= 250 && took < 5000);
         CHECK(!waitProgressing([&] { return false; }, [&] { return static_cast<int>(StallClock::nowMs()); }, 1000, 300));   // the cap
     }
 
