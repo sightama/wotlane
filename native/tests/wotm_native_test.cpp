@@ -3865,6 +3865,18 @@ namespace
         CHECK(aoi::radiusFrom("1500") == 1500.f && aoi::radiusFrom("2500.5") == 2500.5f);
     }
 
+    // WOTM_THIN_AOI_BIGMAP's radius holds only while the big-map gate is on, and replaces WOTM_THIN_AOI's there; any other fight keeps
+    // WOTM_THIN_AOI's (none when unset)
+    TEST(aoi_bigmap_radius_holds_only_on_a_big_map)
+    {
+        namespace aoi = wotm::aoi;
+        CHECK(aoi::radiusFor(0.f, 1500.f, true) == 1500.f);
+        CHECK(aoi::radiusFor(0.f, 1500.f, false) == 0.f);   // a stock city in the same world: no area
+        CHECK(aoi::radiusFor(2500.f, 1500.f, true) == 1500.f && aoi::radiusFor(2500.f, 1500.f, false) == 2500.f);
+        CHECK(aoi::radiusFor(2500.f, 0.f, true) == 2500.f);  // no big-map radius: WOTM_THIN_AOI's everywhere
+        CHECK(aoi::radiusFor(0.f, 0.f, true) == 0.f);
+    }
+
     // A frame cut to its area: the world's moving things (draw items of an object, _cs), sprites, shadows (their casters with them) and
     // particle systems with no particle inside go; the stage itself (items of no object), the sky and the HUD always stay
     TEST(aoi_cuts_a_frame_to_its_area)
