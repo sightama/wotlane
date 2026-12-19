@@ -261,9 +261,13 @@ def row_text(r):
 
 
 def default_build():
-    """The wotm.buildid next to the runtime's wotm.exe (the same one the exe sends to the server)."""
+    """The wotm.buildid next to the runtime's wotm.exe (the same one the exe sends to the server). The runtime is found as the other
+    scripts find it (gamecheck.runtime_dir): WOTM_RECOMP_DIR, then .wotm_recomp_dir, then <repo>/runtime."""
     saved = REPO / '.wotm_recomp_dir'
-    runtime = Path(saved.read_text().splitlines()[0].strip()) if saved.exists() else REPO / 'runtime'
+    if os.environ.get('WOTM_RECOMP_DIR'):
+        runtime = Path(os.environ['WOTM_RECOMP_DIR'])
+    else:
+        runtime = Path(saved.read_text().splitlines()[0].strip()) if saved.exists() else REPO / 'runtime'
     f = runtime / 'build_dev' / 'ps2xRuntime' / 'wotm.buildid'
     return f.read_text().strip() if f.exists() else 'sem-buildid'
 

@@ -12226,6 +12226,198 @@ namespace
         CHECK(!ana->failed && !bia->failed);
     }
 
+    // ---- The server clock in a private lobby (ServerConfig::privateClock, #525) ----
+
+    ServerConfig privateClockConfig(bool privateClock)
+    {
+        ServerConfig c = testConfig();
+        c.serverClock = true;
+        c.privateClock = privateClock;
+        return c;
+    }
+
+    // a private lobby's match (formMatch: Ana hosts, the others join by code), its members at `wires` (none given: the current level),
+    // each a WorldMember that plays once started
+    std::vector<std::unique_ptr<WorldMember>> startPrivateMembers(const ServerConfig &cfg, const std::vector<std::string> &names,
+                                                                  std::vector<std::unique_ptr<Member>> &lobby, std::vector<int> wires = {})
+    {
+        std::vector<int> monsters;
+        std::vector<std::string> hellos;
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            monsters.push_back(i % 2 == 0 ? 3 : 2);
+            hellos.push_back("wire=" + std::to_string(i < wires.size() ? wires[i] : p::kWire));
+        }
+        lobby = formMatch(cfg.port, names, monsters, 1, "b1", 0, hellos);
+        std::vector<std::unique_ptr<WorldMember>> out;
+        for (auto &m : lobby)
+        {
+            out.push_back(std::make_unique<WorldMember>());
+            std::string err;
+            CHECK(out.back()->client.start(clientFor(cfg.port, *m), err));
+        }
+        for (auto &w : out)
+        {
+            CHECK(waitStartedRunning(w->client, 5000));
+            w->play();
+        }
+        return out;
+    }
+
+    // the command line's rules on the clock (Server::clockArgsError): --server-clock needs the server's copy, unless --private-clock asks
+    // for it in private matches only (which have no copy): a world (--world) on the clock always needs a copy; --private-clock needs
+    // --server-clock
+    TEST(private_clock_command_line_rules)
+    {
+        ServerConfig c;
+        CHECK(Server::clockArgsError(c).empty());
+        c.serverClock = true;
+        CHECK(Server::clockArgsError(c).find("needs --sim-exe or --copy-secret-file") != std::string::npos);
+        c.simExe = "wotm";
+        CHECK(Server::clockArgsError(c).empty());
+        c.simExe.clear(), c.privateClock = true;
+        CHECK(Server::clockArgsError(c).empty());   // the clock with no copy, for private matches only
+        c.world = true;
+        CHECK(Server::clockArgsError(c).find("needs --sim-exe or --copy-secret-file") != std::string::npos);   // a world needs its copy
+        c.copySecret = "0123456789abcdef";
+        CHECK(Server::clockArgsError(c).empty());
+        c.copySecret.clear(), c.world = false, c.serverClock = false;
+        CHECK(Server::clockArgsError(c).find("--private-clock needs --server-clock") != std::string::npos);
+    }
+
+    // without ServerConfig::privateClock a private match plays lockstep, with --server-clock on (the world's only)
+    TEST(private_clock_off_private_match_stays_lockstep)
+    {
+        ServerConfig cfg = privateClockConfig(false);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        CHECK(lobby[0]->match.count("clock") == 0u && lobby[1]->match.count("clock") == 0u);
+        CHECK(!ms[0]->failed && !ms[1]->failed);
+    }
+
+    // with it a private match whose members all know the clock runs on the server's frames (MATCH clock=1): a 2-player match at 60 Hz,
+    // both members on the same sealed inputs
+    TEST(private_clock_match_runs_on_the_servers_frames)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(lobby[0]->match.count("clock") && lobby[0]->match.at("clock") == "1");
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 48.0 && fps < 72.0);
+        const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed);
+    }
+
+    // a friend whose round trip climbs to 600 ms raises its own delay and nobody else's, and the others keep the server's pace (in
+    // lockstep both would get half of its round trip, and every frame would wait for its inputs)
+    TEST(private_clock_far_member_raises_nobody_elses_delay)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        rs.server.setTestRtt(600, bia->client.localPlayer());
+        CHECK(waitFor([&] { return bia->client.delayTarget() >= 10u; }, 8000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 24.0 && fps < 36.0);   // 3 players: 30 Hz
+        CHECK(ana->client.delayTarget() <= 4u && cy->client.delayTarget() <= 4u);   // their loopback path and at most the slack's 2
+        rs.server.setTestRtt(0);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // a friend whose game stops holds nobody back, and once it has been behind the server's frames for ServerConfig::clockLoadMs it is
+    // taken out (no bot takes a private seat: it plays neutral) while the others play on at the server's pace
+    TEST(private_clock_member_behind_is_taken_out_and_the_match_goes_on)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockBehindMs = 1000;
+        cfg.clockLoadMs = 1000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        bia->halt();
+        const double fps = framesPerSecond(*ana, 1000);
+        CHECK(fps > 24.0 && fps < 36.0);
+        CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 6000));
+        CHECK(bia->client.message().find("could not keep up") != std::string::npos);
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30 && cy->frame > at + 30; }));
+        const uint32_t f = std::min(ana->frame.load(), cy->frame.load()) - 10u;
+        CHECK(ana->inputsOf(f) == cy->inputsOf(f));
+        CHECK(ana->client.status() == MatchClient::Status::Running && cy->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !cy->failed);
+    }
+
+    // a friend whose game stops for a stage reload mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART: lockstep waited for it)
+    // keeps its seat for ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile
+    TEST(private_clock_member_reloading_keeps_its_seat_for_the_load_allowance)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockBehindMs = 1000;   // the world's rule would take it out about 2 s into the stop
+        cfg.clockLoadMs = 6000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        bia->halt();   // its game loads; its connection stays
+        std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+        CHECK(bia->client.status() == MatchClient::Status::Running);
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(1);   // loaded: it runs the frames sealed meanwhile
+        bia->play();
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
+        const uint32_t f = std::min({ana->frame.load(), bia->frame.load(), cy->frame.load()}) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == cy->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // the world keeps its rule: a member whose game stops that long is taken out after clockBehindMs (a bot takes its seat)
+    TEST(private_clock_load_allowance_is_for_private_matches_only)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.privateClock = true;
+        cfg.clockBehindMs = 1000;
+        cfg.clockLoadMs = 6000;
+        cfg.clockGraceMs = 0;
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ms[0]->frame > 60 && ms[1]->frame > 60; }, 10000));
+        ms[1]->halt();
+        CHECK(waitFor([&] { return ms[1]->client.status() == MatchClient::Status::Rejected; }, 4500));
+        CHECK(!ms[0]->failed);
+    }
+
+    // a member whose build is older than the clock (below proto::kWireClock) keeps the private match in lockstep, as in the world
+    TEST(private_clock_member_below_the_clock_wire_keeps_lockstep)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWire, p::kWireClock - 1});
+        CHECK(lobby[0]->match.count("clock") == 0u && lobby[1]->match.count("clock") == 0u);
+        CHECK(!ms[0]->failed && !ms[1]->failed);
+    }
+
     // a member sending the fight's state on a slow uplink sends no proposals while the state fills it (prod, 2026-12-15: a donor 7.9 s
     // behind, taken out right after sending, and the joiner refused). While its share of the state is on its way it is not counted
     // behind the clock: both donors stall 3 s (the limit is 1 s here), keep their seats, and the joiner gets the state

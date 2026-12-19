@@ -804,6 +804,15 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
 With `--server-clock`, a world fight whose members are all at wire level 6 runs on the server's frames instead of lockstep
 (`MATCH clock=1`), whether or not its copy started; otherwise that fight plays lockstep as before. Design: `docs/investigacoes/2026-12-06/server-clock/README.md`.
 
+With `--private-clock` too (`ServerConfig::privateClock`, off by default), a private lobby's match runs on the clock under the same
+rule (every member at wire level 6), so one friend's bad link raises only that friend's delay and nobody waits for its inputs. With it
+`--server-clock` needs no copy on the command line (`--sim-exe` or `--copy-secret-file`; `Server::clockArgsError`). What
+differs from a world fight: there is no copy (no referee, no demotion, no repair; a two-member desync ends the match as in lockstep), no
+bot takes a seat, so a member behind the clock is taken out only after `clockLoadMs` (20 s, in place of `clockBehindMs`: a stage
+reloaded mid-match, PLAY AGAIN, REBUILD LEVEL or the pause's RESTART, stops a slow device's game that long, and lockstep waited for it)
+and leaves its seat playing neutral, and a 2-player match seals at 60 Hz. A world (`--world`) on the clock still needs its copy on the
+command line.
+
 - **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
   member's game ran its first fight frame, that is once its first two proposals came (one with a start delay of 1), or
   `clockStartWaitMs`, 3 s, after the start without the late ones: one slow device holds nobody back. The first proposal goes out before
