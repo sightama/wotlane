@@ -313,7 +313,8 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
         if (held)
         {
             // the stream at that place of this PC's own first frame: its samples may still be loading (they fill the same buffer in
-            // place), and they are only what the stream sounds like, so they are not compared here
+            // place), and they are only what the stream sounds like, so they are not compared here. The place names the same stream
+            // on every PC: a snapshot's table has an entry per stream saved (rb::Writer::blob), whatever loads two sounds shared
             const uint32_t at = in.pod<uint32_t>();
             if (!in.ok || at >= base.blobs.size() || !base.blobs[at] || base.blobs[at]->size() != size)
                 return fail("a stream this PC's first frame doesn't hold");

@@ -1374,6 +1374,24 @@ namespace
         CHECK(!d.equal && d.piece == st.size());   // past the pieces: the shared data
     }
 
+    // The table has one entry per blob saved, whether two of them are one buffer (two sounds sharing one load) or not: its shape is
+    // the state's, the same on every PC, so equal states save the same bytes and compare equal however their loads were shared
+    TEST(rollback_blob_table_has_one_entry_per_blob_saved)
+    {
+        rb::Blob first, second;
+        rb::State st;
+        st.add({"streams", [&](rb::Writer &w) { w.blob(first); w.blob(second); }, [&](rb::Reader &r) { first = r.blob(); second = r.blob(); }});
+        first = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(1000, 9));
+        second = first;   // one shared load
+        rb::Snapshot shared, apart;
+        st.save(shared, 0);
+        CHECK(shared.blobs.size() == 2u);
+        second = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(1000, 9));   // a load each, the same samples
+        st.save(apart, 0);
+        CHECK(apart.blobs.size() == 2u && shared.bytes == apart.bytes);
+        CHECK(st.compare(shared, apart).equal);
+    }
+
     // A snapshot from code that saved more or less than it loads is refused
     TEST(rollback_load_refuses_a_snapshot_of_another_shape)
     {
@@ -1767,6 +1785,51 @@ namespace
         CHECK(joiner.stream.get() == joinerBytes.get());   // its own buffer, still loading
         std::fill(joinerBytes->begin(), joinerBytes->end(), 9);   // the loader finishes
         CHECK(joiner.sameAs(donor));
+    }
+
+    // two sounds may share one load (a stream started again while it loads) on one PC and have a load each on another: the snapshot's
+    // table has an entry per stream saved either way, so a held stream's place names the same sound on both PCs, the joiner restores
+    // each sound's own stream (no samples travel), and two donors whose loads were shared differently send the same bytes
+    TEST(dropin_state_restores_each_stream_however_each_pc_shared_its_loads)
+    {
+        struct Streams
+        {
+            rb::Blob a, b, c;
+            rb::State st;
+            Streams()
+            {
+                st.add({"streams", [this](rb::Writer &w) { w.blob(a); w.blob(b); w.blob(c); },
+                        [this](rb::Reader &r) { a = r.blob(); b = r.blob(); c = r.blob(); }});
+            }
+            void load(bool shared)   // a and b one stream (5000 bytes of 9), c another of the same size (of 4)
+            {
+                a = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, 9));
+                b = shared ? a : std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, 9));
+                c = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, 4));
+            }
+        };
+        std::vector<std::vector<uint8_t>> sent;
+        for (const bool donorShared : {false, true})
+        {
+            Streams donor, joiner;
+            donor.load(donorShared);
+            joiner.load(!donorShared);
+            rb::Snapshot donorBase, joinerBase, now;
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            donor.st.save(now, 900);
+            sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            rb::Snapshot got;
+            std::string why;
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(why.empty() && joiner.st.load(got));
+            CHECK(sent.back().size() < 600u);   // no samples travel
+            CHECK(joiner.a && joiner.b && joiner.c && (*joiner.a)[0] == 9 && (*joiner.b)[0] == 9 && (*joiner.c)[0] == 4);   // each sound's own
+            for (const rb::Blob *b : {&joiner.a, &joiner.b, &joiner.c})   // the joiner's own buffers
+                CHECK(b->get() == joinerBase.blobs[0].get() || b->get() == joinerBase.blobs[1].get() || b->get() == joinerBase.blobs[2].get());
+        }
+        CHECK(sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
     }
 
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
@@ -2987,7 +3050,7 @@ namespace
     }
 
     // A stream started again while its samples still load (a frame run again by a rollback) shares the samples being loaded: the two
-    // snapshots hold one blob, so they compare equal whatever has arrived in between
+    // sounds' entries in a snapshot are one buffer, so snapshots compare equal whatever has arrived in between
     TEST(sound_engine_stream_started_again_shares_the_samples_it_loads)
     {
         auto &e = wotm::snd::Engine::get();
@@ -3010,7 +3073,7 @@ namespace
         st.add(e.rollbackPiece());
         rb::Snapshot both;
         st.save(both, 0);
-        CHECK(both.blobs.size() == 1);
+        CHECK(both.blobs.size() == 2 && both.blobs[0] && both.blobs[0] == both.blobs[1]);
         gate = true;
         e.waitStreams();
         e.stopAll();
