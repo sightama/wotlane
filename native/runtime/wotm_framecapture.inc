@@ -697,15 +697,16 @@ static wotm::Scene &chaseScene(int k)
     static wotm::Scene s[wotm::chasecam::kSeats];   // collection only, like captureScene
     return s[std::clamp(k, 0, wotm::chasecam::kSeats - 1)];
 }
-// The threads that collect the chase seats thin spectators follow, beside the game's thread (WOTM_CHASE_THREADS, 0 to 11; default: on
-// the headless server's copy one fewer than the cores, at most 4; elsewhere none, every seat on the game's thread)
+// The threads that collect the chase seats thin spectators follow, beside the game's thread (WOTM_CHASE_THREADS, 0 to 11; default
+// wotm::ParallelFor::defaultThreads: on the headless server's copy with more than 2 cores, one fewer than the cores, at most 4; elsewhere
+// none, every seat on the game's thread). The chase scenes are made first, so they outlive the pool's threads at exit
 static wotm::ParallelFor &chasePool()
 {
     static wotm::ParallelFor pool([] {
+        chaseScene(0);
         if (const char *e = std::getenv("WOTM_CHASE_THREADS"))
             return unsigned(std::clamp(std::atoi(e), 0, wotm::chasecam::kSeats - 1));
-        const unsigned cores = std::thread::hardware_concurrency();
-        return wotmHeadless() && cores > 1 ? std::min(4u, cores - 1) : 0u;
+        return wotm::ParallelFor::defaultThreads(std::thread::hardware_concurrency(), wotmHeadless());
     }());
     return pool;
 }

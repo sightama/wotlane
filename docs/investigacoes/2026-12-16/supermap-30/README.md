@@ -186,7 +186,7 @@ Built (`native/wotm_parallel.hpp` `ParallelFor`; `wotm_framecapture.inc` `chaseP
 followed chase seats' cameras, collections and snapshots run on a pool of threads beside the game's, which waits for them; the game
 does not run meanwhile. The results are taken in seat order on the game's thread. The local player's chase seat stays on the game's
 thread, because its snapshot publishes the page's result and voice cells, which only that thread writes. The pool's default is one
-thread fewer than the cores, at most 4, on the headless copy, and none elsewhere.
+thread fewer than the cores, at most 4, on the headless copy with more than 2 cores, and none elsewhere (a 2-vCPU VM, where the copy also has its recording thread, is not measured).
 
 Measured offline (`tools/headless_cost.sh`, `build_server`, dense CENTRAL with 40 driving cars, 4 players, the copy's view
 `WOTM_LOCALPLAYER=1`, the stream on and every other seat followed `WOTM_THIN_SEATS=0xFFFE`, 90 s, each run in an exclusive slot, two
