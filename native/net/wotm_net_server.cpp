@@ -1028,6 +1028,7 @@ namespace wotm_net
         s.thin = thinPlayerFor(m, c, static_cast<size_t>(seat), true, bigMapFight(l)), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
         s.promote = s.thin && !c.thin && !bigMapFight(l);   // a stream-first joiner: thin until its game holds the sealed frames (onPromote); on a big map, for good
         s.sceneHeld = s.thin;
+        s.stateFloor = 0;
         s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
         s.repairable = c.repair;
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
@@ -1051,6 +1052,7 @@ namespace wotm_net
         s.joined = false;
         s.thin = s.promote = s.streamable = s.repairable = s.repairing = s.sceneHeld = false;
         s.promotedFrom = 0;
+        s.stateFloor = 0;
         s.demotedAt = s.promoteStateAt = s.repairedAt = s.loadBy = {};
         s.promoteStateRetries = 0;
         s.checkFrom = s.repairFrame = 0;
@@ -1329,13 +1331,19 @@ namespace wotm_net
         {
             // a stream-first joiner's game takes the state all the same: one on its way already may be of an earlier frame, so its
             // inputs start there (a new one is asked past the frame being sealed: beginTransfer leaves its start)
-            const bool shares = s.promote && m.transfer.active && !m.transfer.complete && !m.transfer.unwanted;
+            const bool atFight = s.promote && cfg_.stateAtFight;   // its state is asked once its game is at the fight (askStateAtFight)
+            const bool shares = s.promote && !atFight && m.transfer.active && !m.transfer.complete && !m.transfer.unwanted;
             const uint32_t from = shares ? std::min(m.inputs.firstMissing(), m.transfer.asked) : m.inputs.firstMissing();
             s.need.assign(m.slots.size(), from);
             s.sent = s.need;
             send(s.peer, proto::kControl, proto::encode(proto::ThinStart{from}), true);
             if (!s.promote)
                 return;
+            if (atFight)
+            {
+                s.stateFloor = from, s.stateSent = 0;
+                return;
+            }
             if (shares)
                 s.stateSent = 0;
             else
@@ -1416,12 +1424,43 @@ namespace wotm_net
     {
         std::vector<Slot *> out;
         for (Slot &s : m.slots)
-            if ((s.joiner || s.promote) && s.peer && !s.gone && !s.hasState && (!s.thin || s.promote))   // a thin player needs none
+            if ((s.joiner || s.promote) && s.peer && !s.gone && !s.hasState && (!s.thin || s.promote) && servesAtFight(m, s))   // a thin player needs none
                 out.push_back(&s);
         for (Slot &w : m.watchers)
             if (w.joiner && w.peer && !w.gone && !w.hasState)
                 out.push_back(&w);
         return out;
+    }
+
+    // ServerConfig::stateAtFight: a stream-first joiner waits for a state once its game is at the fight (its first sample), and only for
+    // one of a frame its inputs reach (the transfer on its way, or the kept one); everyone else as without it
+    bool Server::servesAtFight(const Match &m, const Slot &s) const
+    {
+        if (s.stateFloor == 0)
+            return true;
+        const Match::Transfer &t = m.transfer;
+        return !s.sceneHeld && (!(t.active || t.cached) || t.asked >= s.stateFloor);
+    }
+
+    // ServerConfig::stateAtFight: a stream-first joiner at the fight with no state shares the transfer on its way when that one is of a
+    // frame it reaches, waits for one of an earlier frame to end, and otherwise starts one (a kept state of an earlier frame goes)
+    void Server::askStateAtFight(Match &m)
+    {
+        Match::Transfer &t = m.transfer;
+        for (const Slot &s : m.slots)
+        {
+            if (s.stateFloor == 0 || !s.peer || s.gone || s.hasState || s.sceneHeld)
+                continue;
+            if (t.active)
+            {
+                if (!t.complete && t.asked >= s.stateFloor)
+                    t.unwanted = false;
+                continue;
+            }
+            if (t.cached && t.asked >= s.stateFloor)
+                continue;
+            return beginTransfer(m);
+        }
     }
 
     uint32_t Server::watcherRelayEnd(const Match &m, const Slot &w, size_t q) const
@@ -1697,10 +1736,10 @@ namespace wotm_net
     {
         Match::Transfer &t = m.transfer;
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
-        const std::vector<Slot *> waiting = stateWaiters(m);
         t.active = t.complete = t.cached = t.unwanted = t.trusted = false;
         t.bytes.clear();
         t.copies.clear();
+        const std::vector<Slot *> waiting = stateWaiters(m);
         if (waiting.empty())
         {
             t.tried.clear();
@@ -1849,6 +1888,7 @@ namespace wotm_net
 
     void Server::tickTransfer(Match &m)
     {
+        askStateAtFight(m);
         Match::Transfer &t = m.transfer;
         if (!t.active && !t.cached)
             return;

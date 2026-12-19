@@ -14488,6 +14488,78 @@ namespace
         CHECK(copy->answered >= 1 && !state.empty() && tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }
 
+    // ServerConfig::stateAtFight: a stream-first joiner's state is asked once its game is at the fight (its first sample), so the state
+    // does not share its line with the stage's load and is that much fresher when its game restores it; off, it is asked when it joins
+    TEST(state_at_fight_asks_a_stream_first_joiners_state_at_its_first_sample)
+    {
+        for (const bool atFight : {false, true})
+        {
+            CopyStarts starts;
+            ServerConfig cfg = thinPlayerConfig(starts);
+            cfg.stateAtFight = atFight;
+            RunningServer rs(cfg);
+            LineSocket a, t;
+            std::map<std::string, std::string> fight;
+            auto ana = startWorldFight(cfg, a, fight);
+            auto copy = playCopy(starts.wait());
+            CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+            ThinPlayer tia;
+            std::string err;
+            CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+                  waitStartedRunning(tia.client, 5000));
+            const uint32_t start = tia.client.firstMissing();   // its ThinStart
+            std::vector<uint8_t> state;
+            uint32_t from = 0;
+            if (atFight)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2000));   // its game loads the stage: no sample, no state asked
+                CHECK(copy->answered == 0 && !tia.client.snapshot(state, from));
+            }
+            else
+                CHECK(waitFor([&] { return copy->answered >= 1; }, 10000));   // asked at the join, before any sample
+            const uint32_t sampleAt = static_cast<uint32_t>(copy->frame);
+            tia.play(start);
+            CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+            CHECK(!atFight || from > sampleAt);   // a state of a frame after its game reached the fight
+            PadState s;
+            CHECK(waitFor([&] { return tia.client.arrived(0, start + 1u, s) && tia.client.arrived(0, from, s); }, 5000));   // inputs unbroken
+            CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+        }
+    }
+
+    // ...and one whose first sample comes while a state of a frame before its inputs' start is on its way to another joiner waits for
+    // that one to end, then gets one of its own (it cannot run from a frame before its ThinStart)
+    TEST(state_at_fight_joiner_does_not_share_an_older_transfer)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(5000);   // a slow upload: Bia's transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");   // its transfer asks for the state about 2 s ahead (kClockLeadMs)
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past that frame
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        tia.play(start);
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 25000));
+        CHECK(from >= start && copy->answered >= 2);   // its own state, after Bia's
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
     // a thin seat taken mid-fight gets none of the copy's frames while its game loads the stage (it sends no samples yet), so they do not
     // share its line with the load; its first sample (its game is at the fight and draws) starts them
     TEST(thin_joiner_gets_frames_from_its_first_sample)
