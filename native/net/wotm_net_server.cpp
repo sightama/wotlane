@@ -35,6 +35,8 @@ namespace wotm_net
         // a game that would run a fight past 16 monsters (Match::past16) cannot hold them: only one that draws the copy's stream joins
         const char *const kPast16Refusal = "ERROR past16 this fight has more monsters than a game that runs it can hold; join it as a thin "
                                            "player, or join the next fight";
+        // a client that draws and knows past16, when no copy draws the fight (it did not start, or it went)
+        const char *const kPast16NoDrawingRefusal = "ERROR past16 the server is not drawing this fight right now; join the next fight";
         const char *const kPast16WatchRefusal = "ERROR watch-unsupported this fight has more monsters than a game that runs it can hold; "
                                                 "watch it as a thin spectator";
 
@@ -208,6 +210,20 @@ namespace wotm_net
             err = "--bigmap-stages \"" + cfg_.bigMapStages + "\": stock stage numbers, none twice, like 4,9";
             return false;
         }
+        // --world-bigmap-monsters runs only where its fights can be: a world with big-map cities, the server clock and the thin stream
+        if (cfg_.worldBigMapMonsters < 0)
+        {
+            err = "--world-bigmap-monsters takes 0 (off) or 17 to 30";
+            return false;
+        }
+        if (cfg_.worldBigMapMonsters > 0)
+            for (const auto &[off, need] : {std::pair{!cfg_.world, "--world"}, std::pair{bigMapList_.empty(), "--bigmap-stages"},
+                                            std::pair{!cfg_.serverClock, "--server-clock"}, std::pair{!cfg_.thinStream, "--thin-stream"}})
+                if (off)
+                {
+                    err = std::string("--world-bigmap-monsters needs ") + need + " (its fights are big-map world fights its copy draws)";
+                    return false;
+                }
         if (cfg_.world)
         {
             if (!wotm::worldstages::parseList(cfg_.worldStages, worldList_))
@@ -807,11 +823,13 @@ namespace wotm_net
         std::string err;
         if (!midFightDropIn && !monsterFits(l, pick, err))
             return void(c.link->sendLine("ERROR " + err));
-        if (midFightDropIn && l.match->past16)   // only a game that draws the copy's stream takes a seat in a fight past 16 monsters
+        if (midFightDropIn && l.match->past16)   // only a game that draws the copy's stream and knows past16 takes a seat in such a fight
         {
             const int seat = takeableSeat(*l.match, pick.monster);
-            if (seat >= 0 && !thinPlayerFor(*l.match, c, static_cast<size_t>(seat), true, true))
+            if (c.wire < proto::kWirePast16)
                 return void(c.link->sendLine(kPast16Refusal));
+            if (seat >= 0 && !thinPlayerFor(*l.match, c, static_cast<size_t>(seat), true, true))   // a client that draws, and no copy draws it
+                return void(c.link->sendLine((c.thin || c.promote) && !refereeOf(*l.match) ? kPast16NoDrawingRefusal : kPast16Refusal));
         }
         leaveLobby(ci);
         c.watcher = false;
@@ -869,7 +887,7 @@ namespace wotm_net
         // spectator needs none
         const bool midFight = l.match && l.match->started;
         const bool thin = l.match && thinFor(l, *l.match, c);
-        if (l.match && l.match->past16 && !thin)
+        if (l.match && l.match->past16 && (!thin || c.wire < proto::kWirePast16))
             return void(c.link->sendLine(kPast16WatchRefusal));
         if (midFight && !thin && !l.match->dropIn)
             return void(c.link->sendLine("ERROR watch-unsupported this fight can't send its state to a watcher (it has no drop-in); "
@@ -3341,9 +3359,19 @@ namespace wotm_net
             botSeats.push_back(std::to_string(k));
         }
         m->bots = join(botSeats, ",");
-        // --world-bigmap-monsters: on a big-map city whose players all draw the copy's stream, the AIs go past slot 16
+        // --world-bigmap-monsters: on a big-map city whose players all draw the copy's stream, the AIs go past slot 16. Every game of
+        // the fight forms it on the past-16 tables, so every member and every watcher waiting for it knows past16 (kWirePast16), and
+        // every watcher draws too (a thin spectator, within thinSpectators); one that does not keeps the fight at its seats' monsters
+        const auto knows = [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWirePast16; };
+        std::vector<int> watching;
+        for (int ci : l.members)
+            if (conns_[static_cast<size_t>(ci)]->watcher)
+                watching.push_back(ci);
         m->past16 = cfg_.worldBigMapMonsters > 0 && l.world && bigMapFight(l) && m->dropIn && !m->parked && m->clock.on &&
-                    std::all_of(m->slots.begin(), m->slots.begin() + humans, [](const Slot &s) { return s.thin; });
+                    std::all_of(m->slots.begin(), m->slots.begin() + humans, [](const Slot &s) { return s.thin; }) &&
+                    std::all_of(seated.begin(), seated.end(), knows) && std::all_of(watching.begin(), watching.end(), knows) &&
+                    std::all_of(watching.begin(), watching.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->thin; }) &&
+                    static_cast<int>(watching.size()) <= cfg_.thinSpectators;
         const int monsters = m->past16 ? bigMapFightMonsters(players, cfg_.worldBigMapMonsters) : worldFightMonsters(players, cfg_.worldMonsters);
         if (m->dropIn && !m->parked)   // --world-monsters past the seats: the game's own AIs after them, on no seat (none when parked)
             for (int k = players; k < monsters; ++k)
@@ -3380,9 +3408,9 @@ namespace wotm_net
         for (int ci : l.members)   // the watchers waiting in the lobby see the fight from its first frame (after the copy: a thin one draws it)
             if (Conn &w = *conns_[static_cast<size_t>(ci)]; w.watcher)
             {
-                if (l.match->past16 && !thinFor(l, *l.match, w))   // its game would run the fight: it watches the next one
-                    w.link->sendLine(kPast16WatchRefusal);
-                else
+                // a fight past 16 counts its waiting watchers (each draws and knows past16), so one that would run it here is only one
+                // with no copy drawing the fight: it waits in the lobby for the next one (no ERROR: no request of its waits on this)
+                if (!l.match->past16 || thinFor(l, *l.match, w))
                     addWatcher(l, *l.match, w, false);
             }
     }

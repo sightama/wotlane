@@ -126,3 +126,9 @@ test('a fight past 16 monsters that this game would have to run reads as a plain
   assert.equal(friendlyError('watch-unsupported this fight can\'t send its state to a watcher (it has no drop-in); watch the next one from its start'),
     'This fight can\'t be watched while it runs. Watch the next one from its start.');   // the other watch-unsupported keeps its words
 });
+
+test('a fight past 16 monsters that no copy draws right now tells a page that draws it so, not to join as a thin player', () => {
+  // native/net/wotm_net_server.cpp kPast16NoDrawingRefusal
+  assert.equal(friendlyError('past16 the server is not drawing this fight right now; join the next fight'),
+    'The server isn\'t drawing this fight right now. Join the next fight.');
+});

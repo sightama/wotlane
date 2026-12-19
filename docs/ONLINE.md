@@ -371,7 +371,9 @@ from before it), so the wire changes only by adding, and every addition is negot
   demotion, and it shares any active incomplete transfer rather than restarting other waiters' downloads. When that transfer fails (no
   donor sends the state) the request goes with it: the seat keeps its own state and is not sent the next one, made for someone else. An older server ignores
   `Promote{kNoFrame}` (its frame looks past the seal), so a newer client against an older server waits out `StateWaitWatch` (25 s) and
-  stays on the stream.
+  stays on the stream. Level 14 adds monsters past 16 ("Monsters past 16" in "The global world"): `MATCH past16=1`, only in a fight
+  whose members and waiting watchers are all at 14. A client below it joins every other fight as before, and keeps a big-map fight
+  at its seats' monsters.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -413,9 +415,14 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   own AIs as above, slots 16 to 29 of the past-16 tables (`docs/passos/NATIVO.md`, `WOTM_PAST16`). `Server::bigMapFightMonsters` caps
   `N` at the game's players (up to 4 of the seats) and 26 AIs. Its MATCH carries `past16=1`, and every game of the fight sets
   `WOTM_PAST16=1`: the copy, which runs it, and each player's, which only forms it to draw it. So every `WOTM_MATCH` lists the same
-  monsters, and every configuration hash is the same. A fight with a player whose game runs it stays at its seats' monsters. While a
-  fight past 16 lasts, a joiner or a spectator whose game would run it is refused (`ERROR past16`, `ERROR watch-unsupported`): only
-  one that draws comes in.
+  monsters, and every configuration hash is the same. Every game knows to do that only from wire level 14 (`kWirePast16`), so a fight
+  goes past 16 only when every member and every watcher waiting for it is at 14 and draws (a thin spectator, within
+  `--thin-spectators`). Otherwise it stays at its seats' monsters. While a fight past 16 lasts, a joiner or a spectator whose game
+  would run it, or whose client is below 14, is refused (`ERROR past16`, `ERROR watch-unsupported`): only one that draws and knows
+  past16 comes in. One that draws while no copy draws the fight is told so (`ERROR past16 the server is not drawing this fight`).
+  The server refuses to start with `--world-bigmap-monsters` outside 17 to 30, or without `--world`, `--bigmap-stages`,
+  `--server-clock` and `--thin-stream`. A server binary from before the flag exits on it, so rolling back to one means taking
+  the flag off the service's command line.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken, or at once when the player who started it sends `SET start=1` (the waiting card's **Start now**, shown to that
   player only, as the bots button is; later players drop in). With no member left the world starts over: the next fight is on the stage the
