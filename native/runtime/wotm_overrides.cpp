@@ -3348,10 +3348,10 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                 break;
             }
         }
-        if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) >= 2 && std::atoi(pl) <= 16)   // past 8: pad AIs of a big fight
+        if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) >= 2 && std::atoi(pl) <= wotm_sync::kControllers)   // past 8: pad AIs
         {
             // a parked world fight's game has its starters as players (WOTM_NETPARK=<n>), the seats after them on the AIs' pads
-            g_matchPlayers = wotm::seats::envGamePlayers();   // at most the seats, at least the seats past the game's 12 AIs
+            g_matchPlayers = wotm::seats::envGamePlayers();   // at most the seats, at least the seats past the game's AIs (gameAiSeats)
             g_padAIs = std::atoi(pl) - g_matchPlayers;
         }
         if (const char *md = std::getenv("WOTM_MODE"))   // "<mode>[:<continues>]" (wotm_modes4.inc)

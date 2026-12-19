@@ -292,7 +292,8 @@ static Capture &capture()
 
 // The local view (localView, wotm_window.inc) is read by the health icon hook (wotm_overrides.cpp), so the keys that switch it stay here.
 // A spectator's keys (window thread, every present): 1 to 8 follow that seat (5 to 8: the native chase camera), Shift + 1 to 8 seats 9
-// to 16 (the chase camera too), 0 every view as the game composes them, Tab the next seat. The seats are the fight's
+// to 16 (the chase camera too), 0 every view as the game composes them, Tab the next seat (past 16 the only key: a big-map world's seats
+// 17 to 30; Ctrl + a digit stays the browser's). The seats are the fight's
 // (wotm_netstatus::g_names); a parked seat (a free one of a parked fight, wotm_netstatus::g_parkedSeats) is never followed: its key does
 // nothing, Tab skips it, and a followed seat that parks hands over to the first seat that is not parked
 static void setLocalView(int v) { wotm_netstatus::g_localView.store(v, std::memory_order_relaxed); }
