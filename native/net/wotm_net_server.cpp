@@ -894,6 +894,9 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR watch-off the lobby's owner turned watching off"));
         if (bigMapRefused(c, l.stage))   // a watcher loads the stage too
             return void(c.link->sendLine("ERROR " + wotm::worldstages::bigMapRefusal(l.stage, l.world, c.ramMb)));
+        if (!l.build.empty() && l.build != c.build)   // a watcher runs the fight too
+            return void(c.link->sendLine("ERROR build differs from the " + std::string(l.world ? "world's" : "lobby's") + " (" + l.build +
+                                         "); reload the page for the current wotlane"));
         // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4) can send; a thin
         // spectator needs none
         const bool midFight = l.match && l.match->started;
@@ -909,9 +912,6 @@ namespace wotm_net
                                          "watch the next one from its start"));
         if (watcherCount(l) >= cfg_.spectators)
             return void(c.link->sendLine("ERROR watch-full " + std::to_string(cfg_.spectators) + " people are watching already; try again in a minute"));
-        if (!l.build.empty() && l.build != c.build)   // a watcher runs the fight too
-            return void(c.link->sendLine("ERROR build differs from the " + std::string(l.world ? "world's" : "lobby's") + " (" + l.build +
-                                         "); reload the page for the current wotlane"));
         leaveLobby(ci);
         c.watcher = true;
         c.pick = {};

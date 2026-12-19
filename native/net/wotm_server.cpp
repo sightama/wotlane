@@ -94,7 +94,8 @@ namespace
                     "                   --world-build, a build with the big-fight tables\n"
                     "  --world-bigmap-monsters monsters in a world fight on a big-map stage (--bigmap-stages) whose players all draw the copy's\n"
                     "                   stream (thin), 17 to 30: the game's own AIs past slot 16 (WOTM_PAST16), a player or spectator whose game\n"
-                    "                   would run it refused while it lasts. Off by default; needs --world-build\n"
+                    "                   would run it refused while it lasts. Off by default; needs --world, --world-build, --bigmap-stages,\n"
+                    "                   --server-clock and --thin-stream (the server refuses to start without them, or on a value it can't read)\n"
                     "  --world-bigmap-seats such a fight's seats, 17 to 30 (at most --world-bigmap-monsters), when its members all know seats past\n"
                     "                   16: the AIs past the world's seats are bots a thin joiner can take. Off by default\n"
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
@@ -226,9 +227,9 @@ int main(int argc, char **argv)
         else if (a == "--world-monsters" && hasValue)
             cfg.worldMonsters = wotm_net::Server::worldMonstersFor(std::atoi(argv[++i]));
         else if (a == "--world-bigmap-monsters" && hasValue)
-            cfg.worldBigMapMonsters = wotm_net::Server::worldBigMapMonstersFor(std::atoi(argv[++i]));
+            cfg.worldBigMapMonsters = wotm_net::Server::worldBigMapMonstersFor(argv[++i]);
         else if (a == "--world-bigmap-seats" && hasValue)
-            cfg.worldBigMapSeats = wotm_net::Server::worldBigMapSeatsFor(std::atoi(argv[++i]));
+            cfg.worldBigMapSeats = wotm_net::Server::worldBigMapSeatsFor(argv[++i]);
         else if (a == "--spectators" && hasValue)
             cfg.spectators = std::max(0, std::atoi(argv[++i]));
         else if (a == "--spectate-delay" && hasValue)

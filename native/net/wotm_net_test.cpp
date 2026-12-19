@@ -13572,12 +13572,29 @@ namespace
         CHECK(why.rfind("ERROR past16 ", 0) == 0 && why.find("thin player") == std::string::npos && why.find("drawing") != std::string::npos);
     }
 
+    // a page from another build that asks to watch a fight past 16 is told to reload for the world's build first: that is what it
+    // can act on, whatever else it lacks
+    TEST(bigmap_world_past_16_watcher_of_another_build_is_told_to_reload)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).count("past16"));
+        LineSocket w;
+        hello(w, cfg.port, "b0", "wire=" + std::to_string(p::kWirePast16 - 1) + " thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR build differs ", 0) == 0);
+    }
+
     // --world-bigmap-monsters takes 0 or 17 to 30, and runs only where it can: a world with big-map cities, the thin stream and the
     // server clock. Anything else is refused at the start, not ignored
     TEST(bigmap_world_past_16_setting_is_refused_where_it_cannot_run)
     {
-        CHECK(Server::worldBigMapMonstersFor(0) == 0 && Server::worldBigMapMonstersFor(30) == 30);
-        CHECK(Server::worldBigMapMonstersFor(-1) < 0 && Server::worldBigMapMonstersFor(16) < 0 && Server::worldBigMapMonstersFor(31) < 0);
+        CHECK(Server::worldBigMapMonstersFor("0") == 0 && Server::worldBigMapMonstersFor("30") == 30 && Server::worldBigMapSeatsFor("24") == 24);
+        for (const char *bad : {"-1", "16", "31", "abc", "", "3x", "+17", " 20"})   // not a count of 17 to 30: refused, not read as 0
+            CHECK(Server::worldBigMapMonstersFor(bad) < 0 && Server::worldBigMapSeatsFor(bad) < 0);
         const auto starts = [](const std::function<void(ServerConfig &)> &change) {
             CopyStarts cs;
             ServerConfig cfg = past16Config(cs, 30);
@@ -13588,7 +13605,7 @@ namespace
             return s.start(err) ? std::string() : err;
         };
         CHECK(starts([](ServerConfig &) {}).empty());
-        CHECK(starts([](ServerConfig &c) { c.worldBigMapMonsters = Server::worldBigMapMonstersFor(-1); }).find("17 to 30") != std::string::npos);
+        CHECK(starts([](ServerConfig &c) { c.worldBigMapMonsters = Server::worldBigMapMonstersFor("abc"); }).find("17 to 30") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.bigMapStages.clear(); }).find("--bigmap-stages") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.thinStream = false; }).find("--thin-stream") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.serverClock = false; }).find("--server-clock") != std::string::npos);
