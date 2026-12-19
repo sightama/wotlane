@@ -53,9 +53,43 @@ agree with these. In the change arm the page did not fetch chunks 92 to 94, and 
 came: `many` lists every `_LS` bank, and 91 holds another stage's (`3MILE_LS.BNK`).
 
 ## What is left
-- **Chunk granularity:** about 14 MiB of the chunks the load touches is never read before the first frame (the 1 MiB chunks of
-  the disc cache, the chunk files and the prefetch lists). Smaller chunks would touch every part of the disc path; not built here.
-- **`many` lists every `_LS` bank:** a fight reads its stage's and its monsters' only. In this fight, chunk 91 (0.77 MiB) is fetched
-  and never read.
-- **Firefox's promotion** comes 17 to 25 s after its first frame, against 7 to 9 s in Chromium: its hidden game's catch-up (2026-12-16 write-up).
+- **`many` lists every `_LS` bank:** the game's code loads 12 of them (`GenAm_ls` and the 10 monsters'); the disc's `3MILE_LS` and
+  `GENMN_LS` are loaded by nothing. In this fight, chunk 91 (0.77 MiB, only `3MILE_LS` put it in `many`) is fetched and never read.
 - Not measured: 10 Mbit/s, Chrome and Brave (the probe runs Playwright's Chromium and Firefox).
+
+## Firefox's promotion
+From the visitors' `[dropin]` lines: the restored state is 167 to 182 frames (5.6 to 6 s) behind the fight in both browsers, because the
+server asks for it when the visitor joins and the load takes about 6 s. The hidden game then runs unpaced: 69 to 71 frames a second in
+Chromium, 39 to 44 in Firefox (the page's `gfps` shows 45 then 40 during it, so no warm-up effect), and gains on the fight's 30 frames
+a second 40 a second in Chromium and 13 in Firefox: 4.5 s of catch-up against 12.9 to 23 s, then 2 s held.
+
+- **The rate is Firefox's general wasm speed.** While catching up, the frame is the guest game alone: the capture and the sound output
+  are skipped already. The drawing-only guest functions that a hidden frame may skip without changing the state (2026-11-18 redo-skip
+  study: `psObjectCull`, `pktAddVu1ObjAsm`) are about 3% of a Firefox frame, and skipping `hierShadow` changes the state. What would
+  move the rate are the 2026-11-19 audit's game-thread items (Firefox's lazy tiering warmed during the load, VU0 flags only where
+  read), each its own project; not taken up here.
+- **The gap is the server's timing.** Asking for a stream-first joiner's state once its game reaches the fight (its first sample)
+  would take the 4.2 MB state off the line during the load (about 1.7 s at 20 Mbit/s before the first frame) and start the catch-up
+  from a fresher state.
+
+## Plan: smaller disc chunks (not built)
+The joiner's game read 22.6 MiB of the 37 chunks of 1 MiB its load touched (visitor log, every `disc: LSN` read up to the stage on
+screen); the rest came along inside the chunks. The same reads cut into smaller chunks:
+
+| Chunk size | Chunks touched | Touched (MiB, raw) | Never read (MiB, raw) |
+|---|---|---|---|
+| 1 MiB | 37 | 37.0 | 14.4 |
+| 512 KiB | 62 | 31.0 | 8.4 |
+| 256 KiB | 108 | 27.0 | 4.4 |
+| 128 KiB | 204 | 25.5 | 2.9 |
+
+At the chunks' brotli ratio (about 0.7 over the line), 256 KiB would take about 7 MiB off a world join's line, about 3 s at 20 Mbit/s.
+What a size change touches, each keyed on 1 MiB today:
+- the server's chunk files (`data/<digest>/<n>.bin`, precompressed) and the chunk manifests (one SHA-256 per chunk: 4 times the entries);
+- the browser's disc cache (`web/disc_cache.js`, `web/disc_chunks.js`: one Cache API entry per chunk, checked by its hash) and the game's
+  range reads (`native/wotm_webdisc.cpp`, `kChunkBytes`);
+- the prefetch lists (`web/boot_chunks.json`, `web/match_chunks.json`, `web/game_prefetch.js`) and the tools that write them;
+- the deploy (a second chunk set beside the first while pages of both sizes are live) and a returning visitor's cache (one more
+  download of what it kept).
+Before building: the cost of 4 times the requests on HTTP/2 through the edge, and of 4 times the cache entries, measured with
+`join_probe` against a 256 KiB copy of the site.
