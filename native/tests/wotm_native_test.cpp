@@ -15410,12 +15410,14 @@ TEST(shadowpkt_object_cost_and_room_per_blocker)
     CHECK(sp::roomMask(0x400u, idx, 0) == 0x400u);
 }
 
-// Damage numbers over the monsters follow the DAMAGE NUMBERS option in training mode too: training no longer turns them on by itself
-// (Yan Moura's upstream 1e09c5a7; the training damage panel is a separate option)
+// Damage numbers over the monsters follow the DAMAGE NUMBERS option in training mode too: training never turns them on or off by
+// itself (Yan Moura's upstream 1e09c5a7; the training damage panel is a separate option)
 TEST(training_damage_numbers_follow_the_option)
 {
     using wotm_training::damageNumbersShown;
-    CHECK(!damageNumbersShown(true, false));
-    CHECK(damageNumbersShown(true, true));
-    CHECK(damageNumbersShown(false, true) && !damageNumbersShown(false, false));
+    for (const bool training : {false, true})
+    {
+        CHECK(damageNumbersShown(training, true) == true);
+        CHECK(damageNumbersShown(training, false) == false);
+    }
 }

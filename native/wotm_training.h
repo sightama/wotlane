@@ -1,10 +1,4 @@
-// Whether a hit's damage number is drawn over the monster (WOTM_DAMAGEPOP): the DAMAGE NUMBERS option (`option`) decides, in a fight
-// and in training mode (`training`) alike; the training damage panel is its own option (kPanel)
-inline bool damageNumbersShown(bool training, bool option)
-{
-    (void)training;
-    return option;
-}// Training mode (NATIVO.md, "Runtime: training mode"): state shared between the EE thread (hooks in native/runtime/wotm_training.inc,
+// Training mode (NATIVO.md, "Runtime: training mode"): state shared between the EE thread (hooks in native/runtime/wotm_training.inc,
 // included by wotm_overrides.cpp; volumes captured in wotmCaptureFrame in wotm_framecapture.inc) and the window (drawn in
 // wotm_present.inc). Guide in docs/passos/NATIVO.md, "Runtime: training mode"; investigations in git show 635fd3c:docs/investigacoes/2026-10-23/treino_*.md.
 #pragma once

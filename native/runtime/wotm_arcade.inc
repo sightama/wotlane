@@ -318,6 +318,24 @@ bool envStart(uint32_t &seed, int &fight)
     return true;
 }
 
+// Draws and starts the run the menu armed, or the one WOTM_ARCADE asks for, if none is on; true while a run is on
+bool startRun(uint8_t *rdram)
+{
+    uint32_t seed = 0;
+    int start = 0;
+    if (!on() && g_armed.exchange(false))
+    {
+        draw(rdram, uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()), 0);
+        g_on = true;
+    }
+    else if (!on() && envStart(seed, start))
+    {
+        draw(rdram, seed, start);
+        g_on = true;
+    }
+    return on();
+}
+
 void resolveArgsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     // only each session's call; the first is the boot one (main, before the menus) and is left out
@@ -326,20 +344,7 @@ void resolveArgsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     booted = true;
     if (ctx->pc == g_resolveArgs.addr && session)
     {
-        uint32_t seed = 0;
-        int start = 0;
-        if (!on() && g_armed.exchange(false))
-        {
-            seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
-            draw(rdram, seed, 0);
-            g_on = true;
-        }
-        else if (!on() && envStart(seed, start))
-        {
-            draw(rdram, seed, start);
-            g_on = true;
-        }
-        if (on())
+        if (startRun(rdram))
         {
             std::fill(std::begin(g_humOut), std::end(g_humOut), false);
             std::fill(std::begin(g_aiOut), std::end(g_aiOut), false);
@@ -355,17 +360,13 @@ void resolveArgsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 // Shell::DisplayLoadBackground: the loading screen's poster comes from m_levelNum, and the game shows it before
 // ResolveCommandLineArguments, where writeFight sets the fight's stage: at the end of EvaluateGameStatus (m_restart: the next fight and
 // CONTINUE) and on menu screen 99 (the first fight, with the run only armed: it is drawn here, and resolveArgsHook finds it on). So the
-// fight's stage goes in first. Ported from Yan Moura's upstream ac568e13
+// fight's stage goes in first. A WOTM_ARCADE run starts in a WOTM_MATCH fight, which shows no loading screen before its first fight.
+// Ported from Yan Moura's upstream ac568e13
 void loadScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == g_loadScreen.addr && GPR_U32(ctx, 5) == 0u)
     {
-        if (!on() && g_armed.exchange(false))
-        {
-            draw(rdram, uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()), 0);
-            g_on = true;
-        }
-        if (on())
+        if (startRun(rdram))
         {
             const uint32_t was = rd32(rdram, kLevelNum);
             wr32(rdram, kLevelNum, uint32_t(g_run.f[g_run.fight].level));

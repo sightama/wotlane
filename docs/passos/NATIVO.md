@@ -695,7 +695,8 @@ The ARCADE row of screens 2 and 5 arms a run of 5 fights without going back to t
 
 **Loading screen:** `Shell::DisplayLoadBackground` picks its poster from `m_levelNum` before `ResolveCommandLineArguments` writes the
 fight (at the end of `EvaluateGameStatus`, with `m_restart`, for the next fight and CONTINUE; on menu screen 99 for the first fight), so
-the hook at its entry writes the stage of the fight being loaded first, and draws the run there if it is only armed. Log:
+the hook at its entry writes the stage of the fight being loaded first, and draws the run there if it is only armed (`startRun`, shared
+with `resolveArgsHook`). A `WOTM_ARCADE` run starts in a `WOTM_MATCH` fight, which shows no loading screen before its first fight. Log:
 `[arcade] loading screen of fight <n>: stage <s> (was <previous>)`.
 
 ## Stage selection (`wotm_levelsel.inc`)
