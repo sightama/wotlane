@@ -168,3 +168,12 @@ test('a fight of 3 fighters or more also needs the low resolution sound banks, w
   assert.deepEqual(matchChunkList(table, '4', [...two, { monster: 13, skin: '' }]), [5, 6, 12, 13, 20, 21, 22, 30, 32]);   // (Goliath gets his costume 1)
 });
 
+
+test('a fight of 3 fighters or more leaves out the chunks only a monster\'s sound bank of fights of 2 covers, unless another list has them', () => {
+  const table = { ...TABLE, many: [5, 6], monsters: { ...TABLE.monsters, 1: { all: [20, 25, 26], few: [25, 26], costumes: TABLE.monsters[1].costumes } } };
+  const two = [{ monster: 1, skin: '' }, { monster: 1, skin: '' }];
+  assert.deepEqual(matchChunkList(table, '4', two), [12, 13, 20, 21, 22, 25, 26]);
+  assert.deepEqual(matchChunkList(table, '4', [...two, { monster: 13, skin: '' }]), [5, 6, 12, 13, 20, 21, 22, 30, 32]);
+  const sharing = { ...table, stages: { ...table.stages, 4: [12, 13, 26] } };   // the stage reads a file in chunk 26 too
+  assert.deepEqual(matchChunkList(sharing, '4', [...two, { monster: 13, skin: '' }]), [5, 6, 12, 13, 20, 21, 22, 26, 30, 32]);
+});

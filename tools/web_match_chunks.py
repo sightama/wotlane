@@ -14,6 +14,7 @@ READ = re.compile(r'(?:disc|sound): LSN (\d+), (\d+) sectors \(ISO\) in [\d.]+ m
 FIGHT = re.compile(r'\[match\] 1: monster (.*), stage (\d+)')
 LOADED = 'ready: stage on screen'
 COSTUME = re.compile(r'^((?:MON|RST)/[A-Z]+)(\d)(\..*)$')   # MON/LIZARD0.NGP, RST/LIZARD0.AIC: one costume's file
+FEW_BANK = re.compile(r'^SND/[A-Z0-9]+_S\.BNK$')   # SND/LIZARD_S.BNK: a sound bank of fights of 2 (SND/LIZRD_LS.BNK for 3 or more)
 
 
 def iso_files(iso):
@@ -119,7 +120,11 @@ def table(monster_logs, stage_logs, files):
                 break
             costumes.append(have)
         owned[m] = set(base).union(*costumes)
-        monsters[str(m)] = {'all': chunks_of(base, files), 'costumes': [chunks_of(c, files) for c in costumes]}
+        # its sound bank of fights of 2 (SND/<monster>_S.BNK), which fights of 3 or more read the _LS one ('many') in place of: the
+        # chunks only that bank covers (a chunk with any other file of the monster's stays out)
+        rest = chunks_of([n for n in base if not FEW_BANK.match(n)], files)
+        few = [c for c in chunks_of([n for n in base if FEW_BANK.match(n)], files) if c not in rest]
+        monsters[str(m)] = {'all': chunks_of(base, files), 'few': few, 'costumes': [chunks_of(c, files) for c in costumes]}
     stages = {}
     for log in stage_logs:
         stage, players = fight_of(log)
