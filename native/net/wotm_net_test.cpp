@@ -8172,6 +8172,29 @@ namespace
         return done();
     }
 
+    // waits for `done` while `progress` (a value that moves while the thing waited on goes on: a fight's frame) keeps moving: false once
+    // it has not moved for `stuckMs`, or after `capMs` in all, both of the time this process runs (RunDeadline). For a wait on a fight's
+    // pace, which is the machine's: a loaded or emulated machine runs it slower than real time, and a wall-clock budget fails a test
+    // that is only slow (#573)
+    template <class F, class P> bool waitProgressing(F done, P progress, int stuckMs = 5000, int capMs = 120000)
+    {
+        const RunDeadline cap(capMs);
+        RunDeadline stuck(stuckMs);
+        auto last = progress();
+        while (!done())
+        {
+            const auto now = progress();
+            if (now != last)
+                last = now, stuck = RunDeadline(stuckMs);
+            else if (stuck.passed())
+                return false;
+            if (cap.passed())
+                return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return true;
+    }
+
     // waits up to `ms` for the joiner's whole snapshot
     bool waitSnapshot(MatchClient &c, std::vector<uint8_t> &bytes, uint32_t &frame, int ms = 5000)
     {
@@ -14068,7 +14091,8 @@ namespace
         {
             ana = startWorldFight(cfg, a, fight);
             copy = playCopy(starts.wait());
-            CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+            // the fight's pace is the machine's: waited for while it moves
+            CHECK(waitProgressing([&] { return ana->frame > 300; }, [&] { return ana->frame.load(); }));
             CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
             std::string err;
             CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
@@ -14076,7 +14100,8 @@ namespace
             tia.play(tia.client.firstMissing());
             std::vector<uint8_t> state;
             uint32_t from = 0;
-            CHECK(waitFor([&] { return tia.client.snapshot(state, from) && tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+            CHECK(waitProgressing([&] { return tia.client.snapshot(state, from) && tia.client.takeoverFrame() != MatchClient::kNoFrame; },
+                                  [&] { return ana->frame.load(); }, 5000, 60000));
             seat = static_cast<uint32_t>(tia.client.localPlayer()), takeover = tia.client.takeoverFrame();
         }
         // the first frame Tia's hashes check at, a few hash frames past the copy's (the room has not judged it yet)
@@ -14161,7 +14186,7 @@ namespace
         j.tia.client.promote(at);
         for (uint32_t f = at; f < at + 4u * WorldMember::kHashEvery; f += WorldMember::kHashEvery)
             j.tia.client.sendHash(f, j.ana->hashOf(f));
-        CHECK(waitFor([&] { return j.ana->frame > at + 5u * WorldMember::kHashEvery; }, 10000));
+        CHECK(waitProgressing([&] { return j.ana->frame > at + 5u * WorldMember::kHashEvery; }, [&] { return j.ana->frame.load(); }));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         CHECK(!j.ana->failed);
         return j.tia.client.status() == MatchClient::Status::Running;
@@ -14385,7 +14410,9 @@ namespace
         const uint32_t checks = at + 4u * WorldMember::kHashEvery;
         for (uint32_t f = at; f < checks; f += WorldMember::kHashEvery)   // the room's own: checked, then a member
             j.tia.client.sendHash(f, j.copy->hashOf(f));
-        CHECK(waitFor([&] { return j.copy->frame > checks + WorldMember::kHashEvery; }, 10000));   // the room judged them
+        // the room judged them
+        CHECK(waitProgressing([&] { return j.copy->frame > checks + WorldMember::kHashEvery; },
+                              [&] { return j.copy->frame.load(); }));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         const uint32_t wrong = j.ahead();
         for (uint32_t f = checks; f < wrong; f += WorldMember::kHashEvery)   // a member's every hash, then one that differs
@@ -14393,6 +14420,29 @@ namespace
         j.tia.client.sendHash(wrong, j.copy->hashOf(wrong) + 1u);
         CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Desynced; }, 15000));   // outvoted
         CHECK(j.tia.client.localPlayer() == static_cast<int>(j.seat) && j.takeover != MatchClient::kNoFrame && !j.ana->failed && !j.copy->failed);
+    }
+
+    // waitProgressing waits for a condition as long as what leads to it keeps moving, past a budget a slow machine would miss, and gives
+    // up on one that stopped moving (a counter at 4 ms a step needs 2.4 s for 600 steps: past a 1.5 s budget, with no 1 s pause)
+    TEST(wait_progressing_waits_while_it_moves_and_not_once_stuck)
+    {
+        std::atomic<int> n{0};
+        std::atomic<bool> stop{false};
+        std::thread steps([&] {
+            while (!stop && n < 600)
+            {
+                ++n;
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+        });
+        CHECK(waitProgressing([&] { return n >= 600; }, [&] { return n.load(); }, 1000, 60000));
+        stop = true;
+        steps.join();
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(!waitProgressing([&] { return n > 600; }, [&] { return n.load(); }, 300, 60000));   // stuck: gives up after 300 ms
+        const auto took = std::chrono::steady_clock::now() - t0;
+        CHECK(took >= std::chrono::milliseconds(250) && took < std::chrono::milliseconds(5000));
+        CHECK(!waitProgressing([&] { return false; }, [&] { return static_cast<int>(StallClock::nowMs()); }, 1000, 300));   // the cap
     }
 
     // a promotion that names a frame well behind the frames sealed (more than Server::kReadyCheckedLag) is ignored too: the seat stays
@@ -14403,7 +14453,7 @@ namespace
         j.tia.client.promote(static_cast<uint32_t>(j.copy->frame) - 200u);
         const uint32_t at = j.ahead();
         j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
-        CHECK(waitFor([&] { return j.copy->frame > at + 2u * WorldMember::kHashEvery; }, 10000));
+        CHECK(waitProgressing([&] { return j.copy->frame > at + 2u * WorldMember::kHashEvery; }, [&] { return j.copy->frame.load(); }));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         CHECK(j.tia.client.status() == MatchClient::Status::Running && !j.ana->failed && !j.copy->failed);
     }
@@ -14413,7 +14463,9 @@ namespace
     TEST(stream_first_joiner_is_checked_from_its_promotion_on)
     {
         StreamFirstJoin j;
-        CHECK(waitFor([&] { return j.copy->frame > j.takeover + 4u * WorldMember::kHashEvery; }, 10000));   // hash frames after its takeover
+        // hash frames after its takeover
+        CHECK(waitProgressing([&] { return j.copy->frame > j.takeover + 4u * WorldMember::kHashEvery; },
+                              [&] { return j.copy->frame.load(); }));
         const uint32_t now = static_cast<uint32_t>(j.copy->frame);
         const uint32_t old = (j.takeover / WorldMember::kHashEvery + 1u) * WorldMember::kHashEvery;   // after its takeover
         CHECK(old + 2u * WorldMember::kHashEvery < now);
@@ -14434,7 +14486,8 @@ namespace
         j.tia.client.promote(static_cast<uint32_t>(j.copy->frame) + 4000u);
         const uint32_t ignored = j.ahead();
         j.tia.client.sendHash(ignored, j.copy->hashOf(ignored) + 1u);   // still a thin seat's: counts for nothing
-        CHECK(waitFor([&] { return j.copy->frame > ignored + 2u * WorldMember::kHashEvery; }, 10000));
+        CHECK(waitProgressing([&] { return j.copy->frame > ignored + 2u * WorldMember::kHashEvery; },
+                              [&] { return j.copy->frame.load(); }));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         CHECK(j.tia.client.status() == MatchClient::Status::Running);
         const uint32_t at = j.ahead();
