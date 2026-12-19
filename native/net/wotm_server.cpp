@@ -60,8 +60,8 @@ namespace
                     "                    [--world-idle <minutes>] [--world-bots] [--world-park-seats] [--world-bigmap-monsters <17-30>]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
-                    "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start]] [--thin-stream] [--copy-stall-keeps-seats] [--copy-restart]\n"
-                    "                    [--test-drop-promote]]\n"
+                    "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start] [--private-clock]] [--thin-stream] [--copy-stall-keeps-seats]\n"
+                    "                    [--copy-restart] [--test-drop-promote]]\n"
                     "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779] [--copy-wake <script> [--copy-wake-idle <minutes>]]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
@@ -117,6 +117,9 @@ namespace
                     "              the sticks, the mouse or the camera (MATCH rbk), 1 (default: at once) to 3; a wrong button is corrected at once\n"
                     "  --clock-own-start  with --server-clock: each member starts at its own delay instead of the farthest member's, and its\n"
                     "              delay advice waits for its own first second only, so a far or slow member's start costs the others nothing\n"
+                    "  --private-clock  with --server-clock: a private lobby's match runs on the clock too, so one friend's bad link lags only\n"
+                    "              that friend; one that falls behind is taken out and its seat plays neutral (no bot takes it). It needs no\n"
+                    "              copy (--server-clock alone does)\n"
                     "  --copy-stall-keeps-seats  a copy late with its hashes is only late (judged without it, still drawing) until it catches\n"
                     "              up or 20 s pass; when it leaves, the seats whose game runs (stream-first, demoted) stay and run it\n"
                     "  --copy-restart  when the copy leaves a world fight and another can start (its copy host connected), one starts at\n"
@@ -247,6 +250,8 @@ int main(int argc, char **argv)
             cfg.serverClock = true;
         else if (a == "--clock-own-start")
             cfg.clockOwnStart = true;
+        else if (a == "--private-clock")
+            cfg.privateClock = true;
         else if (a == "--rollback-defer" && hasValue)
             cfg.rollbackDefer = std::clamp(std::atoi(argv[++i]), 1, 3);
         else if (a == "--thin-stream")
@@ -330,9 +335,9 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "wotm_server: --copy-wake needs --world and --copy-secret-file (not --sim-exe or --copy-host)\n");
         return usage();
     }
-    if (cfg.serverClock && cfg.simExe.empty() && cfg.copySecret.empty())
+    if (const std::string err = wotm_net::Server::clockArgsError(cfg); !err.empty())
     {
-        std::fprintf(stderr, "wotm_server: --server-clock needs --sim-exe or --copy-secret-file (the server's copy of the fight)\n");
+        std::fprintf(stderr, "wotm_server: %s\n", err.c_str());
         return usage();
     }
     if (cfg.thinStream && cfg.simExe.empty() && cfg.copySecret.empty())

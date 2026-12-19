@@ -3327,8 +3327,9 @@ namespace wotm_net
                     std::all_of(seated.begin(), seated.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
         const int players = m->dropIn ? cfg_.maxPlayers : humans;
         // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight whose members all know it, with or without the
-        // server's copy (its host may be asleep or still booting: docs/investigacoes/2026-12-15/global-lag); sealing needs no copy
-        const bool clockWanted = cfg_.serverClock && l.world;
+        // server's copy (its host may be asleep or still booting: docs/investigacoes/2026-12-15/global-lag); sealing needs no copy. With
+        // --private-clock a private lobby's match too (#525)
+        const bool clockWanted = cfg_.serverClock && (l.world || cfg_.privateClock);
         m->clock.on = clockWanted && std::all_of(seated.begin(), seated.end(),
                                                  [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireClock; });
         if (clockWanted && !m->clock.on)

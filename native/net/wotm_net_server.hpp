@@ -201,6 +201,9 @@ namespace wotm_net
         // both the frames moving and its own first frame
         bool serverClock = false;
         int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
+        // --private-clock: with serverClock, a private lobby's match runs on the clock too (its members all at proto::kWireClock), so one
+        // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
+        bool privateClock = false;
         // --clock-own-start: on the clock each member starts at its own delay (clock::adviseDelay of its own round trip) instead of the
         // farthest member's, and its delay advice waits for its own first second only, not every member's (Server::pace): a far or slow
         // member's start costs the others nothing
@@ -707,6 +710,15 @@ namespace wotm_net
         // ServerConfig::copyRestart: the copies a world fight starts again at most after its first (one that keeps failing is not
         // started for ever)
         static constexpr int kCopyRestarts = 2;
+        // the command line's rules on the server clock (wotm_server checks them): "" when they hold, else what is wrong
+        static std::string clockArgsError(const ServerConfig &c)
+        {
+            if (c.privateClock && !c.serverClock)
+                return "--private-clock needs --server-clock";
+            if (c.serverClock && !c.privateClock && c.simExe.empty() && c.copySecret.empty())
+                return "--server-clock needs --sim-exe or --copy-secret-file (the server's copy of the fight), or --private-clock";
+            return "";
+        }
         static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
         // ServerConfig::worldBigMapMonsters for --world-bigmap-monsters: 0 (off) or 17 to 30; anything else -1, which Server::start refuses
         static int worldBigMapMonstersFor(int asked) { return asked == 0 || (asked >= 17 && asked <= 30) ? asked : -1; }
