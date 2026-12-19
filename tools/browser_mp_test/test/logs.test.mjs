@@ -168,3 +168,14 @@ test('unexpectedConsoleErrors keeps every console error but the signed-out answe
   assert.deepEqual(unexpectedConsoleErrors([signedOut, { ...signedOut, url: 'http://127.0.0.1:8000/api/me' }]), []);
   assert.deepEqual(unexpectedConsoleErrors([]), []);
 });
+
+test('unexpectedConsoleErrors with localSite also lets through what only tools/serve_web.py misses: deploy files, accounts, its own lobby', async () => {
+  const { unexpectedConsoleErrors } = await import('../lib/logs.mjs');
+  const notFound = (path) => ({ text: 'Failed to load resource: the server responded with a status of 404 (File not found)', url: `http://127.0.0.1:8771${path}` });
+  const lobby = { text: "WebSocket connection to 'ws://127.0.0.1:8771/lobby' failed: There was a bad response from the server.", url: '' };
+  const otherLobby = { text: "WebSocket connection to 'ws://127.0.0.1:9999/lobby' failed: There was a bad response from the server.", url: '' };
+  const missingScript = notFound('/front.js');
+  const local = [notFound('/manifest.webmanifest'), notFound('/api/config'), lobby, lobby, otherLobby, missingScript];
+  assert.deepEqual(unexpectedConsoleErrors(local, { localSite: 'http://127.0.0.1:8771/' }), [otherLobby, missingScript]);
+  assert.equal(unexpectedConsoleErrors(local).length, local.length);   // on the live site every one of them is a problem
+});

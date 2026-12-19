@@ -16,7 +16,8 @@ const USAGE = `usage: node tools/browser_mp_test/webkit_check.mjs [--site DIR] [
   --out    where screenshots and logs go (default a new folder under the OS temp dir)
 Each view runs in its own new WebKit profile (persistent, so OPFS works as in Safari: Playwright's throwaway contexts refuse OPFS).
 The game is muted (WOTM_MUTE=1 and the page volume at 0): WebKit has no mute switch. Exit 1 when a check fails.
-A console error fails the run, except /api/me's 401 (signed out). Headless WebKit has no sound device: sound is not checked.
+A console error fails the run, except /api/me's 401 (signed out) and, on a local dist, what serve_web.py lacks (logs.mjs
+  unexpectedConsoleErrors); every one is in <view>-console.log. Headless WebKit has no sound device: sound is not checked.
 Run it under heavy-run: it boots the whole game. Before a release: --world on the dist, then --url on the live site.`;
 
 function args() {
@@ -184,9 +185,10 @@ async function runView(pw, o, base, world, view) {
       writeFileSync(join(o.out, `${view}-world.log`), (await log()).join('\n') + '\n');
     }
     check('no page errors', errors.length === 0, errors[0] ?? '');
-    const unexpected = unexpectedConsoleErrors(consoleErrors);
-    check('no console errors (but /api/me 401 when signed out)', unexpected.length === 0,
-      unexpected.length ? `${unexpected.length}: ${unexpected[0].text} (${unexpected[0].url})` : '');
+    const unexpected = unexpectedConsoleErrors(consoleErrors, { localSite: o.url ? '' : base });
+    writeFileSync(join(o.out, `${view}-console.log`), consoleErrors.map((e) => `${e.text} (${e.url})`).join('\n') + '\n');
+    check(`no console errors (but signed-out /api/me${o.url ? '' : ' and what only a local dist lacks'})`, unexpected.length === 0,
+      unexpected.length ? `${unexpected.length}, first: ${unexpected[0].text} (${unexpected[0].url}); all in ${view}-console.log` : '');
   } finally {
     await context.close().catch(() => {});
     rmSync(profile, { recursive: true, force: true });
