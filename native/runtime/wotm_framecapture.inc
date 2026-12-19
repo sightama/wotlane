@@ -950,7 +950,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
             continue;
         }
         const auto chaseAt = std::chrono::steady_clock::now();   // a followed seat's costs the copy this (wotm_thin::chaseDrawn)
-        const uint32_t m = ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(4 + k));   // TheGame::m_monsters[4 + k]
+        const uint32_t m = ram.u32(wotm::bigfight::monsterEntryAddr(wotm::sym::shellGame, uint32_t(4 + k)));   // TheGame::m_monsters[4 + k]
         if (ram.ok(m, 0x100))
         {
             wotm::Scene &cc = wotm_live::chaseScene(k);

@@ -373,7 +373,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   `Promote{kNoFrame}` (its frame looks past the seal), so a newer client against an older server waits out `StateWaitWatch` (25 s) and
   stays on the stream. Level 14 adds monsters past 16 ("Monsters past 16" in "The global world"): `MATCH past16=1`, only in a fight
   whose members and waiting watchers are all at 14. A client below it joins every other fight as before, and keeps a big-map fight
-  at its seats' monsters. Level 15 (`kWireSeatsPast16`, above `kWire`: no client says it while its game holds 16 seats) is for
+  at its seats' monsters. Level 15 (`kWireSeatsPast16`: a game that holds 30 seats, its controllers, pad seats and chase cameras) is for
   seats 17 to 30 ("Seats past 16"). Every per-seat field of the match messages carries up to `proto::kMaxSeats` (30) seats.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before

@@ -20,6 +20,8 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder
              measure the thin stream's switches
   --monsters the fight's monsters past 16 (wotm_server --world-bigmap-monsters, 17 to 30; the world pinned to the site's build): every
              player is thin, so the copy and the players' games form the fight on the past-16 tables (MATCH past16=1)
+  --big-seats the fight's seats past 16 (wotm_server --world-bigmap-seats, 17 to 30, at most --monsters): its AIs past the world's
+             seats are bots the thin players' wire level 15 lets them take (MATCH players=<n>)
   --no-native no N1 (C1 starts the fight): N1 is a windowed game, which cannot open its window while the Mac's screen is locked
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, bots, the server clock and the thin stream, its copy the 128 MB
 native build (runtime/build_server) with the repo's mods and --mods; the pages' sites get the same mods (tools/web_mods.py). In order:
@@ -32,7 +34,7 @@ native build (runtime/build_server) with the repo's mods and --mods; the pages' 
 Exit 0 when every check passes. Run it under heavy-run.`;
 
 function args() {
-  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8, copyEnv: [], monsters: 0, native: true };
+  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8, copyEnv: [], monsters: 0, bigSeats: 0, native: true };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -46,11 +48,15 @@ function args() {
     else if (k === '--seats') o.seats = Number(v());
     else if (k === '--copy-env') o.copyEnv.push(v());
     else if (k === '--monsters') o.monsters = Number(v());
+    else if (k === '--big-seats') o.bigSeats = Number(v());
     else if (k === '--no-native') o.native = false;
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
   if (!o.mods || !['chromium', 'chrome'].includes(o.chrome) || o.copyEnv.some((e) => !/^[A-Z0-9_]+=/.test(e)) ||
-    !(o.monsters === 0 || (o.monsters >= 17 && o.monsters <= 30))) { console.error(USAGE); process.exit(2); }
+    !(o.monsters === 0 || (o.monsters >= 17 && o.monsters <= 30)) || !(o.bigSeats === 0 || (o.bigSeats >= 17 && o.bigSeats <= o.monsters))) {
+    console.error(USAGE);
+    process.exit(2);
+  }
   return o;
 }
 
@@ -95,7 +101,7 @@ const local = await startLocal({
   serverArgs: [...pin, '--world', '--world-bots', '--world-wait', '15', '--world-stages', '1,4', '--bigmap-stages', '1', '--server-clock',
     '--thin-stream', '--sim-exe', exe, '--sim-elf', join(rt, 'discroot/SCUS_971.97'), '--sim-iso', iso, '--sim-log', out,
     '--sim-env', `WOTM_MODS=${mods}`, ...o.copyEnv.flatMap((e) => ['--sim-env', e]),
-    ...(o.monsters ? ['--world-bigmap-monsters', String(o.monsters)] : [])],
+    ...(o.monsters ? ['--world-bigmap-monsters', String(o.monsters)] : []), ...(o.bigSeats ? ['--world-bigmap-seats', String(o.bigSeats)] : [])],
 });
 const web64 = await freePort();
 const children = [];
@@ -185,6 +191,8 @@ try {
     check(o.native ? /^WOTM_PAST16=1$/m.test(readFileSync(n1.env, 'utf8')) : /past-16 slots armed/.test(await c1.log()),
       o.native ? "N1's MATCH says past16=1" : "C1's game forms the fight on the past-16 tables (MATCH past16=1)");
     result.monsters = o.monsters;
+    if (o.bigSeats) check(new RegExp(`match with ${o.bigSeats} player\\(s\\), stage 1,`).test(serverLog), `the fight seats ${o.bigSeats} (seats past 16)`);
+    result.bigSeats = o.bigSeats;
   }
 
   // 3. S1 (64 MB) is refused

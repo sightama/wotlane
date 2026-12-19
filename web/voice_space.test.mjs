@@ -70,7 +70,7 @@ function cellsFor({ seq = 2, count = 2, slots = [[0, 0, 0], [300, 400, 0]], cam 
 }
 
 test('the cell layout is the native one', () => {
-  assert.deepEqual({ ...CELLS }, { seq: 0, slots: 1, has: 2, pos: 18, camOk: 66, camPos: 67, camFwd: 70, camUp: 73, camRight: 76, height: 79, total: 95 });
+  assert.deepEqual({ ...CELLS }, { seq: 0, slots: 1, has: 2, pos: 32, camOk: 122, camPos: 123, camFwd: 126, camUp: 129, camRight: 132, height: 135, total: 165 });
 });
 
 test('readPositions keeps a read whose sequence number is even and the same before and after', () => {
@@ -97,8 +97,8 @@ test('readPositions: a world of 16 seats, the 16th seat\'s position included', (
   const p = readPositions((i) => c[i]);
   assert.equal(p.slots.length, 16);
   assert.deepEqual(p.slots[15], [15, 0, 0]);
-  c[CELLS.slots] = 20;   // a count past the 16 published slots reads 16
-  assert.equal(readPositions((i) => c[i]).slots.length, 16);
+  c[CELLS.slots] = 34;   // a count past the 30 published slots reads 30
+  assert.equal(readPositions((i) => c[i]).slots.length, 30);
 });
 
 test('voiceMix: flat with no positions, by distance and side in the fight, and the hearing gate', () => {

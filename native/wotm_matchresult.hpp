@@ -15,7 +15,7 @@
 namespace wotm::matchresult
 {
 constexpr int kMaxFighters = 8;   // the score's (the result card's) fighters
-constexpr int kMaxSeats = 16;     // monster slots whose kills and deaths are published: every seat of a world of 16
+constexpr int kMaxSeats = 30;     // monster slots whose kills and deaths are published: every seat of a world, past 16 on a big map
 // the score's own cells (5 + 2 per fighter), then kills and deaths per monster slot (see publishKillsAndDeaths)
 constexpr int kKdTracked = 5 + 2 * kMaxFighters, kKdDeaths = kKdTracked + 1, kKdKills = kKdDeaths + kMaxSeats;
 constexpr int kCells = kKdKills + kMaxSeats;   // see cell()
