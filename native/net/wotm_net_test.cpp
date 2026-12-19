@@ -2673,15 +2673,18 @@ namespace
 
     // MatchClient::waitStarted for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no start missing.
     // A wait that ends with the client past joining (running, rejected, failed) returns then. `expected`: a start the test needs, so one
-    // that does not come prints the client's status and message (a test that expects a refusal passes false)
-    bool waitStartedRunning(MatchClient &client, int ms, bool expected = true)
+    // that does not come prints the client's status and message (a test that expects a refusal passes false). `C`: MatchClient, or a
+    // stand-in with its waitStarted, status and message
+    template <class C> bool waitStartedRunning(C &client, int ms, bool expected = true)
     {
         const RunDeadline until(ms);
         for (;;)
         {
             if (client.waitStarted(std::min(until.leftMs(), 100)))
                 return true;
-            const Status st = client.status();
+            const Status st = client.status();   // (it may have started since the slice ran out)
+            if (st == Status::Running)
+                return true;
             if ((st != Status::Connecting && st != Status::Waiting) || until.passed())
             {
                 if (expected)
@@ -2689,6 +2692,21 @@ namespace
                 return false;
             }
         }
+    }
+
+    // a client that starts running between a slice of the wait running out and its status being read has started (#571: on a slow Windows
+    // runner the helper read "match in progress" and said the client did not start)
+    TEST(wait_started_running_takes_a_start_between_the_slice_and_the_status)
+    {
+        struct StartsJustAfterTheSlice
+        {
+            int slices = 0;
+            bool waitStarted(int) { return ++slices, false; }   // the slice runs out while the client still waits
+            Status status() const { return slices > 0 ? Status::Running : Status::Waiting; }   // then it runs
+            std::string message() const { return "match in progress"; }
+        } c;
+        CHECK(waitStartedRunning(c, 5000, false));
+        CHECK(c.slices == 1);
     }
 
     // the first line starting with `prefix` within `ms` in all (of the time this process runs: RunDeadline), or "" (a lobby's PINGS
