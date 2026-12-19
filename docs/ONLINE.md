@@ -373,7 +373,8 @@ from before it), so the wire changes only by adding, and every addition is negot
   `Promote{kNoFrame}` (its frame looks past the seal), so a newer client against an older server waits out `StateWaitWatch` (25 s) and
   stays on the stream. Level 14 adds monsters past 16 ("Monsters past 16" in "The global world"): `MATCH past16=1`, only in a fight
   whose members and waiting watchers are all at 14. A client below it joins every other fight as before, and keeps a big-map fight
-  at its seats' monsters.
+  at its seats' monsters. Level 15 (`kWireSeatsPast16`, above `kWire`: no client says it while its game holds 16 seats) is for
+  seats 17 to 30 ("Seats past 16"). Every per-seat field of the match messages carries up to `proto::kMaxSeats` (30) seats.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -423,6 +424,10 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   The server refuses to start with `--world-bigmap-monsters` outside 17 to 30, or without `--world`, `--bigmap-stages`,
   `--server-clock` and `--thin-stream`. A server binary from before the flag exits on it, so rolling back to one means taking
   the flag off the service's command line.
+- **Seats past 16.** `--world-bigmap-seats N` (17 to 30, at most `--world-bigmap-monsters`, off by default) makes a fight past 16
+  whose members and waiting watchers are all at wire level 15 seat its AIs too, up to `N`. The seats past the world's are bots that
+  a thin joiner at 15 can take, and the copy plays them as players (`WOTM_PLAYERS`, `WOTM_NETBOTS`). A seat past 16 goes only to a
+  thin client at 15. While a fight seats past 16, a client below 15 is refused to join or watch it (`Server::past16Wire`).
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken, or at once when the player who started it sends `SET start=1` (the waiting card's **Start now**, shown to that
   player only, as the bots button is; later players drop in). With no member left the world starts over: the next fight is on the stage the
