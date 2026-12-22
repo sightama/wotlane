@@ -3249,6 +3249,53 @@ namespace
         e.setReader(nullptr);
     }
 
+    // a restored state's stream names come from another player's machine: one out of the range a header may give (a channel turn of
+    // 0 or not of whole blocks, more than 64 MB) is refused, and so are new loads asking for more than 128 MB in all, before any is made
+    TEST(sound_engine_refuses_named_streams_out_of_range_or_too_big_in_all)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream(6);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 540 || lsn > 546 || sectors * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        for (uint32_t lsn = 540; lsn < 543; ++lsn)
+            CHECK(e.playStream(lsn, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot saved;
+        st.save(saved, 0);
+        CHECK(saved.blobs.size() == 3u);
+        loadOtherStreams(e, 543);
+        const rb::Snapshot named = withoutRemadeBlobs(saved);
+        // the 3 mono streams' names are the piece's last bytes: per stream, its StreamName (lsn, start, perCh, inter, nch) and a blob index
+        const auto withField = [&](int stream, int field, uint32_t v) {
+            rb::Snapshot s = named;
+            const size_t at = s.bytes.size() - size_t(3 - stream) * 24u + size_t(field) * 4u;
+            std::memcpy(s.bytes.data() + at, &v, 4);
+            return s;
+        };
+        CHECK(st.load(named));   // as it is
+        for (const uint32_t inter : {0u, 0xFFFFFFF0u})
+            CHECK(!st.load(withField(0, 3, inter)));
+        CHECK(!st.load(withField(1, 2, (64u << 20) + 1)));   // a channel past 64 MB
+        CHECK(!st.load(withField(2, 1, (64u << 20) + 2048)));   // samples past the file's first 64 MB
+        rb::Snapshot big = named;   // 3 streams of 60 MB each: each in range, 180 MB in all
+        for (int k = 0; k < 3; ++k)
+        {
+            const uint32_t perCh = 60u << 20;
+            std::memcpy(big.bytes.data() + big.bytes.size() - size_t(3 - k) * 24u + 8u, &perCh, 4);
+        }
+        CHECK(!st.load(big));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // a joiner whose read of a named stream fails (a disc chunk that never comes) plays it silent to the same end as the donor's
     TEST(sound_engine_named_stream_whose_read_fails_ends_as_the_donors_does)
     {

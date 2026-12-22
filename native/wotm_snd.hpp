@@ -899,7 +899,7 @@ private:
     // with the stage's own. Frame locked (online) that is kMusicLoadFrames game frames after it starts; not frame locked (single player, no
     // frame is counted) a delay from its start that the stage's last loads fit in. A desktop build reads at once, as does a voice, a short stream or music whose first read came at once (cached)
     static constexpr size_t kMusicBytes = 2u << 20;
-    static constexpr u32 kMaxStreamBytes = 64u << 20;   // the most a channel of a named stream may ask for (a state from another PC)
+    static constexpr size_t kMaxNamedLoadBytes = 128u << 20;   // the most the new loads of one restored state may ask for in all
     static constexpr int kAtOnceMs = 100;   // a stream's first read faster than this was not a download
     static constexpr u32 kFadeSamples = 2400;   // 50 ms: the fade-in of music whose samples came late
     static constexpr u32 kMusicLoadFrames = 30;
@@ -1387,8 +1387,15 @@ private:
         } else {
             return false;
         }
-        if (h.perCh == 0 || h.perCh > (64u << 20) / h.nch || h.start > (64u << 20)) return false;
-        return true;
+        return streamInRange(h.start, h.perCh, h.inter, h.nch);
+    }
+    // The values a stream's load works from, as a header may give them and as a restored state names them (StreamName: it may come from
+    // another player's machine): 1 or 2 channels, at most 64 MB of samples in all from within the file's first 64 MB, and channel
+    // turns of whole blocks (fillStream divides by them; their pair stays within 32 bits on every build)
+    static bool streamInRange(u32 start, u32 perCh, u32 inter, u32 nch) {
+        constexpr u32 kMax = 64u << 20;
+        if (nch < 1 || nch > 2 || perCh == 0 || perCh > kMax / nch || start > kMax) return false;
+        return inter != 0 && inter <= kMax / nch && (nch == 1 || inter % 16 == 0);
     }
     // The loader thread: one stream at a time, in runs of kLoadRunSectors, each run's bytes dealt to the channels and the filled marks
     // published after it. A read that fails leaves the rest of the stream silent (what was in plays on)
@@ -1933,17 +1940,20 @@ inline void Engine::loadState(rollback::Reader &r) {
     // restore, a rollback while it loads) or a new one, queued once the state is known good. Its values come with the state: nothing
     // is read here, on the game's thread
     std::vector<std::shared_ptr<StreamLoad>> newLoads;
+    size_t newBytes = 0;   // what the new loads ask for, checked before any is made
     for (int s = 0; s < kMaxSounds; ++s) {
         const SoundState &ss = want->sounds[size_t(s)];
         if (ss.kind != 2 || ss.nch == 0 || ss.nch > 2 || blobs[size_t(2 * s)]) continue;
         const StreamName &n = names[size_t(s)];
-        if (n.lsn == 0 || n.nch != ss.nch || n.perCh == 0 || n.perCh > kMaxStreamBytes || n.inter == 0) { r.ok = false; return; }
+        if (n.lsn == 0 || n.nch != ss.nch || !streamInRange(n.start, n.perCh, n.inter, n.nch)) { r.ok = false; return; }
         std::shared_ptr<StreamLoad> load;
         for (const auto &l : loads_)
             if (l->lsn == n.lsn && l->start == n.start && l->perCh == n.perCh && l->inter == n.inter && l->nch == n.nch) load = l;
         for (const auto &l : newLoads)
             if (l->lsn == n.lsn && l->start == n.start && l->perCh == n.perCh && l->inter == n.inter && l->nch == n.nch) load = l;
         if (!load) {
+            newBytes += size_t(n.perCh) * n.nch;
+            if (newBytes > kMaxNamedLoadBytes) { r.ok = false; return; }
             load = std::make_shared<StreamLoad>();
             load->lsn = n.lsn; load->start = n.start; load->perCh = n.perCh; load->inter = n.inter; load->nch = n.nch;
             load->read = reader_;
