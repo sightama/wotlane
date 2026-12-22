@@ -284,6 +284,17 @@ namespace wotm_net
                 demoted_ = d.frame, demotedForGood_ = d.stays != 0;
             break;
         }
+        case proto::Type::Step:   // (#124) the match drops to the game's 30 Hz mode from this frame: the server holds the inputs back until told
+        {
+            proto::Step st;
+            if (proto::decode(data, st))
+            {
+                stepFrom_ = st.frame, stepTo_ = st.step;
+                if (cfg_.sayStepSeen)
+                    controlQueue_.push_back(proto::encode(proto::StepSeen{st.frame}));
+            }
+            break;
+        }
         case proto::Type::SceneSeats:
         {
             proto::SceneSeats s;
@@ -758,6 +769,13 @@ namespace wotm_net
         if (watching_)   // a spectator takes no seat: nothing to be ready for
             return;
         controlQueue_.push_back(proto::encode(proto::Ready{frame}));
+    }
+
+    uint32_t MatchClient::stepFrom(uint8_t &step) const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        step = stepTo_;
+        return stepFrom_;
     }
 
     uint32_t MatchClient::demotedAt() const

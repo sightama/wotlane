@@ -375,6 +375,8 @@ from before it), so the wire changes only by adding, and every addition is negot
   whose members and waiting watchers are all at 14. A client below it joins every other fight as before, and keeps a big-map fight
   at its seats' monsters. Level 15 (`kWireSeatsPast16`, above `kWire`: no client says it while its game holds 16 seats) is for
   seats 17 to 30 ("Seats past 16"). Every per-seat field of the match messages carries up to `proto::kMaxSeats` (30) seats.
+  Level 16 (`kWireStepSwitch`, above `kWire` until this build's games switch) is a private match's drop to 30 Hz (`Step`,
+  `StepSeen`; "Dropping to 30 Hz" in "The server clock").
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -812,6 +814,14 @@ bot takes a seat, so a member behind the clock is taken out only after `clockLoa
 reloaded mid-match, PLAY AGAIN, REBUILD LEVEL or the pause's RESTART, stops a slow device's game that long, and lockstep waited for it)
 and leaves its seat playing neutral, and a 2-player match seals at 60 Hz. A world (`--world`) on the clock still needs its copy on the
 command line.
+
+**Dropping to 30 Hz.** A private match on the clock at 60 Hz whose members and watchers are all at wire level 16 drops to the game's
+30 Hz mode for the rest of the match once a member's game cannot hold 60 (`clock::RateWatch`): the least of its clock lag in each
+second rises 5 seconds in a row, by 15 frames or more in all. A hitch (a stage load, a page in the background) steps the lag up once
+and a stop adds nothing, so neither switches it. The server picks the switch frame past every member's delay and rollback window
+plus `kStepLeadMs` (0.5 s), tells every member and watcher (`Step`, `event=step_switch`), and relays to one that has not answered
+`StepSeen` no input it could run that frame with; from that frame it seals at 30 Hz (`clockDeadline` keeps the frames before it on
+their period). A member or watcher below level 16 keeps the match at 60, as before.
 
 - **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
   member's game ran its first fight frame, that is once its first two proposals came (one with a start delay of 1), or
