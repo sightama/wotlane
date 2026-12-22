@@ -428,6 +428,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   whose members and waiting watchers are all at wire level 15 seat its AIs too, up to `N`. The seats past the world's are bots that
   a thin joiner at 15 can take, and the copy plays them as players (`WOTM_PLAYERS`, `WOTM_NETBOTS`). A seat past 16 goes only to a
   thin client at 15. While a fight seats past 16, a client below 15 is refused to join or watch it (`Server::past16Wire`).
+  Such a fight's places are its seats: once the world's places are taken, a joiner takes a seat past them, and
+  the `WORLD` line and the full or busy refusals count the fight's seats (`Server::seatsOf`).
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken, or at once when the player who started it sends `SET start=1` (the waiting card's **Start now**, shown to that
   player only, as the bots button is; later players drop in). With no member left the world starts over: the next fight is on the stage the

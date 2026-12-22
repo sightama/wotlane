@@ -13973,6 +13973,37 @@ namespace
         CHECK(p::keyValues(p::words(readUntil(v, "MATCH"))).count("thin"));
     }
 
+    // a fight that seats past 16 holds more places than the world's: with every one of the world's places taken, a thin joiner that knows
+    // seats past 16 takes a seat past them, and the WORLD line counts the fight's seats; once all of them are held it takes no one
+    TEST(bigmap_world_seats_past_16_take_joiners_past_the_world_s_places)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 20;
+        cfg.maxPlayers = 16;
+        RunningServer rs(cfg);
+        const int kSpecies[] = {1, 2, 3, 4, 5, 7, 8, 9, 10};   // the playable monsters
+        std::vector<std::unique_ptr<LineSocket>> members;
+        for (int i = 0; i < 16; ++i)
+        {
+            members.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorldAt(*members.back(), cfg.port, "P" + std::to_string(i), kSpecies[i % 9], p::kWireSeatsPast16, "thin=1 ram=128") ==
+                  "JOINED WRLD");
+        }
+        CHECK(worldMatch(*members.front()).at("players") == "20");
+        for (int i = 16; i < 20; ++i)
+        {
+            members.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorldAt(*members.back(), cfg.port, "P" + std::to_string(i), 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+            const auto m = p::keyValues(p::words(readUntil(*members.back(), "MATCH")));
+            CHECK(m.count("join") && m.count("thin") && std::atoi(m.at("you").c_str()) == i);   // seat i + 1, past 16
+        }
+        LineSocket late;   // every seat held (the joiners' reserved): refused, counted against the fight's seats
+        const std::string why = joinWorldAt(late, cfg.port, "Late", 2, p::kWireSeatsPast16, "thin=1 ram=128");
+        CHECK(why.rfind("ERROR world-busy ", 0) == 0 && why.find("/20)") != std::string::npos);
+        CHECK(readUntil(*members.front(), "WORLD").find(" fighting seats=16/20") != std::string::npos);
+    }
+
     // a thin player joining a fight in progress takes a bot's seat with no state: the copy is asked for none, and its seat is its own from
     // the takeover the server gives it once it says it is ready
     TEST(thin_player_joins_a_fight_in_progress_without_state)
