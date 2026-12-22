@@ -1,5 +1,5 @@
-// ABOUTME: Reads a wotm_server log for big-map world events: whether the world left its big-map city because no fighter there could play
-// ABOUTME: it (a fight left with no 128 MB fighter, or a waiting world a 64 MB client asked to join), not by its ordinary rotation.
+// ABOUTME: Reads a wotm_server log for big-map world events (whether the world left its big-map city because no fighter there could play
+// ABOUTME: it, not by its ordinary rotation) and works out the copy's CPU per thread over a measured window.
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -16,4 +16,12 @@ export function movedOffBigMap(log, from, to) {
 // setting, at most 26 AIs past the game's players (min(seats, 4)), and never fewer than the seats
 export function past16FightMonsters(seats, asked) {
   return Math.max(seats, Math.min(asked, Math.min(seats, 4) + 26));
+}
+
+// Each thread's CPU over a window, in ms per frame of `frames`, busiest first, from two lists of its threads' CPU times in seconds as
+// ps -M gives them (by position: no thread ids). null when the threads changed in the window: a different count, or a time that went
+// down (one thread ended and another started), since then positions no longer name the same threads
+export function threadMsPerFrame(before, after, frames) {
+  if (!after.length || before.length !== after.length || after.some((t, i) => t < before[i])) return null;
+  return after.map((t, i) => Math.round(((t - before[i]) * 1000 / frames) * 100) / 100).sort((a, b) => b - a);
 }
