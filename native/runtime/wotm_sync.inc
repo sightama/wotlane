@@ -55,7 +55,8 @@ namespace wotm_sync
     //   WOTM_INPUTREC=<file>: writes {frame, controller, state} of the input applied in every frame since the level load.
     //   WOTM_INPUTPLAY=<file>: the game sees the recorded input (by frame index) instead of the devices'.
     constexpr uint32_t kPadRead = wotm::fn::scePadRead;
-    constexpr int kControllers = 16;   // 2 ports x 4 multitap slots: players 1..8 (5..8 on the AIs); 9..16 on AIs only (wotm_multi.inc)
+    // 2 ports x 4 multitap slots: players 1..8 (5..8 on the AIs); 9..30 on AIs only (wotm_multi.inc), past 16 in a big-map world
+    constexpr int kControllers = wotm_net::proto::kMaxSeats;
     using wotm_net::InputRecord;   // the recording file's format: wotm_inputfile.hpp
     PS2Runtime *g_runtime = nullptr;
     PS2Runtime::RecompiledFunction g_origPadRead = nullptr;

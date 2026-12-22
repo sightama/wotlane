@@ -287,7 +287,7 @@ namespace wotm_net
         case proto::Type::Step:   // (#124) the match drops to the game's 30 Hz mode from this frame: the server holds the inputs back until told
         {
             proto::Step st;
-            if (proto::decode(data, st))
+            if (cfg_.wire >= proto::kWireStepSwitch && proto::decode(data, st))   // (a game below it cannot switch: it says nothing)
             {
                 stepFrom_ = st.frame, stepTo_ = st.step;
                 if (cfg_.sayStepSeen)

@@ -175,6 +175,8 @@ namespace wotm_net::clock
 
         void add(Clock::time_point at, int lag)
         {
+            if (started_ && at - windowAt_ >= 2 * kWindow)   // a stop (nothing proposed for a window or more): the rises before it end
+                restart();
             if (!started_)
             {
                 started_ = true, windowAt_ = at, windowLeast_ = lag;
