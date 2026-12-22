@@ -39,6 +39,12 @@ namespace wotm_net
         const char *const kPast16NoDrawingRefusal = "ERROR past16 the server is not drawing this fight right now; join the next fight";
         const char *const kPast16WatchRefusal = "ERROR watch-unsupported this fight has more monsters than a game that runs it can hold; "
                                                 "watch it as a thin spectator";
+        // a thin spectator that knows past16, when no copy draws the fight
+        const char *const kPast16NoDrawingWatchRefusal = "ERROR watch-unsupported the server is not drawing this fight right now; watch the "
+                                                         "next one";
+        // a client below the fight's wire level (Server::past16Wire): a reload gets its page the level, drawing alone would not
+        const char *const kPast16WireRefusal = "ERROR past16 this fight needs a newer page; reload the page to join it, or join the next fight";
+        const char *const kPast16WireWatchRefusal = "ERROR watch-unsupported this fight needs a newer page; reload the page to watch it";
 
         // peer->data holds the match's (lobby, slot): 1 + lobby * kTagStride + slot (0 = no token yet). A slot is a seat (below
         // Server::kWatcherTag) or a watcher's entry (kWatcherTag + its index): a lobby has room for kTagStride - kWatcherTag watchers
@@ -225,7 +231,7 @@ namespace wotm_net
             return false;
         }
         // --world-bigmap-monsters runs only where its fights can be: a world with big-map cities, the server clock and the thin stream
-        if (cfg_.worldBigMapMonsters < 0)
+        if (worldBigMapMonstersFor(std::to_string(cfg_.worldBigMapMonsters)) < 0)   // the flag's range, also for a count set directly
         {
             err = "--world-bigmap-monsters takes 0 (off) or 17 to 30";
             return false;
@@ -239,7 +245,7 @@ namespace wotm_net
                     return false;
                 }
         // --world-bigmap-seats seats such a fight's AIs: as many as there are, at most
-        if (cfg_.worldBigMapSeats < 0)
+        if (worldBigMapSeatsFor(std::to_string(cfg_.worldBigMapSeats)) < 0)
         {
             err = "--world-bigmap-seats takes 0 (off) or 17 to " + std::to_string(proto::kMaxSeats);
             return false;
@@ -852,7 +858,7 @@ namespace wotm_net
         {
             const int seat = takeableSeat(*l.match, pick.monster);
             if (c.wire < past16Wire(*l.match))
-                return void(c.link->sendLine(kPast16Refusal));
+                return void(c.link->sendLine(kPast16WireRefusal));
             if (seat >= 0 && !thinPlayerFor(*l.match, c, static_cast<size_t>(seat), true, true))   // a client that draws, and no copy draws it
                 return void(c.link->sendLine((c.thin || c.promote) && !refereeOf(*l.match) ? kPast16NoDrawingRefusal : kPast16Refusal));
         }
@@ -915,8 +921,14 @@ namespace wotm_net
         // spectator needs none
         const bool midFight = l.match && l.match->started;
         const bool thin = l.match && thinFor(l, *l.match, c);
-        if (l.match && l.match->past16 && (!thin || c.wire < past16Wire(*l.match)))
-            return void(c.link->sendLine(kPast16WatchRefusal));
+        // past 16, what the spectator can act on: a reload for the fight's wire level, drawing, then no copy drawing or no room
+        if (l.match && l.match->past16 && c.wire < past16Wire(*l.match))
+            return void(c.link->sendLine(kPast16WireWatchRefusal));
+        if (l.match && l.match->past16 && !thin)
+            return void(c.link->sendLine(!c.thin                ? kPast16WatchRefusal
+                                         : !refereeOf(*l.match) ? kPast16NoDrawingWatchRefusal
+                                                                : "ERROR watch-full " + std::to_string(cfg_.thinSpectators) +
+                                                                      " people are watching this fight already; try again in a minute"));
         if (midFight && !thin && !l.match->dropIn)
             return void(c.link->sendLine("ERROR watch-unsupported this fight can't send its state to a watcher (it has no drop-in); "
                                          "watch the next one from its start"));
