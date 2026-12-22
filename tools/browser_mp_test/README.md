@@ -126,6 +126,20 @@ came from a browser cache, memory or disk; Firefox's requests are not seen). `--
 whole set from the script instead, and reports the storage quota and what `persist()` answers. The local server sends the page with
 `no-store`, so locally every visit downloads the wasm again; `--live` gives the real caching. Muted like every check here.
 
+## A tab left open across a deploy (a web dist before a release)
+
+`node tools/browser_mp_test/world_build_reload.mjs --site <web_dist> --data <runtime>/web_data [--browser firefox]` serves the dist twice:
+- once with a copy under `b/<old page>/` whose `version.json` names another simulation id (a tab left open on the last release);
+- once with that id at the root (the server moved, the site's page not yet).
+
+A local `wotm_server --world` is pinned to the dist's id. The run checks the page's own reload for the world's build refusal (`web/builds.js` `worldBuildReload`):
+- a player and a watcher on the old page come back after one reload onto the root page, with the same name and choice;
+- the waiting card says "The game was updated.";
+- the page's settings are untouched;
+- on the stale site the page reloads once, then the refusal's own sentence stays.
+
+Headless and muted; run it under heavy-run.
+
 ## Fight screenshot (a web dist before a deploy)
 
 `node tools/browser_mp_test/fightshot.mjs chromium|chrome|firefox|brave <page url> <png> [secs] [--log <file>]` opens an AI vs AI fight
