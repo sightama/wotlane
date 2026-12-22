@@ -842,6 +842,18 @@ namespace
         CHECK(!g.counts(true, 900, 4000));      // a second transfer: none again
     }
 
+    // #612 review, finding 1: a link at 1 ms whose pings sent during the transfer are still stuck behind our bytes gives no new reading
+    // for seconds; the standing 1 ms must not open the gate, or the stuck ping's 9013 ms counts when it comes back
+    TEST(rtt_gate_a_standing_reading_does_not_open_it_while_a_ping_is_stuck)
+    {
+        wotm_net::RttGate g;
+        CHECK(g.counts(false, 1, 0));
+        CHECK(!g.counts(true, 1, 100) && !g.counts(true, 1, 400));
+        CHECK(!g.counts(false, 1, 500));
+        CHECK(!g.counts(false, 1, 1550));
+        CHECK(!g.counts(false, 9013, 9313));
+    }
+
     // a link that is truly slow is not hidden: once the transfer is over its long round trips count again, both when they vary (from the
     // second ping sent after the end) and when they hold one value (once the end is more than that value and two ping gaps behind, a ping
     // sent after the end has come back with it)
