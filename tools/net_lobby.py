@@ -28,6 +28,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gamecheck  # noqa: E402
+
 PROTOCOL = 5   # native/net/wotm_net_proto.hpp kProtocol
 WIRE = 15   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7, packed at 8, following a seat at 9), thin players (10), seats past 8 (11), stream-first joins (12), parked seats (13), past 16 monsters (14), seats past 16 (15)
 MASTER_PORT = 7778   # wotm_server --master (proto::kDefaultMasterPort)
@@ -263,12 +266,7 @@ def row_text(r):
 def default_build():
     """The wotm.buildid next to the runtime's wotm.exe (the same one the exe sends to the server). The runtime is found as the other
     scripts find it (gamecheck.runtime_dir): WOTM_RECOMP_DIR, then .wotm_recomp_dir, then <repo>/runtime."""
-    saved = REPO / '.wotm_recomp_dir'
-    if os.environ.get('WOTM_RECOMP_DIR'):
-        runtime = Path(os.environ['WOTM_RECOMP_DIR'])
-    else:
-        runtime = Path(saved.read_text().splitlines()[0].strip()) if saved.exists() else REPO / 'runtime'
-    f = runtime / 'build_dev' / 'ps2xRuntime' / 'wotm.buildid'
+    f = gamecheck.runtime_dir() / 'build_dev' / 'ps2xRuntime' / 'wotm.buildid'
     return f.read_text().strip() if f.exists() else 'sem-buildid'
 
 
