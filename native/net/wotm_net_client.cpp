@@ -13,6 +13,10 @@ namespace wotm_net
         stop();
         cfg_ = c;
         net_ = makeTransport(c.host);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            ordered_ = net_->ordered();
+        }
         if (!net_->open(c.host, c.port, err))
         {
             net_.reset();
@@ -156,6 +160,7 @@ namespace wotm_net
                 for (const auto &d : drops_)
                     inputs_.drop(d.first, d.second);
                 serverAck_ = sentTo_ = s.delay;
+                statePacer_.clear();
                 proposed_.clear();
                 proposedNext_ = s.delay;
                 sentAcks_.assign(static_cast<size_t>(players_), 0u);
@@ -229,7 +234,10 @@ namespace wotm_net
         {
             proto::SnapshotAsk a;
             if (proto::decode(data, a))
+            {
                 snapshotAsked_ = a.frame;
+                statePacer_.clear();   // the server takes only the frame it asks now: what is left of an earlier state is not sent
+            }
             break;
         }
         case proto::Type::SnapshotPart:
@@ -405,12 +413,13 @@ namespace wotm_net
                 net_->send(proto::kControl, c, true);
         for (const std::vector<uint8_t> &c : scene)
             net_->send(proto::kControl, c, true);
+        bool inputWent = false;   // this tick's inputs left now (timed by the state's pacer)
         if (!packet.empty() && !(cfg_.dropInputPercent > 0 && static_cast<int>(rng_() % 100u) < cfg_.dropInputPercent))
         {
             if (cfg_.sendDelayMs > 0)
                 held_.push_back({now + std::chrono::milliseconds(cfg_.sendDelayMs), std::move(packet)});
             else
-                net_->send(proto::kInputs, packet, false);
+                net_->send(proto::kInputs, packet, false), inputWent = true;
         }
         while (!held_.empty() && held_.front().first <= now)
         {
@@ -421,6 +430,11 @@ namespace wotm_net
         std::vector<std::vector<uint8_t>> parts;
         {
             std::lock_guard<std::mutex> lk(mu_);
+            // frames before serverAck_ are the server's already (a takeover moves it past what this side sent): a mark below it would
+            // confirm the part at once
+            sentTo_ = std::max(sentTo_, serverAck_);
+            if (inputWent)
+                statePacer_.inputSent(sentTo_, now);
             statePacer_.confirm(serverAck_, now);
             for (std::vector<uint8_t> part; statePacer_.next(sentTo_, now, part);)
                 parts.push_back(std::move(part));
@@ -742,7 +756,7 @@ namespace wotm_net
         } while (at < total);
         // on one ordered stream the parts are paced behind the inputs; elsewhere (ENet, whose reliable channel has its own flow
         // control beside the inputs' channel) they all go with the next inputs
-        if (net_->ordered())
+        if (ordered_)
             statePacer_.start(std::move(parts));
         else
             controlQueue_.insert(controlQueue_.end(), std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));

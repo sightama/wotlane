@@ -1,5 +1,5 @@
 // ABOUTME: Paces a saved state on a connection that also carries inputs: a part goes out only while the state's bytes the other side
-// ABOUTME: has not confirmed fit a window, which grows while parts cross without queueing and shrinks when they queue (#590).
+// ABOUTME: has not confirmed fit a window, which grows while inputs cross without queueing and shrinks when they queue (#590).
 #pragma once
 
 #include <algorithm>
@@ -11,54 +11,90 @@
 
 namespace wotm_net
 {
-    // A part counts as arrived once the other side confirms a mark sent after it on the same ordered connection (for a donor: the
-    // server acknowledging an own input frame first sent after the part). Each confirmation times the part's crossing: the fastest
-    // one seen is the link without a queue, and a part slower than that by more than kQueueTarget crossed behind a queue. So the
-    // state never stands more than about kQueueTarget (plus one part) ahead of what is sent after it, and the window still grows
-    // until the link is full
+    // Marks are what the other side confirms in order (for a donor: its own input frames, which the server acknowledges). A part counts
+    // as arrived once a mark sent after it on the same ordered connection is confirmed. The inputs themselves are timed, from their
+    // send to their confirmation: the fastest one seen is the link without a queue, and one slower than that by more than kQueueTarget
+    // waited behind the state. The window grows while the inputs cross fast and shrinks when they wait, so an input never waits behind
+    // much more than kQueueTarget of the state, and the window still grows until the link is full
     class StatePacer
     {
     public:
         using Clock = std::chrono::steady_clock;
         static constexpr size_t kPartBytes = 32u * 1024u;   // proto::kSnapshotPartBytes: what one part carries at most
         static constexpr size_t kMinWindow = 2u * kPartBytes, kMaxWindow = 8u * 1024u * 1024u;
-        static constexpr std::chrono::milliseconds kQueueTarget{40};
+        static constexpr std::chrono::milliseconds kQueueTarget{30};
+        static constexpr size_t kRecent = 3;   // inputs judged together (StatePacer::confirm)
         // nothing confirmed for this long (a game that stopped sending inputs, or marks that never come): the parts on their way
-        // count as arrived, so the state still goes, at kMinWindow per this long at worst
+        // count as arrived and the window starts small again, so the state still goes, at kMinWindow per this long at worst
         static constexpr std::chrono::milliseconds kStallAfter{1000};
 
         // a new state to send: what was still waiting of an earlier one goes; the window starts small again
         void start(std::vector<std::vector<uint8_t>> parts)
         {
+            clear();
             parts_.assign(std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
+        }
+
+        // nothing to send (a new ask, whose state comes later, or a new match): the parts still waiting go
+        void clear()
+        {
+            parts_.clear();
             flight_.clear();
+            inputs_.clear();
+            recent_.clear();
             inFlight_ = 0;
             window_ = kMinWindow;
             fastest_ = Clock::duration::max();
+            shrunk_ = false;
             lastShrink_ = {};
         }
 
         bool done() const { return parts_.empty(); }
         size_t window() const { return window_; }
 
-        // the other side has every mark before `mark` (for a donor: the server's ack of its own inputs)
+        // an input went out carrying the marks before `end` (timed only while the state is being sent)
+        void inputSent(uint32_t end, Clock::time_point now)
+        {
+            if (!parts_.empty() || !flight_.empty())
+                inputs_.push_back({end, now});
+        }
+
+        // the other side has every mark before `mark`
         void confirm(uint32_t mark, Clock::time_point now)
         {
+            size_t arrived = 0;
             while (!flight_.empty() && flight_.front().mark < mark)
             {
-                const Part &p = flight_.front();
-                const Clock::duration took = now - p.sentAt;
-                fastest_ = std::min(fastest_, took);
-                if (took <= fastest_ + kQueueTarget)
-                    window_ = std::min(kMaxWindow, window_ + p.bytes);
-                else if (now - lastShrink_ >= fastest_ + kQueueTarget)   // once per crossing: the parts behind it queued for the same reason
-                {
-                    window_ = std::max(kMinWindow, window_ * 3 / 4);
-                    lastShrink_ = now;
-                }
-                inFlight_ -= p.bytes;
+                arrived += flight_.front().bytes;
+                inFlight_ -= flight_.front().bytes;
                 flight_.pop_front();
             }
+            bool waited = false, shrink = false;
+            while (!inputs_.empty() && inputs_.front().end <= mark)
+            {
+                const Input &in = inputs_.front();
+                const Clock::duration took = now - in.sentAt;
+                fastest_ = std::min(fastest_, took);
+                // the other side confirms when it next answers (for a donor: when the server seals a frame), which adds up to a period
+                // to any one crossing. One slow input stops the window growing; it shrinks only when the least of the last kRecent is
+                // slow too, which is the queue's own share
+                recent_.push_back(took);
+                if (recent_.size() > kRecent)
+                    recent_.pop_front();
+                waited = waited || took > fastest_ + kQueueTarget;
+                // once per queue: inputs sent before the last shrink waited behind the bytes that caused it
+                if (*std::min_element(recent_.begin(), recent_.end()) > fastest_ + kQueueTarget && (!shrunk_ || in.sentAt >= lastShrink_))
+                    shrink = true;
+                inputs_.pop_front();
+            }
+            if (shrink)
+            {
+                window_ = std::max(kMinWindow, window_ * 3 / 4);
+                shrunk_ = true;
+                lastShrink_ = now;
+            }
+            else if (!waited)
+                window_ = std::min(kMaxWindow, window_ + arrived);
         }
 
         // the next part to send now, if the window has room; `mark` is the first mark that will be sent only after it
@@ -67,8 +103,8 @@ namespace wotm_net
             if (parts_.empty())
                 return false;
             if (!flight_.empty() && now - flight_.front().sentAt >= kStallAfter)
-                flight_.clear(), inFlight_ = 0;
-            if (!flight_.empty() && inFlight_ + parts_.front().size() > window_)
+                flight_.clear(), inputs_.clear(), inFlight_ = 0, window_ = kMinWindow;
+            if (inFlight_ >= window_)   // a part goes while the window has room left (an encoded part is a little over kPartBytes)
                 return false;
             part = std::move(parts_.front());
             parts_.pop_front();
@@ -84,10 +120,18 @@ namespace wotm_net
             uint32_t mark;
             Clock::time_point sentAt;
         };
+        struct Input
+        {
+            uint32_t end;
+            Clock::time_point sentAt;
+        };
         std::deque<std::vector<uint8_t>> parts_;
         std::deque<Part> flight_;
+        std::deque<Input> inputs_;
+        std::deque<Clock::duration> recent_;   // the last kRecent inputs' crossings
         size_t inFlight_ = 0, window_ = kMinWindow;
         Clock::duration fastest_ = Clock::duration::max();
+        bool shrunk_ = false;
         Clock::time_point lastShrink_{};
     };
 }
