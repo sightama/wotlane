@@ -85,6 +85,16 @@ class MatchChunksTest(unittest.TestCase):
         # 3MILE_LS is on the disc but no code loads it
         self.assertEqual(t['many'], [CHUNK['SND/GENAM_LS.BNK'], CHUNK['SND/APE_LS.BNK'], CHUNK['SND/LIZRD_LS.BNK'], 30, 31])
 
+    def test_code_that_names_no_low_resolution_bank_on_the_disc_is_refused(self):
+        # an ELF of another layout (or another disc's) would otherwise write an empty 'many' and fights of 3 would prefetch no bank
+        monkey = fight(1, [1, 1], ['LVL/CENTRAL.NGP', 'MON/MONKEY0.NGP', 'RST/MONKEY.CHR'])
+        with self.assertRaisesRegex(ValueError, 'no SND/\\*_LS.BNK'):
+            wmc.table([monkey], [monkey], FILES, b'\x00nothing here\x00')
+
+    def test_a_file_missing_from_the_iso_is_said_by_name(self):
+        with self.assertRaisesRegex(ValueError, 'SCUS_971.97 is not on game.iso'):
+            wmc.read_file('game.iso', FILES, 'SCUS_971.97')
+
     def test_the_banks_the_game_loads_are_the_bank_names_in_its_code(self):
         self.assertEqual(wmc.banks_in_code(GAME), {'SND/GENAM_LS.BNK', 'SND/APE_LS.BNK', 'SND/LIZRD_LS.BNK', 'SND/MANTS_LS.BNK',
                                                    'SND/LIZARD_S.BNK'})
