@@ -23,7 +23,7 @@ namespace wotm_net
         static constexpr size_t kPartBytes = 32u * 1024u;   // proto::kSnapshotPartBytes: what one part carries at most
         static constexpr size_t kMinWindow = 2u * kPartBytes, kMaxWindow = 8u * 1024u * 1024u;
         static constexpr std::chrono::milliseconds kQueueTarget{30};
-        static constexpr size_t kRecent = 3;   // inputs judged together (StatePacer::confirm)
+        static constexpr size_t kRecent = 3, kGrowGuard = 2;   // inputs judged together to shrink, and to stop growing (confirm)
         // nothing confirmed for this long (a game that stopped sending inputs, or marks that never come): the parts on their way
         // count as arrived and the window starts small again, so the state still goes, at kMinWindow per this long at worst
         static constexpr std::chrono::milliseconds kStallAfter{1000};
@@ -41,20 +41,26 @@ namespace wotm_net
             parts_.clear();
             flight_.clear();
             inputs_.clear();
-            recent_.clear();
+            recent_.clear(), latest_.clear();
             inFlight_ = 0;
             window_ = kMinWindow;
             fastest_ = Clock::duration::max();
             shrunk_ = false;
             lastShrink_ = {};
+            lastInputEnd_ = lastConfirmed_ = 0;   // a new match counts its marks from its start again
         }
 
         bool done() const { return parts_.empty(); }
         size_t window() const { return window_; }
 
-        // an input went out carrying the marks before `end` (timed only while the state is being sent)
+        // an input went out carrying the marks before `end` (timed only while the state is being sent, and only one that carries a mark
+        // for the first time: a resend, or one whose marks are confirmed already, would be confirmed by an earlier answer, and a crossing
+        // timed short would hold the window small on a link with any round trip)
         void inputSent(uint32_t end, Clock::time_point now)
         {
+            if (end <= lastInputEnd_ || end <= lastConfirmed_)
+                return;
+            lastInputEnd_ = end;
             if (!parts_.empty() || !flight_.empty())
                 inputs_.push_back({end, now});
         }
@@ -62,6 +68,7 @@ namespace wotm_net
         // the other side has every mark before `mark`
         void confirm(uint32_t mark, Clock::time_point now)
         {
+            lastConfirmed_ = std::max(lastConfirmed_, mark);
             size_t arrived = 0;
             while (!flight_.empty() && flight_.front().mark < mark)
             {
@@ -76,15 +83,21 @@ namespace wotm_net
                 const Clock::duration took = now - in.sentAt;
                 fastest_ = std::min(fastest_, took);
                 // the other side confirms when it next answers (for a donor: when the server seals a frame), which adds up to a period
-                // to any one crossing. One slow input stops the window growing; it shrinks only when the least of the last kRecent is
-                // slow too, which is the queue's own share
-                recent_.push_back(took);
-                if (recent_.size() > kRecent)
-                    recent_.pop_front();
-                waited = waited || took > fastest_ + kQueueTarget;
-                // once per queue: inputs sent before the last shrink waited behind the bytes that caused it
-                if (*std::min_element(recent_.begin(), recent_.end()) > fastest_ + kQueueTarget && (!shrunk_ || in.sentAt >= lastShrink_))
-                    shrink = true;
+                // to any one crossing, so no single one decides. The window stops growing while the last kGrowGuard were all slow, and
+                // shrinks only when kRecent in a row were, which is the queue's own share. Once per queue: inputs sent before the last
+                // shrink waited behind the bytes that caused it, so only the ones after it count toward another shrink
+                latest_.push_back(took);
+                if (latest_.size() > kGrowGuard)
+                    latest_.pop_front();
+                waited = waited || *std::min_element(latest_.begin(), latest_.end()) > fastest_ + kQueueTarget;
+                if (!shrunk_ || in.sentAt >= lastShrink_)
+                {
+                    recent_.push_back(took);
+                    if (recent_.size() > kRecent)
+                        recent_.pop_front();
+                    if (recent_.size() == kRecent && *std::min_element(recent_.begin(), recent_.end()) > fastest_ + kQueueTarget)
+                        shrink = true;
+                }
                 inputs_.pop_front();
             }
             if (shrink)
@@ -92,6 +105,7 @@ namespace wotm_net
                 window_ = std::max(kMinWindow, window_ * 3 / 4);
                 shrunk_ = true;
                 lastShrink_ = now;
+                recent_.clear(), latest_.clear();
             }
             else if (!waited)
                 window_ = std::min(kMaxWindow, window_ + arrived);
@@ -103,7 +117,7 @@ namespace wotm_net
             if (parts_.empty())
                 return false;
             if (!flight_.empty() && now - flight_.front().sentAt >= kStallAfter)
-                flight_.clear(), inputs_.clear(), inFlight_ = 0, window_ = kMinWindow;
+                flight_.clear(), inputs_.clear(), recent_.clear(), latest_.clear(), inFlight_ = 0, window_ = kMinWindow;
             if (inFlight_ >= window_)   // a part goes while the window has room left (an encoded part is a little over kPartBytes)
                 return false;
             part = std::move(parts_.front());
@@ -128,10 +142,12 @@ namespace wotm_net
         std::deque<std::vector<uint8_t>> parts_;
         std::deque<Part> flight_;
         std::deque<Input> inputs_;
-        std::deque<Clock::duration> recent_;   // the last kRecent inputs' crossings
+        std::deque<Clock::duration> recent_;   // the last kRecent inputs' crossings since the last shrink
+        std::deque<Clock::duration> latest_;   // the last kGrowGuard inputs' crossings
         size_t inFlight_ = 0, window_ = kMinWindow;
         Clock::duration fastest_ = Clock::duration::max();
         bool shrunk_ = false;
+        uint32_t lastInputEnd_ = 0, lastConfirmed_ = 0;   // the newest input timed, and the newest mark confirmed
         Clock::time_point lastShrink_{};
     };
 }

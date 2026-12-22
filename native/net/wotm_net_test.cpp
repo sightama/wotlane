@@ -12503,6 +12503,69 @@ namespace
     }
 
     // a stall after the window grew starts it small again (nothing says the link took more), and clear() drops what still waits
+    // an input timed is one that carries new marks: one whose marks are confirmed already (an ack-only packet sends no new own frame)
+    // or no newer than one timed before (a resend) would be confirmed at once or by the earlier one's ack, and a crossing of 0 ms
+    // would hold the window at its least on any link with a round trip past kQueueTarget (#600 review)
+    TEST(state_pacer_times_only_inputs_with_new_marks)
+    {
+        using C = StatePacer::Clock;
+        const size_t part = StatePacer::kPartBytes;
+        StatePacer p;
+        p.start(std::vector<std::vector<uint8_t>>(400, std::vector<uint8_t>(part)));
+        C::time_point t{};
+        std::vector<uint8_t> out;
+        uint32_t mark = 10;
+        while (p.next(mark, t, out))
+            ++mark;   // parts 10 and 11, mark 12
+        p.inputSent(13, t);   // carries mark 12, the first after the parts
+        t += std::chrono::milliseconds(100);   // a 100 ms round trip
+        p.inputSent(13, t);   // a resend of the same marks: not timed
+        p.confirm(13, t);
+        CHECK(p.window() == 4 * part);   // the 100 ms crossing is the fastest: the window grew
+        p.inputSent(13, t);   // marks the other side confirmed already (an ack-only packet): not timed
+        p.confirm(13, t);
+        mark = 13;
+        while (p.next(mark, t, out))
+            ++mark;
+        p.inputSent(mark + 1, t);
+        t += std::chrono::milliseconds(110);   // 110 ms: within kQueueTarget of the true fastest, 100 ms
+        p.confirm(mark + 1, t);
+        CHECK(p.window() == 8 * part);
+    }
+
+    // a shrink judges only crossings that all came after it: the samples before it are dropped, so one input that caught a whole
+    // period of waiting for the other side's answer does not shrink the window again (#600 review)
+    TEST(state_pacer_shrinks_again_only_on_a_full_set_of_crossings_after_the_last_shrink)
+    {
+        using C = StatePacer::Clock;
+        const size_t part = StatePacer::kPartBytes;
+        StatePacer p;
+        p.start(std::vector<std::vector<uint8_t>>(400, std::vector<uint8_t>(part)));
+        C::time_point t{};
+        std::vector<uint8_t> out;
+        uint32_t mark = 1;
+        auto round = [&](int ms) {   // the window's parts, one input after them, and its confirmation `ms` later
+            while (p.next(mark, t, out))
+                ++mark;
+            p.inputSent(mark + 1, t);
+            ++mark;
+            t += std::chrono::milliseconds(ms);
+            p.confirm(mark, t);
+        };
+        round(20), round(20), round(20);   // the fastest is 20 ms; the window grows to 16 parts
+        CHECK(p.window() == 16 * part);
+        round(90);   // one slow crossing alone (it may be a period of waiting for the answer): the window still grows
+        CHECK(p.window() == 32 * part);
+        round(90);   // two slow in a row: no growth
+        CHECK(p.window() == 32 * part);
+        round(90);   // three slow in a row: a shrink by a quarter
+        CHECK(p.window() == 24 * part);
+        round(60);   // one slow crossing after the shrink: not three, no second shrink, and no growth
+        CHECK(p.window() == 24 * part);
+        round(20);   // fast again: it grows
+        CHECK(p.window() > 24 * part);
+    }
+
     TEST(state_pacer_starts_small_again_after_a_stall_and_clear_drops_the_rest)
     {
         StatePacer p;
@@ -12529,9 +12592,10 @@ namespace
     }
 
 #ifndef _WIN32
-    // A TCP relay in front of the server's WebSocket port whose upload (client to server) goes at `kbit` per second, as a home uplink
-    // does: what the client sends faster waits in the sockets' buffers, the way it waits in a modem's. The download is not limited
-    struct UplinkThrottle
+    // A TCP relay in front of the server's WebSocket port whose upload (client to server) goes at `upKbit` per second and download at
+    // `downKbit` (0: no limit), as a home link does: what one side sends faster waits in the sockets' buffers, the way it waits in a
+    // modem's. Each direction holds what it carries for half of `rttMs` (the path's own round trip), after its rate
+    struct LinkThrottle
     {
         uint16_t port = 0;
         std::atomic<bool> stop{false};
@@ -12542,7 +12606,7 @@ namespace
         std::vector<int> sockets;
         int listener = -1;
 
-        UplinkThrottle(uint16_t to, int kbit)
+        LinkThrottle(uint16_t to, int upKbit, int downKbit = 0, int rttMs = 0)
         {
             listener = ::socket(AF_INET, SOCK_STREAM, 0);
             const int one = 1;
@@ -12553,7 +12617,7 @@ namespace
             port = freePort();
             a.sin_port = htons(port);
             CHECK(::bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 && ::listen(listener, 8) == 0);
-            acceptor = std::thread([this, to, kbit] {
+            acceptor = std::thread([this, to, upKbit, downKbit, rttMs] {
                 while (!stop)
                 {
                     pollfd p{listener, POLLIN, 0};
@@ -12577,12 +12641,12 @@ namespace
                     const int on = 1;
                     ::setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on), ::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
-                    relays.emplace_back([this, c, s, kbit] { relay(c, s, kbit); ::shutdown(s, SHUT_WR); });
-                    relays.emplace_back([this, c, s] { relay(s, c, 0); ::shutdown(c, SHUT_WR); });
+                    relays.emplace_back([this, c, s, upKbit, rttMs] { relay(c, s, upKbit, rttMs / 2); ::shutdown(s, SHUT_WR); });
+                    relays.emplace_back([this, c, s, downKbit, rttMs] { relay(s, c, downKbit, rttMs - rttMs / 2); ::shutdown(c, SHUT_WR); });
                 }
             });
         }
-        ~UplinkThrottle()
+        ~LinkThrottle()
         {
             stop = true;
             acceptor.join();
@@ -12594,18 +12658,29 @@ namespace
                 ::close(s);
             ::close(listener);
         }
-        // copies `from` to `to`; with kbit > 0, no faster than that: it reads only what the rate has allowed since, and an idle link
-        // saves up at most one read's worth (a token bucket), so a burst after a quiet spell goes at the rate too
-        void relay(int from, int to, int kbit)
+        // copies `from` to `to`, each read delivered `delayMs` after it was read (bytes on the wire); with kbit > 0, no faster than
+        // that: it reads only what the rate has allowed since, and an idle link saves up at most one read's worth (a token bucket), so
+        // a burst after a quiet spell goes at the rate too
+        void relay(int from, int to, int kbit, int delayMs)
         {
+            using SC = std::chrono::steady_clock;
+            std::deque<std::pair<SC::time_point, std::string>> wire;
             char buf[4096];
             double tokens = 0;
-            auto last = std::chrono::steady_clock::now();
+            auto last = SC::now();
             while (!stop)
             {
+                auto now = SC::now();
+                for (; !wire.empty() && wire.front().first <= now; wire.pop_front())
+                    for (size_t sent = 0; sent < wire.front().second.size();)
+                    {
+                        const ssize_t k = ::send(to, wire.front().second.data() + sent, wire.front().second.size() - sent, wotm_net::kSendFlags);
+                        if (k <= 0)
+                            return;
+                        sent += static_cast<size_t>(k);
+                    }
                 if (kbit > 0)
                 {
-                    const auto now = std::chrono::steady_clock::now();
                     tokens = std::min(static_cast<double>(sizeof buf), tokens + std::chrono::duration<double>(now - last).count() * kbit * 125.0);
                     last = now;
                     if (tokens < sizeof buf)
@@ -12614,19 +12689,19 @@ namespace
                         continue;
                     }
                 }
+                // wait for bytes no longer than until the next delivery is due
+                int waitMs = 20;
+                if (!wire.empty())
+                    waitMs = static_cast<int>(std::max<int64_t>(
+                        0, std::chrono::duration_cast<std::chrono::milliseconds>(wire.front().first - now).count()));
                 pollfd p{from, POLLIN, 0};
-                if (::poll(&p, 1, 20) <= 0)
+                if (::poll(&p, 1, waitMs) <= 0)
                     continue;
                 const ssize_t n = ::recv(from, buf, sizeof buf, 0);
                 if (n <= 0)
                     return;
-                for (ssize_t sent = 0; sent < n;)
-                {
-                    const ssize_t k = ::send(to, buf + sent, static_cast<size_t>(n - sent), wotm_net::kSendFlags);
-                    if (k <= 0)
-                        return;
-                    sent += k;
-                }
+                now = SC::now();
+                wire.emplace_back(now + std::chrono::milliseconds(delayMs), std::string(buf, static_cast<size_t>(n)));
                 tokens -= static_cast<double>(n);
             }
         }
@@ -12644,18 +12719,20 @@ namespace
         return most;
     }
 
-    // A member that sends the fight's state over a 20 Mbit/s uplink keeps sending its inputs: none waits behind more than about 50 ms
-    // of the state (#590), and the state still arrives about as fast as the link takes it. Prod states are 1.4 to 7.6 MB (4.5 MB median)
-    TEST(clock_donor_inputs_do_not_wait_behind_its_state)
+    // A member that sends the fight's state over an uplink of `kbit` with a round trip of `rttMs` keeps sending its inputs: none waits
+    // behind more than about 50 ms of the state (#590; a frame, 33 ms, comes on top, and a loaded machine needs room: 150 ms), and the
+    // state arrives within `maxTransferMs` of the ask (each case: 10% over the time it took sent all at once, before the pacing). The
+    // state is 4 MiB (prod states are 1.4 to 7.6 MB, 4.5 MB median). Prints the pacer's window every 250 ms of the transfer, in KiB
+    void donorThroughUplink(const char *name, int kbit, int rttMs, uint32_t maxTransferMs)
     {
-        const fs::path dir = tempDir("donorpacing");
+        const fs::path dir = tempDir(name);
         ServerConfig cfg = hostedCopyConfig(dir);
         cfg.serverClock = true;
         cfg.worldStartWaitMs = 600;
         cfg.wsPort = freePort();
         cfg.diagEveryMs = 250;
         RunningServer rs(cfg);
-        UplinkThrottle link(cfg.wsPort, 20000);
+        LinkThrottle link(cfg.wsPort, kbit, 0, rttMs);
         std::vector<std::unique_ptr<LineSocket>> lines;
         auto ms = startWorldMembers(cfg, {"Ana"}, lines,
                                     [&](size_t, ClientConfig &c) { c.host = "ws://127.0.0.1:" + std::to_string(link.port) + "/match"; }, false);
@@ -12667,17 +12744,38 @@ namespace
         CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
         LineSocket c;
         auto cy = startJoiner(cfg, c, "Cy");
-        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 30000));
+        std::string windows;
+        for (int i = 0; i < 800 && cy->client.takeoverFrame() == MatchClient::kNoFrame; ++i)
+        {
+            if (i % 5 == 0)
+                windows += " " + std::to_string(ana->client.statePaceWindow() / 1024u);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        CHECK(cy->client.takeoverFrame() != MatchClient::kNoFrame);
         std::this_thread::sleep_for(std::chrono::milliseconds(600));   // the diag window the transfer ended in is written
         const std::string diag = readDiagDir(dir / "diag");
         const uint32_t gap = maxDiagField(diag, "Ana", "in_gap_max_ms");
-        const size_t at = diag.find("event=drop_in_state ");
-        const size_t msAt = at == std::string::npos ? std::string::npos : diag.find(" ms=", at);
-        const uint32_t transferMs = msAt == std::string::npos ? 0u : static_cast<uint32_t>(std::stoul(diag.substr(msAt + 4)));
-        std::printf("  donor pacing: worst gap between Ana's inputs %u ms, state of 4 MiB in %u ms (the link alone: 1678 ms)\n", gap, transferMs);        CHECK(gap <= 150u);   // a frame (33 ms) and about 50 ms of state, with room for a loaded machine
-        CHECK(transferMs > 0u && transferMs <= 3100u);   // sent all at once it took 2828 ms from the ask (the link alone: 1678): at most 10% more
+        uint32_t transferMs = 0;   // from the transfer's own line (event=drop_in_state ... ms=N)
+        {
+            std::istringstream in(diag);
+            for (std::string line; std::getline(in, line);)
+                if (line.find("event=drop_in_state ") != std::string::npos)
+                    if (const size_t at = line.find(" ms="); at != std::string::npos)
+                        transferMs = static_cast<uint32_t>(std::stoul(line.substr(at + 4)));
+        }
+        std::printf("  %s: %d kbit/s, round trip %d ms: worst gap between Ana's inputs %u ms, 4 MiB from the ask in %u ms (the link "
+                    "alone: %u ms); window (KiB):%s\n",
+                    name, kbit, rttMs, gap, transferMs, static_cast<uint32_t>(4u * 1024u * 1024u * 8u / static_cast<uint32_t>(kbit)), windows.c_str());
+        CHECK(gap > 0u && gap <= 150u);   // 0: no diag line named Ana's inputs
+        CHECK(transferMs > 0u && transferMs <= maxTransferMs);
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !cy->failed);
     }
+
+    TEST(donor_pacing_20mbit_rtt0) { donorThroughUplink("donorpace_20m_0", 20000, 0, 60000); }
+    TEST(donor_pacing_20mbit_rtt40) { donorThroughUplink("donorpace_20m_40", 20000, 40, 60000); }
+    TEST(donor_pacing_20mbit_rtt100) { donorThroughUplink("donorpace_20m_100", 20000, 100, 60000); }
+    TEST(donor_pacing_20mbit_rtt200) { donorThroughUplink("donorpace_20m_200", 20000, 200, 60000); }
+    TEST(donor_pacing_5mbit_rtt100) { donorThroughUplink("donorpace_5m_100", 5000, 100, 60000); }
 #endif
 
     // a member sending the fight's state on a slow uplink sends no proposals while the state fills it (prod, 2026-12-15: a donor 7.9 s

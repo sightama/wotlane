@@ -141,6 +141,8 @@ namespace wotm_net
         // at or after (kNoFrame: none), and the state saved at `frame` (at or after the one asked), sent in parts
         uint32_t snapshotAsked() const;
         void sendSnapshot(uint32_t frame, const std::vector<uint8_t> &state);
+        // the bytes of the donated state allowed on their way now (StatePacer's window; what the tests watch)
+        size_t statePaceWindow() const;
         // A late joiner (ClientConfig::lateJoin): true once the whole state has arrived, with the frame it was saved at. The timeline
         // keeps the fight's first frames (the joiner runs them to build the baseline the state is decoded against) until the game says
         // it restored the state (restored()); it then starts at that frame (InputTimeline::startAt). ready() tells the server it has run
@@ -217,7 +219,15 @@ namespace wotm_net
         // on the server clock: this player's proposals by frame (sent from serverAck_ on, kept until sealed), and the first not made yet
         std::map<uint32_t, PadState> proposed_;
         uint32_t proposedNext_ = 0;
-        std::deque<std::pair<Clock::time_point, std::vector<uint8_t>>> held_;   // ClientConfig::sendDelayMs: input packets held back
+        // ClientConfig::sendDelayMs: input packets held back, each with when it goes and the end of the own frames it carries for the
+        // first time (0: none; the state's pacer times it when it goes)
+        struct HeldInput
+        {
+            Clock::time_point due;
+            std::vector<uint8_t> packet;
+            uint32_t end;
+        };
+        std::deque<HeldInput> held_;
         std::vector<proto::Away> awayQueue_;
         std::vector<proto::Window> windowQueue_;
         std::vector<std::vector<uint8_t>> controlQueue_;   // encoded control messages from the game's thread (snapshot parts, ready)

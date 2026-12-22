@@ -350,6 +350,7 @@ namespace wotm_net
     void MatchClient::sendInput(Clock::time_point now)
     {
         std::vector<uint8_t> packet;
+        uint32_t inputEnd = 0;   // the end of the own frames the packet carries for the first time (0: none)
         std::vector<proto::Away> aways;
         std::vector<proto::Hash> hashes;
         std::vector<proto::Window> windows;
@@ -389,6 +390,8 @@ namespace wotm_net
                         m.own.states.push_back(!cfg_.clock ? inputs_.get(local_, f) : it != proposed_.end() ? it->second : PadState{});
                     }
                     packet = proto::encode(m);
+                    if (to > sentTo_)   // it carries own frames for the first time: the state's pacer times it (an ack-only packet, or a
+                        inputEnd = to;  // resend, would be confirmed by an earlier answer)
                     sentTo_ = std::max(sentTo_, to);
                     sentAcks_ = acks;
                     dirty_ = false;
@@ -413,17 +416,18 @@ namespace wotm_net
                 net_->send(proto::kControl, c, true);
         for (const std::vector<uint8_t> &c : scene)
             net_->send(proto::kControl, c, true);
-        bool inputWent = false;   // this tick's inputs left now (timed by the state's pacer)
+        uint32_t wentEnd = 0;   // the newest end of own frames that left now for the first time (timed by the state's pacer)
         if (!packet.empty() && !(cfg_.dropInputPercent > 0 && static_cast<int>(rng_() % 100u) < cfg_.dropInputPercent))
         {
             if (cfg_.sendDelayMs > 0)
-                held_.push_back({now + std::chrono::milliseconds(cfg_.sendDelayMs), std::move(packet)});
+                held_.push_back({now + std::chrono::milliseconds(cfg_.sendDelayMs), std::move(packet), inputEnd});
             else
-                net_->send(proto::kInputs, packet, false), inputWent = true;
+                net_->send(proto::kInputs, packet, false), wentEnd = inputEnd;
         }
-        while (!held_.empty() && held_.front().first <= now)
+        while (!held_.empty() && held_.front().due <= now)
         {
-            net_->send(proto::kInputs, held_.front().second, false);
+            net_->send(proto::kInputs, held_.front().packet, false);
+            wentEnd = std::max(wentEnd, held_.front().end);
             held_.pop_front();
         }
         // the state's parts the window has room for, after this tick's inputs (an input never waits behind more state than it allows)
@@ -433,8 +437,8 @@ namespace wotm_net
             // frames before serverAck_ are the server's already (a takeover moves it past what this side sent): a mark below it would
             // confirm the part at once
             sentTo_ = std::max(sentTo_, serverAck_);
-            if (inputWent)
-                statePacer_.inputSent(sentTo_, now);
+            if (wentEnd != 0)
+                statePacer_.inputSent(wentEnd, now);
             statePacer_.confirm(serverAck_, now);
             for (std::vector<uint8_t> part; statePacer_.next(sentTo_, now, part);)
                 parts.push_back(std::move(part));
@@ -735,6 +739,12 @@ namespace wotm_net
     {
         std::lock_guard<std::mutex> lk(mu_);
         return snapshotAsked_;
+    }
+
+    size_t MatchClient::statePaceWindow() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return statePacer_.window();
     }
 
     static_assert(StatePacer::kPartBytes == proto::kSnapshotPartBytes, "the pacer's window is counted in the state's parts");
