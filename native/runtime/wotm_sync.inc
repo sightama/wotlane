@@ -406,8 +406,21 @@ namespace wotm_sync
     constexpr uint32_t kTimer1HandlerSize = 0xC0u;   // kTimer1Handler: wotm_overrides.cpp
     bool g_timer1InFight = false;   // the running timer1Handler was called by rtMain (wotm_overrides.cpp timer1HandlerNative)
 
+    // WOTM_MATCH's stage is not in this PC's mods/ and the match is online (wotm_overrides.cpp, wotm::matchstage::onlineRefusal): the
+    // line shown instead of joining, since this PC can never play that fight; "" to join. The server's check of the configuration
+    // (the mods digest) still refuses such a PC if it joins anyway
+    std::string g_matchRefusal;
+    void netFail(const std::string &why);   // below, with the network match
+
     void syncVParity(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        // a match this PC refused (init): it ends at the first vsync as a match the server refused does, halted behind the line on
+        // screen and on the page (or with status 3, headless), before the intro or a menu takes input
+        if (static bool refused = false; !refused && !g_matchRefusal.empty())
+        {
+            refused = true;
+            netFail(g_matchRefusal);
+        }
         const bool entry = ctx->pc == kSyncV;
         const uint32_t ra = GPR_U32(ctx, 31);
         if (entry && g_timer1InFight && ra - kTimer1Handler < kTimer1HandlerSize)
@@ -942,27 +955,6 @@ namespace wotm_sync
         return wotm_net::confighash::compose(out, mods);
     }
 
-    // WOTM_MATCH's stage is not in this PC's mods/ and the match is online (wotm_overrides.cpp, wotm::matchstage::onlineRefusal): the
-    // line shown instead of joining, since this PC can never play that fight; "" to join. The server's check of the configuration
-    // (the mods digest) still refuses such a PC if it joins anyway
-    std::string g_matchRefusal;
-    // the match is refused here, before connecting: the line stays on screen (and on the page, with its way back) and no seat waits
-    // for this PC; the headless game ends with the status a stopped match gives (3)
-    void netRefuseSelf(const std::string &why)
-    {
-        std::fprintf(stderr, "[net] not joining: %s\n", why.c_str());
-#ifdef __EMSCRIPTEN__
-        wotmWebNetStall(-1, why.c_str());
-#endif
-        if (wotmHeadless())
-        {
-            std::fflush(nullptr);
-            std::_Exit(3);
-        }
-        wotm_netstatus::g_active = true;
-        wotm_netstatus::setMessage(why + "  (close the window)");
-    }
-
     void netInit(const char *addr)
     {
         wotm_net::ClientConfig c;
@@ -1039,8 +1031,11 @@ namespace wotm_sync
         }
         if (const char *e = std::getenv("WOTM_NET"); e && *e)
         {
-            if (!g_matchRefusal.empty())
-                netRefuseSelf(g_matchRefusal);
+            if (g_fixedStep && !g_matchRefusal.empty())
+            {   // not connecting: no seat waits for this PC, and the first vsync stops the game behind the line (syncVParity)
+                std::fprintf(stderr, "[net] not joining: %s\n", g_matchRefusal.c_str());
+                wotm_netstatus::g_active = true;
+            }
             else if (g_fixedStep)
                 netInit(e);
             else

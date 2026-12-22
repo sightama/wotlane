@@ -15710,3 +15710,13 @@ TEST(matchstage_an_online_pc_without_the_stage_refuses_itself)
     const std::string base = ms::onlineRefusal(true, L::BaseNotStage, "t1", false);
     CHECK(base == "This match is on the map \"t1\", whose base in your mods folder is not a stage: you can't join it");
 }
+
+// The network is on only with both WOTM_NET and WOTM_FIXEDSTEP set (without the fixed step wotm_sync.inc turns it off), so only then
+// can a missing stage be a refusal
+TEST(matchstage_the_network_is_on_with_an_address_and_the_fixed_step)
+{
+    namespace ms = wotm::matchstage;
+    CHECK(ms::networkOn("127.0.0.1:7811", "1"));
+    CHECK(!ms::networkOn("127.0.0.1:7811", nullptr) && !ms::networkOn("127.0.0.1:7811", ""));
+    CHECK(!ms::networkOn(nullptr, "1") && !ms::networkOn("", "1"));
+}

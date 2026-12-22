@@ -3363,8 +3363,8 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
             }
         }
         {
-            const char *net = std::getenv("WOTM_NET");
-            wotm_sync::g_matchRefusal = wotm::matchstage::onlineRefusal(net && *net, stageLookup, stageId, stageCustom);
+            const bool online = wotm::matchstage::networkOn(std::getenv("WOTM_NET"), std::getenv("WOTM_FIXEDSTEP"));
+            wotm_sync::g_matchRefusal = wotm::matchstage::onlineRefusal(online, stageLookup, stageId, stageCustom);
         }
         if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) >= 2 && std::atoi(pl) <= 16)   // past 8: pad AIs of a big fight
         {

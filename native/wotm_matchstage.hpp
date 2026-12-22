@@ -14,7 +14,10 @@ enum class Lookup
     BaseNotStage
 };
 
-// The line an online PC (WOTM_NET set) shows instead of joining, or "" when it can join. `customStage`: the field was "@<id>" (a custom
+// The network is on: an address (WOTM_NET) and the fixed step (WOTM_FIXEDSTEP; without it wotm_sync.inc turns the network off)
+inline bool networkOn(const char *net, const char *fixedStep) { return net && *net && fixedStep && *fixedStep; }
+
+// The line an online PC (networkOn) shows instead of joining, or "" when it can join. `customStage`: the field was "@<id>" (a custom
 // stage) rather than a map id
 inline std::string onlineRefusal(bool online, Lookup lookup, const std::string &id, bool customStage)
 {
