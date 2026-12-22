@@ -15,7 +15,7 @@
 namespace wotm::matchresult
 {
 constexpr int kMaxFighters = 8;   // the score's (the result card's) fighters
-constexpr int kMaxSeats = 16;     // monster slots whose kills and deaths are published: every seat of a world of 16
+constexpr int kMaxSeats = 30;     // monster slots whose kills and deaths are published: every seat of a world, past 16 on a big map
 // the score's own cells (5 + 2 per fighter), then kills and deaths per monster slot (see publishKillsAndDeaths)
 constexpr int kKdTracked = 5 + 2 * kMaxFighters, kKdDeaths = kKdTracked + 1, kKdKills = kKdDeaths + kMaxSeats;
 constexpr int kCells = kKdKills + kMaxSeats;   // see cell()
@@ -107,7 +107,7 @@ inline void publish(const Result &r)
 }
 
 // Kills and deaths of the first kMaxSeats monster slots (`n` slots in the arrays; the global world's fight book): cell kKdTracked is the
-// number of slots the fight counts (1 to kMaxSeats; more than the score's fighters when players 5 to 16 are pad-driven AIs), the deaths
+// number of slots the fight counts (1 to kMaxSeats; more than the score's fighters when players 5 to 30 are pad-driven AIs), the deaths
 // follow from kKdDeaths and the kills from kKdKills. Not counting: 0 everywhere. Written by the game's thread when a death is counted (not
 // by the drawing: the numbers are the fight's, the same on every PC).
 inline void publishKillsAndDeaths(bool tracked, const int *kills, const int *deaths, int n)

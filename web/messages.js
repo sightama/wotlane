@@ -21,6 +21,9 @@ const MESSAGES = [
   [/^watch-full/, 'Too many people are watching that fight already. Try again in a minute.'],
   [/^watch-off/, 'The lobby\'s owner turned watching off.'],
   // a fight past 16 monsters (wotm_server --world-bigmap-monsters): only a game that draws the server's stream joins or watches it
+  [/^past16 this fight needs a newer page/, 'This fight needs a newer version of the game. Reload the page to join it.'],
+  [/^watch-unsupported this fight needs a newer page/, 'This fight needs a newer version of the game. Reload the page to watch it.'],
+  [/^watch-unsupported the server is not drawing/, 'The server isn\'t drawing this fight right now. Watch the next one.'],
   [/^past16 the server is not drawing/, 'The server isn\'t drawing this fight right now. Join the next fight.'],
   [/^past16 /, 'This fight has more monsters than this game can run. Join the next fight.'],
   [/^watch-unsupported this fight has more monsters/, 'This fight has more monsters than this game can run. Watch the next one.'],

@@ -132,3 +132,17 @@ test('a fight past 16 monsters that no copy draws right now tells a page that dr
   assert.equal(friendlyError('past16 the server is not drawing this fight right now; join the next fight'),
     'The server isn\'t drawing this fight right now. Join the next fight.');
 });
+
+test('a fight past 16 monsters that no copy draws right now tells a spectator that draws it so', () => {
+  // native/net/wotm_net_server.cpp kPast16NoDrawingWatchRefusal
+  assert.equal(friendlyError('watch-unsupported the server is not drawing this fight right now; watch the next one'),
+    'The server isn\'t drawing this fight right now. Watch the next one.');
+});
+
+test('a fight past 16 monsters that needs a newer page says to reload, to join and to watch', () => {
+  // native/net/wotm_net_server.cpp kPast16WireRefusal and kPast16WireWatchRefusal: a page below the fight's wire level
+  assert.equal(friendlyError('past16 this fight needs a newer page; reload the page to join it, or join the next fight'),
+    'This fight needs a newer version of the game. Reload the page to join it.');
+  assert.equal(friendlyError('watch-unsupported this fight needs a newer page; reload the page to watch it'),
+    'This fight needs a newer version of the game. Reload the page to watch it.');
+});

@@ -8,6 +8,7 @@
 #include "wotm_net_clock.hpp"
 #include "wotm_net_scenezip.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_judging.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
 #include "wotm_net_pacewatch.hpp"
@@ -34,6 +35,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <csignal>
 #include <cstdio>
 #include <deque>
@@ -45,7 +47,11 @@
 #include <sstream>
 #include <stdexcept>
 #include <memory>
+#include <condition_variable>
 #include <mutex>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>   // _NSGetExecutablePath (selfPath)
+#endif
 #include <limits>
 #include <thread>
 #include <functional>
@@ -828,6 +834,58 @@ namespace
         CHECK(wotm_net::Holdback::latencyFrames(160, 20, 1000.0 / 60) == 2u);   // 70 ms at 16.7 ms is 4, capped at 2 (a round trip is the client's to inflate)
         CHECK(wotm_net::Holdback::latencyFrames(20, 20, 1000.0 / 60) == 0u);
         CHECK(wotm_net::Holdback::latencyFrames(10, 20, 1000.0 / 60) == 0u);
+    }
+
+    // a joiner still catching up plays no seat yet (its seat is the bot's): its reach is not the lead the members trail, its missing input
+    // is not the match's frame, and it is judged by neither the Holdback nor the pace watch. Here its path runs 3 frames past the member's,
+    // as a joiner's does when its delay is cut by the member's rollback window: counted, the member would trail it by 3
+    TEST(judged_seats_leave_out_a_joiner_catching_up_from_the_lead)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 3, 0},    // Ana, the member
+            {false, true, true, false, 103, 90, 300, 300, 9, 0},    // the joiner catching up: ahead of Ana, an input missing far back
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 101u);
+        CHECK(j.holdback.size() == 2u && j.pace.size() == 2u);
+        CHECK(j.holdback[0].active && j.holdback[0].behind == 0u && j.pace[0].behind == 0u);
+        CHECK(!j.holdback[1].active && !j.pace[1].active && j.holdback[1].behind == 0u && j.pace[1].behind == 0u);
+    }
+
+    // nor does a joiner's round trip or delay change what the members' longer paths explain: a near joiner on a long delay would otherwise
+    // excuse a member's trail by the difference between its delay and the joiner's, so a member that holds the match back would go unnamed
+    TEST(judged_seats_leave_out_a_joiner_catching_up_from_the_paths)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 4, 0},    // Ana, at the lead
+            {false, true, false, false, 96, 97, 20, 20, 4, 0},      // Bia, 4 frames behind on the same path and delay
+            {false, true, true, false, 60, 500, 0, 0, 10, 0},       // the joiner catching up: nearer the server, on a longer delay
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 97u);
+        CHECK(j.holdback[1].behind == 4u && j.pace[1].behind == 4u);
+        CHECK(j.holdback[0].behind == 0u && j.pace[0].behind == 0u);
+        CHECK(!j.holdback[2].active && !j.pace[2].active);
+    }
+
+    // the path the members' trails are measured against: the longer one-way time and the shorter delay of each, against the nearest member
+    // and the longest delay among the members (a gone seat and one with no connection count for neither)
+    TEST(judged_seats_excuse_a_longer_path_and_a_shorter_delay)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 6, 0},    // Ana, near, at the lead, the longest delay
+            {false, true, false, false, 94, 95, 220, 220, 3, 7},    // Bia, 100 ms further one way (3 frames), a delay 3 shorter
+            {true, true, false, false, 200, 50, 0, 0, 15, 0},       // gone
+            {false, false, false, false, 100, 101, 0, 0, 15, 0},    // no connection
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 95u);   // what the match waits on: Bia's next input (a gone seat's holds nothing back)
+        CHECK(j.holdback[1].behind == 4u);   // 6 behind, less the path (3 frames, capped at 2)
+        CHECK(j.pace[1].behind == 0u && j.pace[1].spreadMs == 7u);   // 6 behind, less 3 for the path and 3 for the shorter delay
+        CHECK(!j.holdback[2].active && !j.holdback[3].active && j.holdback[0].active);
     }
 
     // away for 2 s, back, away for 2 s again: never over 3 s in one go, so nobody; and a member that left is never named
@@ -1910,7 +1968,7 @@ namespace
     // no further
     TEST(proto_carries_seats_past_16_up_to_kMaxSeats)
     {
-        CHECK(p::kMaxSeats == 30 && p::kMaxPlayers == 16 && p::kWireSeatsPast16 > p::kWirePast16);
+        CHECK(p::kMaxSeats == 30 && p::kMaxPlayers == 16 && p::kWire >= p::kWireSeatsPast16);
         p::Score s{9, std::vector<uint16_t>(30, 0), std::vector<uint16_t>(30, 0)};
         s.kills[29] = 4, s.deaths[20] = 1;
         p::Score sb;
@@ -2572,9 +2630,28 @@ namespace
     // ---- a loaded machine stops a whole process now and then for seconds (the server's thread under test with it) ----
 
     std::atomic<const char *> g_testName{""};   // the test running now (main), for the stall line
+    std::string g_selfPath;                     // this program (selfPath), for the tests that run it as a child
+
+    // this program's own file: what the system says it runs (a program run through PATH has no folder in argv[0], and ChildProcess
+    // runs a path as it is), else argv[0] made absolute
+    std::string selfPath(const char *argv0)
+    {
+        std::error_code ec;
+#if defined(__APPLE__)
+        char buf[4096];
+        uint32_t n = sizeof buf;
+        if (_NSGetExecutablePath(buf, &n) == 0)
+            if (const auto p = std::filesystem::canonical(buf, ec); !ec)
+                return p.string();
+#elif defined(__linux__)
+        if (const auto p = std::filesystem::read_symlink("/proc/self/exe", ec); !ec)
+            return p.string();
+#endif
+        return std::filesystem::absolute(argv0, ec).string();
+    }
 
     // The time this test process could not run: a thread wakes every kTickMs and counts, of each wake more than kLateMs late, the time
-    // past its tick. A stall of a second or more is said with the test it hit (STALL lines), so a flake on a loaded machine shows it
+    // past that. A stall of a second or more is said with the test it hit (STALL lines), so a flake on a loaded machine shows it
     class StallClock
     {
     public:
@@ -2591,6 +2668,13 @@ namespace
             std::lock_guard<std::mutex> lk(mu_);
             return stalledMs_ + stalledPart(nowMs() - lastMs_);
         }
+        // the time this process has run (nowMs less the stalled time), both read at one instant
+        int64_t runMs() const
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            const int64_t now = nowMs();
+            return now - (stalledMs_ + stalledPart(now - lastMs_));
+        }
         // when the last stall ended (nowMs), or 0 with none yet
         int64_t lastStallEndMs() const
         {
@@ -2601,11 +2685,11 @@ namespace
         {
             return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
+        // of a gap between two wakes, the time the process could not run: what is past its tick by more than kLateMs (a lateness up to
+        // that is the machine's ordinary scheduling). It grows with the gap from 0, so the run time (runMs) never steps back
+        static int64_t stalledPart(int64_t gap) { return gap > kLateMs + kTickMs ? gap - kLateMs - kTickMs : 0; }
 
     private:
-        // of a gap between two wakes, the time the process could not run: past its tick, once it is more than kLateMs late
-        static int64_t stalledPart(int64_t gap) { return gap > kLateMs + kTickMs ? gap - kTickMs : 0; }
-
         StallClock()
         {
             lastMs_ = nowMs();
@@ -2633,13 +2717,68 @@ namespace
 
     // A deadline `ms` from now that counts only the time this process could run: a stall moves it later by as long (a line the server,
     // stopped with the process, sends on waking, still counts as on time)
+    // WOTM_NET_TEST_LIMIT_S: a test still running after limitS seconds of wall time has hung. Its servers' log and
+    // "FAILED  <test> (still running after N s: hung; WOTM_NET_TEST_LIMIT_S)" are printed and the run ends with status 3. A wait the
+    // machine's load stretched has no end of its own (waitFor counts its sleeps, RunDeadline adds the time the process was stalled); the
+    // default (600 s) is far past the slowest test, on a loaded or emulated runner too. The test's name, start and log are read under one
+    // lock that main's begin and end take too, so a test that ends as the limit passes is never blamed on the next one, and the thread
+    // is joined before main returns
+    class TestLimit
+    {
+    public:
+        explicit TestLimit(int limitS) : limitS_(limitS), thread_([this] { watch(); }) {}
+        ~TestLimit()
+        {
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                stop_ = true;
+            }
+            cv_.notify_all();
+            thread_.join();
+        }
+        TestLimit(const TestLimit &) = delete;
+        TestLimit &operator=(const TestLimit &) = delete;
+        void begin(const char *name)
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            name_ = name, startMs_ = StallClock::nowMs(), active_ = true;
+        }
+        void end()
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            active_ = false;
+        }
+
+    private:
+        void watch()
+        {
+            std::unique_lock<std::mutex> lk(mu_);
+            while (!stop_)
+            {
+                cv_.wait_for(lk, std::chrono::milliseconds(200));
+                if (stop_ || !active_ || StallClock::nowMs() - startMs_ < int64_t(limitS_) * 1000)
+                    continue;
+                TestLog::get().print();   // (stdout is unbuffered: nothing is lost to _Exit)
+                std::printf("FAILED  %s (still running after %d s: hung; WOTM_NET_TEST_LIMIT_S)\n", name_, limitS_);
+                std::_Exit(3);
+            }
+        }
+        const int limitS_;
+        std::mutex mu_;
+        std::condition_variable cv_;
+        bool stop_ = false, active_ = false;
+        int64_t startMs_ = 0;
+        const char *name_ = "";
+        std::thread thread_;   // last: it starts once the rest is made
+    };
+
     class RunDeadline
     {
     public:
-        explicit RunDeadline(int ms) : endMs_(StallClock::nowMs() + ms), stalledAt_(StallClock::get().stalledMs()) {}
+        explicit RunDeadline(int ms) : endMs_(StallClock::get().runMs() + ms) {}
         int leftMs() const
         {
-            const int64_t left = endMs_ + (StallClock::get().stalledMs() - stalledAt_) - StallClock::nowMs();
+            const int64_t left = endMs_ - StallClock::get().runMs();
             return static_cast<int>(std::clamp<int64_t>(left, 0, std::numeric_limits<int>::max()));
         }
         bool passed() const { return leftMs() <= 0; }
@@ -2651,7 +2790,7 @@ namespace
         }
 
     private:
-        int64_t endMs_, stalledAt_;
+        int64_t endMs_;   // in the process's run time (StallClock::runMs)
     };
 
     // MatchClient::waitFrame for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no frame missing. A
@@ -8302,9 +8441,9 @@ namespace
             if (now != last)
                 last = now, stuck = RunDeadline(stuckMs);
             else if (stuck.passed())
-                return false;
+                return done();   // (it may have come true while it was being given up on, as waitFor's last look)
             if (cap.passed())
-                return false;
+                return done();
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         return true;
@@ -8758,11 +8897,21 @@ namespace
         j.ready(from);   // still at the state's frame, 200 behind
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(j.takeoverFrame() == MatchClient::kNoFrame);
-        // close to the room, and its state checked there (a hash of a frame the room agreed on): seated
-        const uint32_t checked = (ana->frame / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
-        j.sendHash(checked, ana->hashOf(checked));
-        j.ready(ana->frame);
-        CHECK(waitFor([&] { return j.takeoverFrame() != MatchClient::kNoFrame; }));
+        // close to the room, and its state checked there (a hash of a frame the room agreed on): seated. As the game does, it says so
+        // again (with a newer hash) every 15 of the room's frames until it is: the room may have run past kReadyLag before one arrives
+        uint32_t saidAt = MatchClient::kNoFrame;
+        CHECK(waitFor([&] {
+            if (j.takeoverFrame() != MatchClient::kNoFrame)
+                return true;
+            if (const uint32_t now = ana->frame; saidAt == MatchClient::kNoFrame || now >= saidAt + 15u)
+            {
+                const uint32_t checked = (now / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
+                j.sendHash(checked, ana->hashOf(checked));
+                j.ready(now);
+                saidAt = now;
+            }
+            return false;
+        }));
         CHECK(!ana->failed);
     }
 
@@ -13816,12 +13965,15 @@ namespace
         LineSocket t;
         CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
         CHECK(worldMatch(t).count("past16"));
-        LineSocket old;
-        CHECK(joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128").rfind("ERROR past16 ", 0) == 0);
+        LineSocket old;   // a page that draws but does not know past16: reloading gets it the level, joining as thin would not
+        const std::string oldWhy = joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128");
+        CHECK(oldWhy.rfind("ERROR past16 ", 0) == 0 && oldWhy.find("reload") != std::string::npos && oldWhy.find("thin player") == std::string::npos);
         LineSocket w;
         hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWirePast16 - 1) + " thin=1 ram=128");
         w.sendLine("WATCH WRLD Wes");
-        CHECK(readUntil(w, "").rfind("ERROR watch-unsupported ", 0) == 0);
+        const std::string wesWhy = readUntil(w, "");
+        CHECK(wesWhy.rfind("ERROR watch-unsupported ", 0) == 0 && wesWhy.find("reload") != std::string::npos &&
+              wesWhy.find("thin spectator") == std::string::npos);
 
         CopyStarts gone;   // with --copy-restart, between a copy leaving and the next one drawing, the thin seats wait and nobody draws
         ServerConfig gc = past16Config(gone, 30);
@@ -13848,6 +14000,32 @@ namespace
         LineSocket late;
         const std::string why = joinWorldAt(late, gc.port, "Cy", 5, p::kWirePast16, "thin=1 ram=128");
         CHECK(why.rfind("ERROR past16 ", 0) == 0 && why.find("thin player") == std::string::npos && why.find("drawing") != std::string::npos);
+        LineSocket lw;   // a thin spectator that knows past16, too
+        hello(lw, gc.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        lw.sendLine("WATCH WRLD Lu");
+        const std::string luWhy = readUntil(lw, "");
+        CHECK(luWhy.rfind("ERROR watch-unsupported ", 0) == 0 && luWhy.find("drawing") != std::string::npos &&
+              luWhy.find("thin spectator") == std::string::npos);
+    }
+
+    // a fight past 16 whose thin spectator places are all taken tells the next thin spectator it is full, not to watch as a thin one
+    TEST(bigmap_world_past_16_full_of_thin_spectators_says_full)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.thinSpectators = 1;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).count("past16"));
+        LineSocket v;
+        hello(v, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        v.sendLine("WATCH WRLD Val");
+        CHECK(p::keyValues(p::words(readUntil(v, "MATCH"))).count("past16"));
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR watch-full ", 0) == 0);
     }
 
     // a page from another build that asks to watch a fight past 16 is told to reload for the world's build first: that is what it
@@ -13891,6 +14069,12 @@ namespace
               std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 30, c.worldBigMapMonsters = 24; }).find("at least as many") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 24; }).empty());   // seats within the monsters: it starts
+        CHECK(starts([](ServerConfig &c) { c.world = false; }).find("needs --world (") != std::string::npos);
+        // a count set straight in ServerConfig, not through the flag's parse: the same range holds
+        for (const int bad : {10, 16, 31, 40})
+            CHECK(starts([bad](ServerConfig &c) { c.worldBigMapMonsters = bad, c.worldBigMapSeats = 0; }).find("17 to 30") != std::string::npos);
+        for (const int bad : {10, 16, 31})
+            CHECK(starts([bad](ServerConfig &c) { c.worldBigMapSeats = bad; }).find("--world-bigmap-seats takes") != std::string::npos);
     }
 
     // ---- seats 17 to 30 for thin players (--world-bigmap-seats; docs/investigacoes/2026-12-16/supermap-30, H2) ----
@@ -13910,6 +14094,21 @@ namespace
         CHECK(splitList(match.at("names")).size() == 30u && splitList(match.at("bots")).size() == 29u);
         const auto env = starts.wait();
         CHECK(env.at("WOTM_PLAYERS") == "30" && env.at("WOTM_NETBOTS") == match.at("bots"));
+    }
+
+    // a world of 2 seats (--players 2) seats past 16 up to the setting, and so do its monsters: their cap is the fight's seats, which
+    // hold the game's 4 players, not the world's 2 (that cap would stop at 28)
+    TEST(bigmap_world_of_two_seats_seats_past_16_up_to_the_setting)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 30;
+        cfg.maxPlayers = 2;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        const auto tm = worldMatch(t);
+        CHECK(tm.count("past16") && tm.at("players") == "30" && splitList(tm.at("monsters")).size() == 30u);
     }
 
     // a member whose client does not know seats past 16, off by default, and without H1's monsters past 16: the seats stay the world's
@@ -14486,6 +14685,172 @@ namespace
         PadState s;
         CHECK(waitFor([&] { return tia.client.arrived(0, start + 1u, s) && tia.client.arrived(0, from, s); }, 5000));   // its inputs, unbroken
         CHECK(copy->answered >= 1 && !state.empty() && tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // ServerConfig::stateAtFight: a stream-first joiner's state is asked once its game is at the fight (its first sample), so the state
+    // does not share its line with the stage's load and is that much fresher when its game restores it; off, it is asked when it joins
+    // ServerConfig::stateAtFight: what a stream-first joiner whose game reached the fight does about its state, from the room's transfer
+    // and the first frame its inputs reach (its ThinStart, which may be 0 at a fight's very start)
+    TEST(state_at_fight_ask_shares_only_a_state_its_inputs_reach_and_spares_a_kept_one_in_use)
+    {
+        using A = wotm_net::AtFightAsk;
+        const auto ask = [](bool active, bool complete, bool cached, uint32_t asked, uint32_t floor, bool keptInUse) {
+            return wotm_net::atFightAsk({active, complete, cached, false, asked}, floor, keptInUse);
+        };
+        // one on its way that nobody waits for any more (its joiners left: Transfer::unwanted) is not shared, as at a stream-first join
+        // with the flag off (attachJoiner): a new one is begun
+        CHECK(wotm_net::atFightAsk({true, false, false, true, 600}, 500, false) == A::Begin);
+        CHECK(ask(true, false, false, 600, 500, false) == A::Share);   // on its way, of a frame its inputs reach
+        CHECK(ask(true, false, false, 400, 500, false) == A::Wait);    // of an earlier frame: that one ends first
+        CHECK(ask(true, true, false, 600, 500, false) == A::Wait);     // whole, about to be kept: then it is taken from there
+        CHECK(ask(false, false, true, 600, 500, false) == A::Kept);    // kept, of a frame it reaches
+        CHECK(ask(false, false, true, 400, 500, true) == A::Wait);     // kept, older, and others still take it: not cut off under them
+        CHECK(ask(false, false, true, 400, 500, false) == A::Begin);   // kept, older, nobody on it: a new one
+        CHECK(ask(false, false, false, 0, 0, false) == A::Begin);      // none: a new one, ThinStart 0 included
+        CHECK(ask(true, false, false, 0, 0, false) == A::Share);
+    }
+
+    TEST(state_at_fight_asks_a_stream_first_joiners_state_at_its_first_sample)
+    {
+        for (const bool atFight : {false, true})
+        {
+            CopyStarts starts;
+            ServerConfig cfg = thinPlayerConfig(starts);
+            cfg.stateAtFight = atFight;
+            RunningServer rs(cfg);
+            LineSocket a, t;
+            std::map<std::string, std::string> fight;
+            auto ana = startWorldFight(cfg, a, fight);
+            auto copy = playCopy(starts.wait());
+            CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+            ThinPlayer tia;
+            std::string err;
+            CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+                  waitStartedRunning(tia.client, 5000));
+            const uint32_t start = tia.client.firstMissing();   // its ThinStart
+            std::vector<uint8_t> state;
+            uint32_t from = 0;
+            if (atFight)
+            {
+                // its game loads the stage: no sample, and no state asked, past the frame a state asked at its join would have been of
+                // (kClockLeadMs ahead, 2 s at 30 Hz) and then some
+                CHECK(waitProgressing([&] { return copy->frame > start + 120u; }, [&] { return copy->frame.load(); }));
+                CHECK(copy->client.snapshotAsked() == MatchClient::kNoFrame && copy->answered == 0 && !tia.client.snapshot(state, from));
+            }
+            else
+                CHECK(waitFor([&] { return copy->answered >= 1; }, 10000));   // asked at the join, before any sample
+            const uint32_t sampleAt = static_cast<uint32_t>(copy->frame);
+            tia.play(start);
+            CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+            CHECK(!atFight || from > sampleAt);   // a state of a frame after its game reached the fight
+            PadState s;
+            CHECK(waitFor([&] { return tia.client.arrived(0, start + 1u, s) && tia.client.arrived(0, from, s); }, 5000));   // inputs unbroken
+            CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+        }
+    }
+
+    // ...and one whose first sample comes while a state of a frame before its inputs' start is on its way to another joiner waits for
+    // that one to end, then gets one of its own (it cannot run from a frame before its ThinStart)
+    TEST(state_at_fight_joiner_does_not_share_an_older_transfer)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(8000);   // a slow upload: Bia's transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");   // its transfer asks for the state about 2 s ahead (kClockLeadMs)
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();
+        CHECK(waitProgressing([&] { return ana->frame > biaAsked + 30u; }, [&] { return ana->frame.load(); }));   // past that frame
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        CHECK(start > biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's transfer, of an earlier frame, still open
+        tia.play(start);
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 30000));
+        CHECK(from >= start && copy->answered >= 2);   // its own state, after Bia's
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // ...one whose first sample comes while a state of a frame its inputs reach is on its way to another joiner shares it (AtFightAsk::
+    // Share): one upload for both
+    TEST(state_at_fight_joiner_shares_a_transfer_its_inputs_reach)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(8000);   // a slow upload: Bia's transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();   // about 2 s ahead (kClockLeadMs)
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        CHECK(start <= biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's, of a frame Tia's inputs reach, still open
+        tia.play(start);
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 30000));
+        CHECK(from == biaAsked && copy->answered == 1);   // Bia's state, one upload
+        CHECK(waitFor([&] { return bia->snapshotFrame == biaAsked; }, 10000));
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed && !bia->failed);
+    }
+
+    // ...and one whose first sample comes once that state is whole and kept, with nobody taking it, takes the kept one (AtFightAsk::Kept)
+    TEST(state_at_fight_joiner_takes_a_kept_state_its_inputs_reach)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");   // before that frame: its inputs reach it
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        CHECK(start <= biaAsked);
+        CHECK(waitFor([&] { return bia->snapshotFrame == biaAsked; }, 15000));   // Bia has it: the state is kept, nobody on it
+        tia.play(start);   // its first sample only now
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+        CHECK(from == biaAsked && copy->answered == 1);   // the kept state, no second upload
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed && !bia->failed);
     }
 
     // a thin seat taken mid-fight gets none of the copy's frames while its game loads the stage (it sends no samples yet), so they do not
@@ -15211,11 +15576,41 @@ namespace
         stop = true;
         steps.join();
         // stuck: gives up after 300 ms of the time this process runs, as the helper counts it (a stall of the machine is not counted)
-        const int64_t t0 = StallClock::nowMs(), stalled0 = StallClock::get().stalledMs();
+        const int64_t t0 = StallClock::get().runMs();
         CHECK(!waitProgressing([&] { return n > 600; }, [&] { return n.load(); }, 300, 60000));
-        const int64_t took = StallClock::nowMs() - t0 - (StallClock::get().stalledMs() - stalled0);
+        const int64_t took = StallClock::get().runMs() - t0;
         CHECK(took >= 250 && took < 5000);
         CHECK(!waitProgressing([&] { return false; }, [&] { return static_cast<int>(StallClock::nowMs()); }, 1000, 300));   // the cap
+    }
+
+    // the process's run time, read at one instant, never steps back and grows as the process runs
+    TEST(stall_clock_run_time_never_steps_back)
+    {
+        int64_t last = StallClock::get().runMs();
+        bool back = false;
+        for (int i = 0; i < 20000; ++i)
+        {
+            const int64_t now = StallClock::get().runMs();
+            back = back || now < last;
+            last = now;
+        }
+        const int64_t t0 = StallClock::get().runMs();
+        CHECK(!back && waitFor([&] { return StallClock::get().runMs() - t0 >= 40; }, 5000));
+        // the stalled part of a gap between two wakes grows with the gap a millisecond at a time, with no jump where a gap starts to
+        // count: a jump there would set the run time back by as much while a stall goes on
+        bool jumps = false;
+        for (int64_t gap = 0; gap < 2000; ++gap)
+            jumps = jumps || StallClock::stalledPart(gap + 1) - StallClock::stalledPart(gap) > 1;
+        CHECK(!jumps && StallClock::stalledPart(StallClock::kLateMs) == 0 && StallClock::stalledPart(1000) > 0);
+    }
+
+    // a wait whose condition came true while it was deciding to give up (here as its progress is read, past a deadline of 0) succeeds,
+    // as waitFor does
+    TEST(wait_progressing_that_runs_out_as_its_condition_comes_true_succeeds)
+    {
+        bool done = false;
+        int reads = 0;
+        CHECK(waitProgressing([&] { return done; }, [&] { return ++reads > 1 ? (done = true, 0) : 0; }, 0, 0));
     }
 
     // a promotion that names a frame well behind the frames sealed (more than Server::kReadyCheckedLag) is ignored too: the seat stays
@@ -17122,6 +17517,64 @@ namespace
         CHECK(waitFor([&] { return !c.running(); }, 5000));
         CHECK(c.exitStatus() == 0 && c.output().size() == 4096u);
     }
+
+    // ---- the run's time limit per test (main: WOTM_NET_TEST_LIMIT_S) ----
+
+    // a test that never ends, run only by the next test (WOTM_NET_TEST_HANG=1 in a child of this program); otherwise it passes at once
+    TEST(test_limit_hang_target)
+    {
+        const char *hang = std::getenv("WOTM_NET_TEST_HANG");
+        if (!hang || std::string(hang) != "1")
+            return;
+        for (;;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    // a test still running past the limit fails with its name and the run ends, so a wait the machine's load stretched without end
+    // (waitFor counts its sleeps; RunDeadline adds the time the process was stalled) does not hold the run for good
+    TEST(test_limit_fails_a_test_that_never_ends_and_ends_the_run)
+    {
+        const fs::path dir = tempDir("testlimit");
+        wotm_net::ChildProcess c;
+        wotm_net::ChildProcess::Spec s;
+        s.program = g_selfPath;
+        s.args = {"test_limit_hang_target"};
+        s.env = {"WOTM_NET_TEST_LIMIT_S=1", "WOTM_NET_TEST_HANG=1"};
+        s.dir = dir.string();
+        s.log = (dir / "child.log").string();
+        std::string err;
+        CHECK(c.start(s, err));
+        const bool ended = waitFor([&] { return !c.running(); }, 10000);
+        if (!ended)
+            c.stop(500);
+        CHECK(ended && c.exitStatus() == 3);
+        const std::string log = readFile(dir / "child.log");
+        CHECK(log.find("FAILED  test_limit_hang_target (still running after 1 s") != std::string::npos);
+        CHECK(log.find("ok      test_limit_hang_target") == std::string::npos);
+    }
+
+    // ...and a run that ends in time ends as any other (status 0, its totals): the limit's thread goes with it. WOTM_NET_TEST_HANG other
+    // than 1 makes no test hang
+    TEST(test_limit_lets_a_run_that_ends_in_time_end_and_hangs_only_on_1)
+    {
+        const fs::path dir = tempDir("testlimitok");
+        wotm_net::ChildProcess c;
+        wotm_net::ChildProcess::Spec s;
+        s.program = g_selfPath;
+        s.args = {"test_limit_hang_target"};
+        s.env = {"WOTM_NET_TEST_LIMIT_S=1", "WOTM_NET_TEST_HANG=0"};
+        s.dir = dir.string();
+        s.log = (dir / "child.log").string();
+        std::string err;
+        CHECK(c.start(s, err));
+        const bool ended = waitFor([&] { return !c.running(); }, 10000);
+        if (!ended)
+            c.stop(500);
+        CHECK(ended && c.exitStatus() == 0);
+        const std::string log = readFile(dir / "child.log");
+        CHECK(log.find("ok      test_limit_hang_target") != std::string::npos && log.find("1 checks") == std::string::npos &&
+              log.find("0 checks, 0 failure(s)") != std::string::npos);
+    }
 #endif
 
     TEST(repair_watch_tracks_new_repair_snapshot_ready_timeout_and_second_repair)
@@ -17287,6 +17740,9 @@ int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // every line goes out immediately: a hung test shows where it stopped
     const std::string only = argc > 1 ? argv[1] : "";
+    g_selfPath = selfPath(argv[0]);
+    const char *limitEnv = std::getenv("WOTM_NET_TEST_LIMIT_S");
+    TestLimit limit(limitEnv && std::atoi(limitEnv) > 0 ? std::atoi(limitEnv) : 600);
     for (const Test &t : tests())
     {
         if (!only.empty() && std::string(t.name).find(only) == std::string::npos)
@@ -17294,6 +17750,7 @@ int main(int argc, char **argv)
         const int before = g_failures;
         g_testName = t.name;
         TestLog::get().clear();
+        limit.begin(t.name);
         try
         {
             t.run();
@@ -17303,6 +17760,7 @@ int main(int argc, char **argv)
             ++g_failures;
             std::printf("  EXCEPTION %s\n", e.what());
         }
+        limit.end();
         if (g_failures != before)
             TestLog::get().print();
         std::printf("%s %s\n", g_failures == before ? "ok     " : "FAILED ", t.name);
