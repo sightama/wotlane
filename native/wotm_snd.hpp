@@ -858,7 +858,9 @@ public:
     u32 peakSounds() const { return peakSounds_; }
     u32 peakVoices() const { return peakVoices_; }
 
-    template <class... A> static void log(const char *fmt, A... a) { std::fprintf(stderr, fmt, a...); }
+    // a line with no values is written as it is (not read as a format), one with values through printf's format
+    static void log(const char *text) { std::fputs(text, stderr); }
+    template <class A0, class... A> static void log(const char *fmt, A0 a0, A... a) { std::fprintf(stderr, fmt, a0, a...); }
 
 private:
     struct BankSlot { u32 handle = 0; u32 lsn = 0; std::shared_ptr<Bank> bank; bool game = false; };   // game: a mod bank (loadModBank)
