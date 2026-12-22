@@ -677,8 +677,9 @@ namespace wotm_net
         void resetWorld(Lobby &l);
         std::vector<std::string> worldList_;   // cfg_.worldStages, parsed in start()
         std::vector<std::string> bigMapList_;  // cfg_.bigMapStages, parsed in start()
-        bool bigMapRefused(const Conn &c, const std::string &stage, bool watcher = false) const;   // a big-map stage this client's game can't load (or, a phone, keep up with)
-        bool anyPlaysBigMaps(const Lobby &l) const;                          // someone in the lobby has a game that loads big maps
+        bool playsBigMap(const Conn &c, const Lobby &l, bool watcher = false) const;   // this client plays a big map in this lobby
+        bool bigMapRefused(const Conn &c, const Lobby &l, const std::string &stage, bool watcher = false) const;   // a big-map stage it can't play there
+        bool anyPlaysBigMaps(const Lobby &l) const;                          // someone in the lobby plays big maps there
         // the city the world plays instead (big maps), never `leaving` (the city a rotation moves off) when there is another
         std::string worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving = "") const;
         void tickWorld();

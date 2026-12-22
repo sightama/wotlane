@@ -14614,6 +14614,53 @@ namespace
         const std::string noCopy = joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128");
         CHECK(noCopy.rfind("ERROR bigmap-ram ", 0) == 0);
     }
+    // a phone with no copy's stream to play a big map on does not count as one that plays it: the rotation skips the big-map city it is
+    // in the world for, and the list does not tell it the world's city is one
+    TEST(phone_without_the_stream_counts_as_no_one_that_plays_a_big_map)
+    {
+        ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: 9 is followed by 4; no copy, no stream
+        cfg.bigMapStages = "4";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "9");
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
+
+        ServerConfig listed = rotatingWorldConfig();   // starts on 9, a big map
+        listed.port = static_cast<uint16_t>(cfg.port + 1);
+        listed.worldRotateMs = 60000;
+        listed.bigMapStages = "9";
+        RunningServer rl(listed);
+        LineSocket ph;
+        hello(ph, listed.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        ph.sendLine("LIST");
+        CHECK(readUntil(ph, "LOBBY").find("bigmap") == std::string::npos);
+    }
+    // a lobby of its own has no copy, so no stream: a phone can neither join one on a big-map stage nor have its owner pick one, even
+    // on a server whose world fights have the stream
+    TEST(phone_is_refused_a_big_map_in_a_lobby_of_its_own)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.bigMapStages = "4";
+        RunningServer rs(cfg);
+        LineSocket big;
+        hello(big, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        const std::string code = createLobby(big, "Big", "Bia", 4);
+        CHECK(!code.empty());
+        big.sendLine("SET stage=4");
+        CHECK(!linesUntil(big, "SETTINGS " + code + " stage=4").empty());
+        LineSocket phone;
+        hello(phone, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        phone.sendLine("JOIN " + code + " Ana 3");
+        CHECK(readUntil(phone, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+        LineSocket owner;
+        hello(owner, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        const std::string own = createLobby(owner, "Own", "Ola", 2);
+        CHECK(!own.empty());
+        owner.sendLine("SET stage=4");
+        CHECK(readUntil(owner, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
 
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
     // being sealed when it came: its inputs then start at the state's frame, so its game can run from there

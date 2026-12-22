@@ -644,7 +644,7 @@ namespace wotm_net
                                      (c.wire >= proto::kWireWatch ? " watching=" + std::to_string(watcherCount(lobbies_[i])) : "") +
                                      // a page that can play big maps (it said ram=128, which only builds that know big maps send) hears
                                      // that the world's city is one, so it can warm its 128 MB build before it joins
-                                     (lobbies_[i].world && wotm::worldstages::playsBigMaps(c.ramMb) &&
+                                     (lobbies_[i].world && playsBigMap(c, lobbies_[i]) &&
                                               wotm::worldstages::isBigMap(bigMapList_, lobbies_[i].stage)
                                           ? " bigmap=1"
                                           : ""));
@@ -906,7 +906,7 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR name already taken in the lobby"));
         if (!l.watch)
             return void(c.link->sendLine("ERROR watch-off the lobby's owner turned watching off"));
-        if (bigMapRefused(c, l.stage, true))   // a watcher loads the stage too
+        if (bigMapRefused(c, l, l.stage, true))   // a watcher loads the stage too
             return void(c.link->sendLine("ERROR " + wotm::worldstages::bigMapRefusal(l.stage, l.world, c.ramMb)));
         if (!l.build.empty() && l.build != c.build)   // a watcher runs the fight too
             return void(c.link->sendLine("ERROR build differs from the " + std::string(l.world ? "world's" : "lobby's") + " (" + l.build +
@@ -1927,23 +1927,29 @@ namespace wotm_net
         return {};
     }
 
-    bool Server::bigMapRefused(const Conn &c, const std::string &stage, bool watcher) const
+    // a client that plays a big map in lobby `l`: a 128 MB game; and a 30 Hz device (a phone, whose page says ram=128 only with
+    // WOTM_BIGMAP_PHONE, web/lobby.js bigMapBlock; or a computer measured slow) only on the copy's stream, which only a world fight has:
+    // it can't keep a big map's pace with its own game. `watcher`: it watches, which is on the stream only as a thin spectator
+    bool Server::playsBigMap(const Conn &c, const Lobby &l, bool watcher) const
     {
-        if (!wotm::worldstages::isBigMap(bigMapList_, stage))
-            return false;
         if (!wotm::worldstages::playsBigMaps(c.ramMb))
-            return true;
-        // a 30 Hz device (a phone whose page says ram=128 only with WOTM_BIGMAP_PHONE, web/lobby.js bigMapBlock) can't keep a big map's
-        // pace with its own game: it plays or watches one only on the copy's stream, so it is refused where it would run its game
-        const bool onStream = cfg_.thinStream && cfg_.serverClock && copyCanStart() && c.wire >= proto::kWireThinPlayer &&
+            return false;
+        const bool onStream = l.world && cfg_.thinStream && cfg_.serverClock && copyCanStart() && c.wire >= proto::kWireThinPlayer &&
                               (c.thin || (!watcher && c.promote && c.wire >= proto::kWireStreamFirst));
-        return c.halfRate && !onStream;
+        return !c.halfRate || onStream;
+    }
+
+    bool Server::bigMapRefused(const Conn &c, const Lobby &l, const std::string &stage, bool watcher) const
+    {
+        return wotm::worldstages::isBigMap(bigMapList_, stage) && !playsBigMap(c, l, watcher);
     }
 
     bool Server::anyPlaysBigMaps(const Lobby &l) const
     {
-        return std::any_of(l.members.begin(), l.members.end(),
-                           [&](int m) { return wotm::worldstages::playsBigMaps(conns_[static_cast<size_t>(m)]->ramMb); });
+        return std::any_of(l.members.begin(), l.members.end(), [&](int m) {
+            const Conn &c = *conns_[static_cast<size_t>(m)];
+            return playsBigMap(c, l, c.watcher);
+        });
     }
 
     std::string Server::worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving) const
@@ -1956,7 +1962,7 @@ namespace wotm_net
         if (const std::string banned = banError(l, c, name); !banned.empty())
             return banned;
         // a world waiting on a big-map city that nobody there can play moves off it for a client that can't either, before its fight
-        if (l.world && !l.match && bigMapRefused(c, l.stage) && !anyPlaysBigMaps(l))
+        if (l.world && !l.match && bigMapRefused(c, l, l.stage) && !anyPlaysBigMaps(l))
         {
             const std::string to = worldStageFor(l, l.stage);
             if (to != l.stage)
@@ -1966,7 +1972,7 @@ namespace wotm_net
                 sendSettings(static_cast<int>(&l - lobbies_.data()));
             }
         }
-        if (bigMapRefused(c, l.stage))
+        if (bigMapRefused(c, l, l.stage))
             return "ERROR " + wotm::worldstages::bigMapRefusal(l.stage, l.world, c.ramMb);
         if (l.world)
         {
@@ -2311,7 +2317,7 @@ namespace wotm_net
             const std::vector<int> seated = fighters(l);
             const bool bigLeftAlone = !l.worldRotating && wotm::worldstages::isBigMap(bigMapList_, l.stage) &&
                                       std::none_of(seated.begin(), seated.end(), [&](int m) {
-                                          return wotm::worldstages::playsBigMaps(conns_[static_cast<size_t>(m)]->ramMb);
+                                          return playsBigMap(*conns_[static_cast<size_t>(m)], l);
                                       });
             if (bigLeftAlone && now < l.worldEndsAt)
                 log("lobby %s: no fighter left can play the big map on stage %s: the world rotates now", l.code.c_str(), l.stage.c_str());
@@ -2596,7 +2602,7 @@ namespace wotm_net
                                          "and _, up to 16)"));
         if (auto it = kv.find("stage"); it != kv.end())
             for (int m : l.members)   // every member must load it: a big map only on 128 MB games
-                if (bigMapRefused(*conns_[static_cast<size_t>(m)], it->second))
+                if (bigMapRefused(*conns_[static_cast<size_t>(m)], l, it->second))
                     return void(c.link->sendLine("ERROR " + wotm::worldstages::bigMapRefusal(it->second, false,
                                                                                              conns_[static_cast<size_t>(m)]->ramMb)));
         if (kv.count("mods"))
