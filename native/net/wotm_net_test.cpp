@@ -1915,7 +1915,7 @@ namespace
     // no further
     TEST(proto_carries_seats_past_16_up_to_kMaxSeats)
     {
-        CHECK(p::kMaxSeats == 30 && p::kMaxPlayers == 16 && p::kWireSeatsPast16 > p::kWirePast16);
+        CHECK(p::kMaxSeats == 30 && p::kMaxPlayers == 16 && p::kWire >= p::kWireSeatsPast16);
         p::Score s{9, std::vector<uint16_t>(30, 0), std::vector<uint16_t>(30, 0)};
         s.kills[29] = 4, s.deaths[20] = 1;
         p::Score sb;
