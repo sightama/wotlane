@@ -39,6 +39,8 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
 A visitor opens the site's entry page in a fresh profile, presses Join global world as soon as it shows (its name typed at once), and
 is timed from the navigation: page usable, wasm downloaded, MATCH, runtime start, the game's "[boot] ready", the first
 stream frame and the promotion. The bytes over its line by each mark come from the throttling proxy (site and WebSockets apart).
+Each visit also has its worst frame gaps (the longest wait between two frames a page's game presented): the visitor's from its first
+stream frame to its promotion and from there to the visit's end, and the keeping member's over the visit.
 Local only: Caddy with the deploy owner's Caddyfile over HTTPS (HTTP/2; /lobby and /match go to the server, as on the site), a wotm_server --world --world-bots --server-clock --thin-stream with its copy.
 Headless and muted; the copy runs hidden and silent.`;
 
@@ -62,6 +64,25 @@ const query = ['world=1', ...many('page-arg'), ...many('env')].join('&');
 const out = resolve(opt('out', mkdtempSync(join(tmpdir(), 'join-probe-'))));
 mkdirSync(join(out, 'diag'), { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// a page's longest wait between two frames its game presented (window.wotmFrames, native/wotm_webfs.cpp), sampled every 10 ms; takeGap
+// reads it (a wait still going on included) and starts it over
+const sampleFrameGaps = () => {
+  window.__fg = { frames: -1, at: 0, max: 0 };
+  setInterval(() => {
+    const f = window.wotmFrames?.frames;
+    if (f === undefined || f === window.__fg.frames) return;
+    const now = performance.now();
+    if (window.__fg.frames >= 0) window.__fg.max = Math.max(window.__fg.max, now - window.__fg.at);
+    window.__fg.frames = f, window.__fg.at = now;
+  }, 10);
+};
+const takeGap = (page) => page.evaluate(() => {
+  const g = window.__fg;
+  if (!g || g.frames < 0) return null;
+  const now = performance.now(), worst = Math.max(g.max, now - g.at);
+  g.max = 0, g.at = now;
+  return Math.round(worst);
+}).catch(() => null);
 const MiB = (n) => (n / (1 << 20)).toFixed(1);
 
 const boot = JSON.parse(readFileSync(join(dist, 'boot_chunks.json'), 'utf8'));
@@ -108,6 +129,7 @@ const insecureOk = browserName === 'firefox' ? { ignoreHTTPSErrors: true } : {};
 const host = await pw.chromium.launch(chromium());
 const log = (page) => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '');
 const rows = [];
+let keeperPage = null;   // the member that keeps the fight going (its frame gaps are the others' during each visit)
 const lines = [`visitor ${browserName}, line ${mbps ? mbps + ' Mbit/s' : 'no cap'}, ${delayMs * 2} ms round trip; load ${loadavg().map((x) => x.toFixed(1)).join(' ')}`];
 
 async function joinWorld(page, name, monster) {
@@ -123,6 +145,7 @@ async function visit(n) {
   const engine = browserName === 'firefox' ? pw.firefox : pw.chromium;
   const context = await engine.launchPersistentContext(profile, { ...(browserName === 'firefox' ? firefoxOptions({}) : chromium()),
     viewport: { width: 960, height: 600 }, ...insecureOk });
+  await context.addInitScript(sampleFrameGaps);
   await context.addInitScript(() => {
     performance.setResourceTimingBufferSize?.(20000);
     window.__disc = { game: 0, background: 0 };   // the page's disc channel: bytes the game waited for, and the prefetches'
@@ -140,6 +163,10 @@ async function visit(n) {
   const samples = [];   // [probe ms since navigation, bytes over the line]
   const at = {};   // probe-side marks: ms since navigation and the bytes by then
   const mark = (k, t) => { if (at[k] === undefined) at[k] = { t, bytes: bytesNow() }; };
+  // worst frame gaps (ms): the joiner from its first stream frame to its promotion and from there to the visit's end, the keeper over
+  // the whole visit
+  const gaps = { joinerStreamMs: null, joinerOwnMs: null, keeperMs: null };
+  if (keeperPage) await takeGap(keeperPage);
   const t0 = Date.now();
   const nav = page.goto(`https://localhost:${proxy.port}/?${query}`, { timeout: timeoutSecs * 1000 });
   let clicked = false, pressed = false, count = 0, endAt = Infinity;
@@ -159,14 +186,17 @@ async function visit(n) {
       if (s.button && !clicked && t >= dwellSecs * 1000) { clicked = true; joinWorld(page, `V${n}`, '1').then(() => mark('click', Date.now() - t0), (e) => errors.push(e.message)); }
       if (startNow && s.startNow && !pressed) { pressed = true; page.click('#worldStartNow').then(() => mark('startNow', Date.now() - t0), (e) => errors.push(e.message)); }
       const text = s.lines.join('\n');
-      if (/\[thin\] stream-first: first frame/.test(text)) mark('firstFrame', t);
-      if (/\[dropin\] stream-first: promoted/.test(text)) mark('promoted', t);
+      if (/\[thin\] stream-first: first frame/.test(text) && !at.firstFrame) { mark('firstFrame', t); await takeGap(page); }
+      if (/\[dropin\] stream-first: promoted/.test(text) && !at.promoted) { mark('promoted', t); gaps.joinerStreamMs = await takeGap(page); }
       const end = endAt === Infinity && visitEnd(text, { cold, untilRuntime });
       if (end) endAt = Date.now() + (end === 'runtime' ? 500 : staySecs * 1000);
     }
     await sleep(100);
   }
   await nav.catch(() => {});
+  if (at.promoted) gaps.joinerOwnMs = await takeGap(page);
+  else if (at.firstFrame) gaps.joinerStreamMs = await takeGap(page);
+  if (keeperPage) gaps.keeperMs = await takeGap(keeperPage);
   const perf = await page.evaluate(() => ({
     nav: performance.getEntriesByType('navigation').map((e) => ({ responseEnd: e.responseEnd, domContentLoaded: e.domContentLoadedEventEnd, load: e.loadEventEnd }))[0],
     resources: performance.getEntriesByType('resource').map((e) => ({ name: e.name, start: e.startTime, end: e.responseEnd, size: e.encodedBodySize, transfer: e.transferSize })),
@@ -176,12 +206,14 @@ async function visit(n) {
   await context.close();
   rmSync(profile, { recursive: true, force: true });
   const marks = joinMarks({ seen, samples, at, perf, kind: (url) => chunkKind(url, { boot, match, index }) });
-  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), errors, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
+  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
 }
 
 try {
   if (keeper) {
     const member = await (await host.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+    await member.addInitScript(sampleFrameGaps);
+    keeperPage = member;
     await member.goto(`https://localhost:${site.port}/?world=1&thin=1`, { timeout: 120000 });
     await joinWorld(member, 'Keeper', '3');
     const until = Date.now() + 180000;
@@ -210,6 +242,8 @@ else {
       lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
     lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
     lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
+    const ms = (v) => (v === null ? 'n/a' : `${v} ms`);
+    lines.push(`  worst frame gap: joiner on the stream ${ms(r.gaps.joinerStreamMs)}, on its own game ${ms(r.gaps.joinerOwnMs)}, keeper ${ms(r.gaps.keeperMs)}`);
   }
   lines.push(`logs: ${out}`);
   console.log(lines.join('\n'));
