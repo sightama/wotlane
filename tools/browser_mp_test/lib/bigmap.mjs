@@ -12,6 +12,12 @@ export function movedOffBigMap(log, from, to) {
   return leftAlone.test(log) || atAdmission.test(log);
 }
 
+// the monsters of a past-16 fight with `seats` seats that asks for `asked` (wotm_net_server.hpp Server::bigMapFightMonsters): the
+// setting, at most 26 AIs past the game's players (min(seats, 4)), and never fewer than the seats
+export function past16FightMonsters(seats, asked) {
+  return Math.max(seats, Math.min(asked, Math.min(seats, 4) + 26));
+}
+
 // Each thread's CPU over a window, in ms per frame of `frames`, busiest first, from two lists of its threads' CPU times in seconds as
 // ps -M gives them (by position: no thread ids). null when the threads changed in the window: a different count, or a time that went
 // down (one thread ended and another started), since then positions no longer name the same threads

@@ -8,6 +8,7 @@
 #include "wotm_net_clock.hpp"
 #include "wotm_net_scenezip.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_judging.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
 #include "wotm_net_pacewatch.hpp"
@@ -833,6 +834,58 @@ namespace
         CHECK(wotm_net::Holdback::latencyFrames(160, 20, 1000.0 / 60) == 2u);   // 70 ms at 16.7 ms is 4, capped at 2 (a round trip is the client's to inflate)
         CHECK(wotm_net::Holdback::latencyFrames(20, 20, 1000.0 / 60) == 0u);
         CHECK(wotm_net::Holdback::latencyFrames(10, 20, 1000.0 / 60) == 0u);
+    }
+
+    // a joiner still catching up plays no seat yet (its seat is the bot's): its reach is not the lead the members trail, its missing input
+    // is not the match's frame, and it is judged by neither the Holdback nor the pace watch. Here its path runs 3 frames past the member's,
+    // as a joiner's does when its delay is cut by the member's rollback window: counted, the member would trail it by 3
+    TEST(judged_seats_leave_out_a_joiner_catching_up_from_the_lead)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 3, 0},    // Ana, the member
+            {false, true, true, false, 103, 90, 300, 300, 9, 0},    // the joiner catching up: ahead of Ana, an input missing far back
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 101u);
+        CHECK(j.holdback.size() == 2u && j.pace.size() == 2u);
+        CHECK(j.holdback[0].active && j.holdback[0].behind == 0u && j.pace[0].behind == 0u);
+        CHECK(!j.holdback[1].active && !j.pace[1].active && j.holdback[1].behind == 0u && j.pace[1].behind == 0u);
+    }
+
+    // nor does a joiner's round trip or delay change what the members' longer paths explain: a near joiner on a long delay would otherwise
+    // excuse a member's trail by the difference between its delay and the joiner's, so a member that holds the match back would go unnamed
+    TEST(judged_seats_leave_out_a_joiner_catching_up_from_the_paths)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 4, 0},    // Ana, at the lead
+            {false, true, false, false, 96, 97, 20, 20, 4, 0},      // Bia, 4 frames behind on the same path and delay
+            {false, true, true, false, 60, 500, 0, 0, 10, 0},       // the joiner catching up: nearer the server, on a longer delay
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 97u);
+        CHECK(j.holdback[1].behind == 4u && j.pace[1].behind == 4u);
+        CHECK(j.holdback[0].behind == 0u && j.pace[0].behind == 0u);
+        CHECK(!j.holdback[2].active && !j.pace[2].active);
+    }
+
+    // the path the members' trails are measured against: the longer one-way time and the shorter delay of each, against the nearest member
+    // and the longest delay among the members (a gone seat and one with no connection count for neither)
+    TEST(judged_seats_excuse_a_longer_path_and_a_shorter_delay)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 6, 0},    // Ana, near, at the lead, the longest delay
+            {false, true, false, false, 94, 95, 220, 220, 3, 7},    // Bia, 100 ms further one way (3 frames), a delay 3 shorter
+            {true, true, false, false, 200, 50, 0, 0, 15, 0},       // gone
+            {false, false, false, false, 100, 101, 0, 0, 15, 0},    // no connection
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 95u);   // what the match waits on: Bia's next input (a gone seat's holds nothing back)
+        CHECK(j.holdback[1].behind == 4u);   // 6 behind, less the path (3 frames, capped at 2)
+        CHECK(j.pace[1].behind == 0u && j.pace[1].spreadMs == 7u);   // 6 behind, less 3 for the path and 3 for the shorter delay
+        CHECK(!j.holdback[2].active && !j.holdback[3].active && j.holdback[0].active);
     }
 
     // away for 2 s, back, away for 2 s again: never over 3 s in one go, so nobody; and a member that left is never named
@@ -8844,11 +8897,21 @@ namespace
         j.ready(from);   // still at the state's frame, 200 behind
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(j.takeoverFrame() == MatchClient::kNoFrame);
-        // close to the room, and its state checked there (a hash of a frame the room agreed on): seated
-        const uint32_t checked = (ana->frame / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
-        j.sendHash(checked, ana->hashOf(checked));
-        j.ready(ana->frame);
-        CHECK(waitFor([&] { return j.takeoverFrame() != MatchClient::kNoFrame; }));
+        // close to the room, and its state checked there (a hash of a frame the room agreed on): seated. As the game does, it says so
+        // again (with a newer hash) every 15 of the room's frames until it is: the room may have run past kReadyLag before one arrives
+        uint32_t saidAt = MatchClient::kNoFrame;
+        CHECK(waitFor([&] {
+            if (j.takeoverFrame() != MatchClient::kNoFrame)
+                return true;
+            if (const uint32_t now = ana->frame; saidAt == MatchClient::kNoFrame || now >= saidAt + 15u)
+            {
+                const uint32_t checked = (now / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
+                j.sendHash(checked, ana->hashOf(checked));
+                j.ready(now);
+                saidAt = now;
+            }
+            return false;
+        }));
         CHECK(!ana->failed);
     }
 
@@ -13903,12 +13966,15 @@ namespace
         LineSocket t;
         CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
         CHECK(worldMatch(t).count("past16"));
-        LineSocket old;
-        CHECK(joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128").rfind("ERROR past16 ", 0) == 0);
+        LineSocket old;   // a page that draws but does not know past16: reloading gets it the level, joining as thin would not
+        const std::string oldWhy = joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128");
+        CHECK(oldWhy.rfind("ERROR past16 ", 0) == 0 && oldWhy.find("reload") != std::string::npos && oldWhy.find("thin player") == std::string::npos);
         LineSocket w;
         hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWirePast16 - 1) + " thin=1 ram=128");
         w.sendLine("WATCH WRLD Wes");
-        CHECK(readUntil(w, "").rfind("ERROR watch-unsupported ", 0) == 0);
+        const std::string wesWhy = readUntil(w, "");
+        CHECK(wesWhy.rfind("ERROR watch-unsupported ", 0) == 0 && wesWhy.find("reload") != std::string::npos &&
+              wesWhy.find("thin spectator") == std::string::npos);
 
         CopyStarts gone;   // with --copy-restart, between a copy leaving and the next one drawing, the thin seats wait and nobody draws
         ServerConfig gc = past16Config(gone, 30);
@@ -13935,6 +14001,32 @@ namespace
         LineSocket late;
         const std::string why = joinWorldAt(late, gc.port, "Cy", 5, p::kWirePast16, "thin=1 ram=128");
         CHECK(why.rfind("ERROR past16 ", 0) == 0 && why.find("thin player") == std::string::npos && why.find("drawing") != std::string::npos);
+        LineSocket lw;   // a thin spectator that knows past16, too
+        hello(lw, gc.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        lw.sendLine("WATCH WRLD Lu");
+        const std::string luWhy = readUntil(lw, "");
+        CHECK(luWhy.rfind("ERROR watch-unsupported ", 0) == 0 && luWhy.find("drawing") != std::string::npos &&
+              luWhy.find("thin spectator") == std::string::npos);
+    }
+
+    // a fight past 16 whose thin spectator places are all taken tells the next thin spectator it is full, not to watch as a thin one
+    TEST(bigmap_world_past_16_full_of_thin_spectators_says_full)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.thinSpectators = 1;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).count("past16"));
+        LineSocket v;
+        hello(v, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        v.sendLine("WATCH WRLD Val");
+        CHECK(p::keyValues(p::words(readUntil(v, "MATCH"))).count("past16"));
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR watch-full ", 0) == 0);
     }
 
     // a page from another build that asks to watch a fight past 16 is told to reload for the world's build first: that is what it
@@ -13978,6 +14070,12 @@ namespace
               std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 30, c.worldBigMapMonsters = 24; }).find("at least as many") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 24; }).empty());   // seats within the monsters: it starts
+        CHECK(starts([](ServerConfig &c) { c.world = false; }).find("needs --world (") != std::string::npos);
+        // a count set straight in ServerConfig, not through the flag's parse: the same range holds
+        for (const int bad : {10, 16, 31, 40})
+            CHECK(starts([bad](ServerConfig &c) { c.worldBigMapMonsters = bad, c.worldBigMapSeats = 0; }).find("17 to 30") != std::string::npos);
+        for (const int bad : {10, 16, 31})
+            CHECK(starts([bad](ServerConfig &c) { c.worldBigMapSeats = bad; }).find("--world-bigmap-seats takes") != std::string::npos);
     }
 
     // ---- seats 17 to 30 for thin players (--world-bigmap-seats; docs/investigacoes/2026-12-16/supermap-30, H2) ----
@@ -13997,6 +14095,21 @@ namespace
         CHECK(splitList(match.at("names")).size() == 30u && splitList(match.at("bots")).size() == 29u);
         const auto env = starts.wait();
         CHECK(env.at("WOTM_PLAYERS") == "30" && env.at("WOTM_NETBOTS") == match.at("bots"));
+    }
+
+    // a world of 2 seats (--players 2) seats past 16 up to the setting, and so do its monsters: their cap is the fight's seats, which
+    // hold the game's 4 players, not the world's 2 (that cap would stop at 28)
+    TEST(bigmap_world_of_two_seats_seats_past_16_up_to_the_setting)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 30;
+        cfg.maxPlayers = 2;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        const auto tm = worldMatch(t);
+        CHECK(tm.count("past16") && tm.at("players") == "30" && splitList(tm.at("monsters")).size() == 30u);
     }
 
     // a member whose client does not know seats past 16, off by default, and without H1's monsters past 16: the seats stay the world's
@@ -14643,6 +14756,172 @@ namespace
         PadState s;
         CHECK(waitFor([&] { return tia.client.arrived(0, start + 1u, s) && tia.client.arrived(0, from, s); }, 5000));   // its inputs, unbroken
         CHECK(copy->answered >= 1 && !state.empty() && tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // ServerConfig::stateAtFight: a stream-first joiner's state is asked once its game is at the fight (its first sample), so the state
+    // does not share its line with the stage's load and is that much fresher when its game restores it; off, it is asked when it joins
+    // ServerConfig::stateAtFight: what a stream-first joiner whose game reached the fight does about its state, from the room's transfer
+    // and the first frame its inputs reach (its ThinStart, which may be 0 at a fight's very start)
+    TEST(state_at_fight_ask_shares_only_a_state_its_inputs_reach_and_spares_a_kept_one_in_use)
+    {
+        using A = wotm_net::AtFightAsk;
+        const auto ask = [](bool active, bool complete, bool cached, uint32_t asked, uint32_t floor, bool keptInUse) {
+            return wotm_net::atFightAsk({active, complete, cached, false, asked}, floor, keptInUse);
+        };
+        // one on its way that nobody waits for any more (its joiners left: Transfer::unwanted) is not shared, as at a stream-first join
+        // with the flag off (attachJoiner): a new one is begun
+        CHECK(wotm_net::atFightAsk({true, false, false, true, 600}, 500, false) == A::Begin);
+        CHECK(ask(true, false, false, 600, 500, false) == A::Share);   // on its way, of a frame its inputs reach
+        CHECK(ask(true, false, false, 400, 500, false) == A::Wait);    // of an earlier frame: that one ends first
+        CHECK(ask(true, true, false, 600, 500, false) == A::Wait);     // whole, about to be kept: then it is taken from there
+        CHECK(ask(false, false, true, 600, 500, false) == A::Kept);    // kept, of a frame it reaches
+        CHECK(ask(false, false, true, 400, 500, true) == A::Wait);     // kept, older, and others still take it: not cut off under them
+        CHECK(ask(false, false, true, 400, 500, false) == A::Begin);   // kept, older, nobody on it: a new one
+        CHECK(ask(false, false, false, 0, 0, false) == A::Begin);      // none: a new one, ThinStart 0 included
+        CHECK(ask(true, false, false, 0, 0, false) == A::Share);
+    }
+
+    TEST(state_at_fight_asks_a_stream_first_joiners_state_at_its_first_sample)
+    {
+        for (const bool atFight : {false, true})
+        {
+            CopyStarts starts;
+            ServerConfig cfg = thinPlayerConfig(starts);
+            cfg.stateAtFight = atFight;
+            RunningServer rs(cfg);
+            LineSocket a, t;
+            std::map<std::string, std::string> fight;
+            auto ana = startWorldFight(cfg, a, fight);
+            auto copy = playCopy(starts.wait());
+            CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+            ThinPlayer tia;
+            std::string err;
+            CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+                  waitStartedRunning(tia.client, 5000));
+            const uint32_t start = tia.client.firstMissing();   // its ThinStart
+            std::vector<uint8_t> state;
+            uint32_t from = 0;
+            if (atFight)
+            {
+                // its game loads the stage: no sample, and no state asked, past the frame a state asked at its join would have been of
+                // (kClockLeadMs ahead, 2 s at 30 Hz) and then some
+                CHECK(waitProgressing([&] { return copy->frame > start + 120u; }, [&] { return copy->frame.load(); }));
+                CHECK(copy->client.snapshotAsked() == MatchClient::kNoFrame && copy->answered == 0 && !tia.client.snapshot(state, from));
+            }
+            else
+                CHECK(waitFor([&] { return copy->answered >= 1; }, 10000));   // asked at the join, before any sample
+            const uint32_t sampleAt = static_cast<uint32_t>(copy->frame);
+            tia.play(start);
+            CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+            CHECK(!atFight || from > sampleAt);   // a state of a frame after its game reached the fight
+            PadState s;
+            CHECK(waitFor([&] { return tia.client.arrived(0, start + 1u, s) && tia.client.arrived(0, from, s); }, 5000));   // inputs unbroken
+            CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+        }
+    }
+
+    // ...and one whose first sample comes while a state of a frame before its inputs' start is on its way to another joiner waits for
+    // that one to end, then gets one of its own (it cannot run from a frame before its ThinStart)
+    TEST(state_at_fight_joiner_does_not_share_an_older_transfer)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(8000);   // a slow upload: Bia's transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");   // its transfer asks for the state about 2 s ahead (kClockLeadMs)
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();
+        CHECK(waitProgressing([&] { return ana->frame > biaAsked + 30u; }, [&] { return ana->frame.load(); }));   // past that frame
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        CHECK(start > biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's transfer, of an earlier frame, still open
+        tia.play(start);
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 30000));
+        CHECK(from >= start && copy->answered >= 2);   // its own state, after Bia's
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // ...one whose first sample comes while a state of a frame its inputs reach is on its way to another joiner shares it (AtFightAsk::
+    // Share): one upload for both
+    TEST(state_at_fight_joiner_shares_a_transfer_its_inputs_reach)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(8000);   // a slow upload: Bia's transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();   // about 2 s ahead (kClockLeadMs)
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        CHECK(start <= biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's, of a frame Tia's inputs reach, still open
+        tia.play(start);
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 30000));
+        CHECK(from == biaAsked && copy->answered == 1);   // Bia's state, one upload
+        CHECK(waitFor([&] { return bia->snapshotFrame == biaAsked; }, 10000));
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed && !bia->failed);
+    }
+
+    // ...and one whose first sample comes once that state is whole and kept, with nobody taking it, takes the kept one (AtFightAsk::Kept)
+    TEST(state_at_fight_joiner_takes_a_kept_state_its_inputs_reach)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");   // before that frame: its inputs reach it
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        CHECK(start <= biaAsked);
+        CHECK(waitFor([&] { return bia->snapshotFrame == biaAsked; }, 15000));   // Bia has it: the state is kept, nobody on it
+        tia.play(start);   // its first sample only now
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+        CHECK(from == biaAsked && copy->answered == 1);   // the kept state, no second upload
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed && !bia->failed);
     }
 
     // a thin seat taken mid-fight gets none of the copy's frames while its game loads the stage (it sends no samples yet), so they do not

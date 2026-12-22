@@ -999,7 +999,11 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   seats it at once, from a frame its delay can reach, as a member outside the quorum. A seat its last holder left starts over for it:
   its frames start alone (none packed against the last holder's). The copy's frames go to a seat taken mid-fight (this join, and a
   stream-first one with `promote=1`) only from its first sample (`Slot::sceneHeld`): until then its game loads the stage and draws
-  nothing, and the frames, 4 to 10 Mbit/s, would share its line with that download.
+  nothing, and the frames, 4 to 10 Mbit/s, would share its line with that download. With `--state-at-fight`
+  (`ServerConfig::stateAtFight`, off by default) the fight's state for a stream-first joiner waits for that first sample too: the
+  4 to 5 MB state stays off its line during the load, and its game catches up from a frame of after the load instead of one of its join.
+  It shares a transfer on its way only when that one's frame is at or past its `ThinStart` (`Slot::stateFloor`); one of an earlier frame
+  ends first, and then it gets its own.
 - **The fight's hashes:** with no member seated that runs the game (bots and thin players only), the copy's hash is the fight's, so a
   joiner that runs the game is checked against it.
 - **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound mixed for it.
