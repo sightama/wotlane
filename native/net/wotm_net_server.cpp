@@ -1,6 +1,7 @@
 // ABOUTME: Netcode server implementation: lobby (text lines over TCP or WebSocket) and lockstep matches over ENet or WebSocket
 // ABOUTME: (input relay, delay from ping, state hashes, drops). No game code; runs in wotm_server and in the tests.
 #include "wotm_net_server.hpp"
+#include "wotm_net_judging.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_confighash.hpp"
 #include "wotm_modifiers.hpp"
@@ -3136,48 +3137,32 @@ namespace wotm_net
         if (now - m.lastHoldback < std::chrono::milliseconds(100))
             return;
         m.lastHoldback = now;
-        uint32_t lead = 0, frame = 0xFFFFFFFFu;
+        // each seat's numbers, as they are; judgeSeats leaves out every seat that plays no member (gone, or a joiner catching up: its seat
+        // is the bot's)
+        std::vector<JudgedSeat> seats;
         for (size_t i = 0; i < m.slots.size(); ++i)
-            if (!m.slots[i].gone && !m.slots[i].bot)   // a joiner catching up plays no seat yet
-            {
-                lead = std::max(lead, reach(m, i));
-                frame = std::min(frame, m.inputs.nextMissing(static_cast<int>(i)));
-            }
-        // each member's trail, less what its longer path to the server alone accounts for (the holdback: one way, at most 2 frames; the
-        // note: its usual round trip, one way, and its shorter input delay)
-        const size_t n = m.slots.size();
-        std::vector<uint32_t> rtt(n, 0), usual(n, 0);
-        uint32_t minRtt = 0xFFFFFFFFu, minUsual = 0xFFFFFFFFu, maxPath = 0;
-        for (size_t i = 0; i < n; ++i)
         {
             const Slot &s = m.slots[i];
-            if (s.gone || !s.peer || s.bot)   // a joiner catching up plays no seat yet: its path and pace are no member's
-                continue;
-            rtt[i] = rttHighOf(s.peer);
-            const uint32_t base = s.rtt.baseMs();
-            usual[i] = s.rtt.empty() ? rtt[i] : base;
-            minRtt = std::min(minRtt, rtt[i]);
-            minUsual = std::min(minUsual, usual[i]);
-            maxPath = std::max(maxPath, s.path);
+            JudgedSeat j;
+            j.gone = s.gone, j.connected = static_cast<bool>(s.peer), j.catchingUp = s.bot, j.away = s.away, j.path = s.path;
+            if (!s.gone)
+            {
+                j.reach = reach(m, i);
+                j.nextMissing = m.inputs.nextMissing(static_cast<int>(i));
+                if (j.connected)
+                {
+                    j.rttHighMs = rttHighOf(s.peer);
+                    j.usualMs = s.rtt.empty() ? j.rttHighMs : s.rtt.baseMs();
+                    j.spreadMs = s.rtt.spreadMs();
+                }
+            }
+            seats.push_back(j);
         }
         const double frameMs = proto::frameMs(m.step);
-        std::vector<Holdback::Member> members;
-        std::vector<PaceWatch::Member> watched;
-        for (size_t i = 0; i < n; ++i)
-        {
-            const Slot &s = m.slots[i];
-            const bool active = !s.gone && s.peer && !s.bot;
-            uint32_t behind = 0, trail = 0;
-            if (active)
-            {
-                behind = lead - reach(m, i);
-                trail = PaceWatch::compensate(behind, usual[i], minUsual, s.path, maxPath, frameMs);
-                const uint32_t path = Holdback::latencyFrames(rtt[i], minRtt, frameMs);
-                behind = behind > path ? behind - path : 0u;
-            }
-            members.push_back({behind, s.away, active});
-            watched.push_back({trail, s.away, active, active ? s.rtt.spreadMs() : 0u, active && proto::overDelayCap(usual, i, frameMs)});
-        }
+        const SeatJudging judged = judgeSeats(seats, frameMs);
+        const uint32_t frame = judged.frame;
+        const std::vector<Holdback::Member> &members = judged.holdback;
+        const std::vector<PaceWatch::Member> &watched = judged.pace;
         const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
         const int hz = 60 / std::max(1, m.step);
         if (frame != 0xFFFFFFFFu)
