@@ -229,15 +229,18 @@ namespace wotm_net
     // ServerConfig::stateAtFight: what a stream-first joiner whose game reached the fight does about its state (Server::askStateAtFight),
     // given the room's transfer, the first frame its inputs reach (`floor`: its ThinStart) and whether a kept state is still being sent
     // to someone. Share: the transfer on its way is of a frame it reaches; Kept: the kept state is; Wait: one of an earlier frame ends
-    // first (a kept one in use is not cut off under its takers); Begin: a new transfer
+    // first (a kept one in use is not cut off under its takers); Begin: a new transfer, also in place of one on its way that nobody
+    // waits for any more (Transfer::unwanted), which a stream-first join does not share either (Server::attachJoiner)
     enum class AtFightAsk { Wait, Share, Kept, Begin };
     struct TransferView
     {
-        bool active = false, complete = false, cached = false;
+        bool active = false, complete = false, cached = false, unwanted = false;
         uint32_t asked = 0;
     };
     inline AtFightAsk atFightAsk(const TransferView &t, uint32_t floor, bool keptInUse)
     {
+        if (t.active && t.unwanted && !t.complete)
+            return AtFightAsk::Begin;
         if (t.active)
             return !t.complete && t.asked >= floor ? AtFightAsk::Share : AtFightAsk::Wait;
         if (t.cached && t.asked >= floor)

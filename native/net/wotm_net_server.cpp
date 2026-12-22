@@ -1451,12 +1451,11 @@ namespace wotm_net
             if (!s.asksAtFight || !s.promote || !s.thin || !s.peer || s.gone || s.hasState || s.sceneHeld)
                 continue;
             const bool keptInUse = t.cached && !stateWaiters(m).empty();   // (this joiner is no waiter yet)
-            switch (atFightAsk({t.active, t.complete, t.cached, t.asked}, s.stateFloor, keptInUse))
+            switch (atFightAsk({t.active, t.complete, t.cached, t.unwanted, t.asked}, s.stateFloor, keptInUse))
             {
             case AtFightAsk::Wait:
                 continue;
             case AtFightAsk::Share:
-                t.unwanted = false;
                 s.asksAtFight = false;
                 continue;
             case AtFightAsk::Kept:

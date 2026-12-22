@@ -14496,8 +14496,11 @@ namespace
     {
         using A = wotm_net::AtFightAsk;
         const auto ask = [](bool active, bool complete, bool cached, uint32_t asked, uint32_t floor, bool keptInUse) {
-            return wotm_net::atFightAsk({active, complete, cached, asked}, floor, keptInUse);
+            return wotm_net::atFightAsk({active, complete, cached, false, asked}, floor, keptInUse);
         };
+        // one on its way that nobody waits for any more (its joiners left: Transfer::unwanted) is not shared, as at a stream-first join
+        // with the flag off (attachJoiner): a new one is begun
+        CHECK(wotm_net::atFightAsk({true, false, false, true, 600}, 500, false) == A::Begin);
         CHECK(ask(true, false, false, 600, 500, false) == A::Share);   // on its way, of a frame its inputs reach
         CHECK(ask(true, false, false, 400, 500, false) == A::Wait);    // of an earlier frame: that one ends first
         CHECK(ask(true, true, false, 600, 500, false) == A::Wait);     // whole, about to be kept: then it is taken from there
@@ -14531,8 +14534,10 @@ namespace
             uint32_t from = 0;
             if (atFight)
             {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2000));   // its game loads the stage: no sample, no state asked
-                CHECK(copy->answered == 0 && !tia.client.snapshot(state, from));
+                // its game loads the stage: no sample, and no state asked, past the frame a state asked at its join would have been of
+                // (kClockLeadMs ahead, 2 s at 30 Hz) and then some
+                CHECK(waitProgressing([&] { return copy->frame > start + 120u; }, [&] { return copy->frame.load(); }));
+                CHECK(copy->client.snapshotAsked() == MatchClient::kNoFrame && copy->answered == 0 && !tia.client.snapshot(state, from));
             }
             else
                 CHECK(waitFor([&] { return copy->answered >= 1; }, 10000));   // asked at the join, before any sample
@@ -14579,6 +14584,74 @@ namespace
         PadState s;
         CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
         CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // ...one whose first sample comes while a state of a frame its inputs reach is on its way to another joiner shares it (AtFightAsk::
+    // Share): one upload for both
+    TEST(state_at_fight_joiner_shares_a_transfer_its_inputs_reach)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(8000);   // a slow upload: Bia's transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();   // about 2 s ahead (kClockLeadMs)
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        CHECK(start <= biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's, of a frame Tia's inputs reach, still open
+        tia.play(start);
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 30000));
+        CHECK(from == biaAsked && copy->answered == 1);   // Bia's state, one upload
+        CHECK(waitFor([&] { return bia->snapshotFrame == biaAsked; }, 10000));
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed && !bia->failed);
+    }
+
+    // ...and one whose first sample comes once that state is whole and kept, with nobody taking it, takes the kept one (AtFightAsk::Kept)
+    TEST(state_at_fight_joiner_takes_a_kept_state_its_inputs_reach)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.stateAtFight = true;
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");   // before that frame: its inputs reach it
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        const uint32_t start = tia.client.firstMissing();
+        CHECK(start <= biaAsked);
+        CHECK(waitFor([&] { return bia->snapshotFrame == biaAsked; }, 15000));   // Bia has it: the state is kept, nobody on it
+        tia.play(start);   // its first sample only now
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+        CHECK(from == biaAsked && copy->answered == 1);   // the kept state, no second upload
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed && !bia->failed);
     }
 
     // a thin seat taken mid-fight gets none of the copy's frames while its game loads the stage (it sends no samples yet), so they do not
