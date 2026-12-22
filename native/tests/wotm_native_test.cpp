@@ -3384,6 +3384,58 @@ namespace
             std::memcpy(big.bytes.data() + big.bytes.size() - size_t(3 - k) * 24u + 8u, &perCh, 4);
         }
         CHECK(!st.load(big));
+        e.waitStreams();   // the loads the first restore began read `file`: they end before it goes
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // ...and a name that came with its samples is checked too (it would be saved again, for the next joiner): one out of range, or not
+    // of its samples' size, is refused. A stereo stream comes with the samples of both channels or of neither
+    TEST(sound_engine_refuses_a_named_stream_with_samples_out_of_range_or_half_given)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> mono = testStream(6);
+        const uint32_t start = 0x800, pair = 0x40, inter = pair / 2, perCh = 4 * inter;
+        std::vector<uint8_t> stereo(2048 * 2, 0);
+        std::memcpy(stereo.data(), " KPV", 4);
+        const uint32_t fields[5] = {perCh, start, pair, 24000, 2};
+        std::memcpy(stereo.data() + 4, fields, sizeof fields);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn == 550 ? mono : stereo;
+            if ((lsn != 550 && lsn != 551) || sectors * 2048u > f.size())
+                return false;
+            std::memcpy(dst, f.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        CHECK(e.playStream(550, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot saved;
+        st.save(saved, 0);
+        CHECK(saved.blobs.size() == 1u && saved.blobs[0]);
+        // the mono stream's name is the piece's last bytes but its blob index: lsn, start, perCh, inter, nch
+        const auto withField = [&](int field, uint32_t v) {
+            rb::Snapshot s = saved;
+            std::memcpy(s.bytes.data() + s.bytes.size() - 24u + size_t(field) * 4u, &v, 4);
+            return s;
+        };
+        CHECK(st.load(saved));
+        CHECK(!st.load(withField(3, 0)));      // a channel turn of 0, its samples given
+        CHECK(!st.load(withField(2, 4000)));   // a size that is not its samples'
+        e.stopAll();
+        CHECK(e.playStream(551, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::Snapshot two;
+        st.save(two, 0);
+        CHECK(two.blobs.size() == 2u && two.remade == std::vector<uint8_t>({1, 1}));
+        CHECK(st.load(two) && st.load(withoutRemadeBlobs(two)));
+        rb::Snapshot half = two;   // the left channel's samples, the right one's for this PC to load
+        half.blobs[1] = nullptr;
+        CHECK(!st.load(half));
+        e.waitStreams();
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);

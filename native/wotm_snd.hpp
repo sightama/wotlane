@@ -1936,31 +1936,58 @@ inline void Engine::loadState(rollback::Reader &r) {
             for (int c = 0; c < want->sounds[size_t(s)].nch; ++c) blobs[size_t(2 * s + c)] = r.blob();
         }
     if (!r.ok) return;
-    // a stream that came without its samples (a drop-in state names it): this PC's own load of that place, the one it has (a second
-    // restore, a rollback while it loads) or a new one, queued once the state is known good. Its values come with the state: nothing
-    // is read here, on the game's thread
-    std::vector<std::shared_ptr<StreamLoad>> newLoads;
-    size_t newBytes = 0;   // what the new loads ask for, checked before any is made
+    // Each stream's name is checked, whether its samples came or not (this PC saves it again, for the next joiner): one of the header's
+    // ranges, of the stream's channels and of its samples' size. A stream comes with the samples of all its channels or of none
+    std::vector<int> named;   // the streams that came without their samples (a drop-in state names them)
     for (int s = 0; s < kMaxSounds; ++s) {
         const SoundState &ss = want->sounds[size_t(s)];
-        if (ss.kind != 2 || ss.nch == 0 || ss.nch > 2 || blobs[size_t(2 * s)]) continue;
+        if (ss.kind != 2 || ss.nch == 0 || ss.nch > 2) continue;
         const StreamName &n = names[size_t(s)];
-        if (n.lsn == 0 || n.nch != ss.nch || !streamInRange(n.start, n.perCh, n.inter, n.nch)) { r.ok = false; return; }
+        const bool given = blobs[size_t(2 * s)] != nullptr;
+        if (ss.nch == 2 && (blobs[size_t(2 * s + 1)] != nullptr) != given) { r.ok = false; return; }
+        if (n.lsn != 0 && (n.nch != ss.nch || !streamInRange(n.start, n.perCh, n.inter, n.nch))) { r.ok = false; return; }
+        if (given) {
+            for (u32 c = 0; c < ss.nch && n.lsn != 0; ++c)
+                if (blobs[size_t(2 * s + int(c))]->size() != n.perCh) { r.ok = false; return; }
+            continue;
+        }
+        if (n.lsn == 0) { r.ok = false; return; }
+        named.push_back(s);
+    }
+    // a named stream gets this PC's own load of that place: the one it has (a second restore, a rollback while it loads) or a new one,
+    // queued once the state is known good. Its values come with the state: nothing is read here, on the game's thread. The new loads'
+    // total is known, and held to kMaxNamedLoadBytes, before any of them is made
+    const auto same = [](const StreamLoad &l, const StreamName &n) {
+        return l.lsn == n.lsn && l.start == n.start && l.perCh == n.perCh && l.inter == n.inter && l.nch == n.nch;
+    };
+    std::vector<StreamName> fresh;
+    size_t newBytes = 0;
+    for (int s : named) {
+        const StreamName &n = names[size_t(s)];
+        if (std::any_of(loads_.begin(), loads_.end(), [&](const auto &l) { return same(*l, n); })) continue;
+        if (std::any_of(fresh.begin(), fresh.end(), [&](const StreamName &f) {
+                return f.lsn == n.lsn && f.start == n.start && f.perCh == n.perCh && f.inter == n.inter && f.nch == n.nch; }))
+            continue;
+        newBytes += size_t(n.perCh) * n.nch;
+        if (newBytes > kMaxNamedLoadBytes) { r.ok = false; return; }
+        fresh.push_back(n);
+    }
+    std::vector<std::shared_ptr<StreamLoad>> newLoads;
+    for (const StreamName &n : fresh) {
+        auto load = std::make_shared<StreamLoad>();
+        load->lsn = n.lsn; load->start = n.start; load->perCh = n.perCh; load->inter = n.inter; load->nch = n.nch;
+        load->read = reader_;
+        for (u32 c = 0; c < n.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(n.perCh, u8(0));
+        newLoads.push_back(std::move(load));
+    }
+    for (int s : named) {
+        const StreamName &n = names[size_t(s)];
         std::shared_ptr<StreamLoad> load;
         for (const auto &l : loads_)
-            if (l->lsn == n.lsn && l->start == n.start && l->perCh == n.perCh && l->inter == n.inter && l->nch == n.nch) load = l;
+            if (same(*l, n)) load = l;
         for (const auto &l : newLoads)
-            if (l->lsn == n.lsn && l->start == n.start && l->perCh == n.perCh && l->inter == n.inter && l->nch == n.nch) load = l;
-        if (!load) {
-            newBytes += size_t(n.perCh) * n.nch;
-            if (newBytes > kMaxNamedLoadBytes) { r.ok = false; return; }
-            load = std::make_shared<StreamLoad>();
-            load->lsn = n.lsn; load->start = n.start; load->perCh = n.perCh; load->inter = n.inter; load->nch = n.nch;
-            load->read = reader_;
-            for (u32 c = 0; c < n.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(n.perCh, u8(0));
-            newLoads.push_back(load);
-        }
-        for (u32 c = 0; c < ss.nch; ++c) blobs[size_t(2 * s + int(c))] = load->bytes[c];
+            if (same(*l, n)) load = l;
+        for (u32 c = 0; c < n.nch; ++c) blobs[size_t(2 * s + int(c))] = load->bytes[c];
     }
     // the banks the snapshot had loaded: the ones loaded now, or the ones the game unloaded since
     std::array<std::shared_ptr<Bank>, kBankSlots> bankAt;
