@@ -15506,6 +15506,34 @@ namespace
         CHECK(!g.reconnecting(30000.0) && !g.reconnecting(30000.0 + G::kReconnectingMs - 1.0));
     }
 
+    // the "Reconnecting" line (ReconnectingLine): shown and said once while the drawing is stopped, gone at the next frame; the watchdog
+    // held only while the game is stopped, also when it stops with the line already up (a stream-first game that falls back to staying
+    // on the stream, #568 review); at the match's end the line and the hold go without saying the drawing came back
+    TEST(reconnecting_line_holds_the_watchdog_whenever_the_game_is_stopped)
+    {
+        using L = wotm_net::ReconnectingLine;
+        L plain;
+        L::Change c = plain.say(true, true);
+        CHECK(c.show && c.hold && c.saidStopped && plain.shown() && plain.held());
+        c = plain.say(true, true);
+        CHECK(!c.show && !c.hold && !c.saidStopped);   // said once
+        c = plain.say(false, true);
+        CHECK(c.hide && c.release && c.saidBack && !plain.shown() && !plain.held());
+
+        L hidden;   // a stream-first game running hidden: its own frames count for the watchdog
+        c = hidden.say(true, false);
+        CHECK(c.show && !c.hold && !hidden.held());
+        c = hidden.say(true, true);   // it falls back to staying on the stream: its game stops, the line already up
+        CHECK(c.hold && !c.show && !c.saidStopped && hidden.held());
+
+        L ended;
+        ended.say(true, true);
+        c = ended.end();   // the match is over while the drawing was still away
+        CHECK(c.hide && c.release && !c.saidBack && !ended.shown() && !ended.held());
+        c = ended.end();
+        CHECK(!c.hide && !c.release);
+    }
+
     TEST(state_wait_watch_resets_on_progress_and_times_out_on_stall)
     {
         wotm_net::StateWaitWatch w;

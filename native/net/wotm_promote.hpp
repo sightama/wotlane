@@ -45,6 +45,46 @@ namespace wotm_net
         bool seen_ = false;
     };
 
+    // A thin client's "Reconnecting" line as the server's drawing stops and comes back (SceneGapWatch): the line while it waits and, while
+    // its game is stopped (it shows only the server's frames: a thin client, or a stream-first one that stays on the stream), the
+    // watchdog held, so that a stopped game is not taken for a stuck one. say() gives what changes; end(): the match is over or the game
+    // took over, so the line and the hold go without saying the drawing came back
+    class ReconnectingLine
+    {
+    public:
+        struct Change
+        {
+            bool show = false, hide = false, hold = false, release = false, saidStopped = false, saidBack = false;
+        };
+
+        Change say(bool on, bool stopped)
+        {
+            Change c;
+            if (on != shown_)
+            {
+                shown_ = on;
+                c.show = on, c.hide = !on, c.saidStopped = on, c.saidBack = !on;
+            }
+            if (on && stopped && !held_)
+                held_ = c.hold = true;
+            else if (!on && held_)
+                held_ = false, c.release = true;
+            return c;
+        }
+        Change end()
+        {
+            Change c;
+            c.hide = shown_, c.release = held_;
+            shown_ = held_ = false;
+            return c;
+        }
+        bool shown() const { return shown_; }
+        bool held() const { return held_; }
+
+    private:
+        bool shown_ = false, held_ = false;
+    };
+
     // Tracks progress while waiting for a room state transfer: resets its idle clock whenever snapshot bytes advance,
     // timing out only after kStallMs without progress (or kHardMaxMs total to bound an infinitely trickling transfer).
     class StateWaitWatch
