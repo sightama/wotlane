@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind, withUpdateNote } from './world.js';
+import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind, withUpdateNote, updateNote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -82,11 +82,33 @@ test('the update line leads what the player sees while joining and when the figh
   assert.equal(withUpdateNote('', true), 'The game was updated.');
 });
 
-test('a reloaded page leads its join, its waiting card and its fight start with the update line, once', () => {
-  assert.match(front, /say\(withUpdateNote\('Joining the world', gameUpdated\)\);/);
-  assert.match(front, /say\(withUpdateNote\('Joining the world as a watcher', gameUpdated\)\);/);
-  assert.match(front, /if \(who\.updated\) say\(withUpdateNote\('', true\)\);/);
-  assert.match(front, /leaveFront\(withUpdateNote\(watch \? 'Watching the fight\.\.\.' : 'Starting match\.\.\.', gameUpdated\)\);\n    gameUpdated = false;/);
+test('the update note leads the join, then ends at the first screen that shows it, or when the rejoin gives up', () => {
+  const note = updateNote();
+  assert.equal(note.joining('Joining the world'), 'Joining the world');   // no update: nothing added
+  assert.equal(note.shown('Starting match...'), 'Starting match...');
+  note.begin();
+  assert.equal(note.on, true);
+  assert.equal(note.joining('Joining the world'), 'The game was updated. Joining the world');
+  assert.equal(note.joining('Joining the world'), 'The game was updated. Joining the world');   // a world-busy retry: still on
+  assert.equal(note.shown(''), 'The game was updated.');   // the waiting card shows it: done
+  assert.equal(note.on, false);
+  assert.equal(note.shown('Starting match...'), 'Starting match...');   // the fight after it, or a private lobby's: plain
+  note.begin();
+  assert.equal(note.shown('Watching the fight...'), 'The game was updated. Watching the fight...');   // a fight took the player first
+  assert.equal(note.on, false);
+  note.begin();
+  note.end();   // the rejoin gave up (refused again, or the player chose something else)
+  assert.equal(note.on, false);
+  assert.equal(note.joining('Joining the world'), 'Joining the world');
+});
+
+test('a reloaded page leads its join, its waiting card and its fight start with the update note, which rejoinWorld ends on giving up', () => {
+  assert.match(front, /say\(note\.joining\('Joining the world'\)\);/);
+  assert.match(front, /say\(note\.joining\('Joining the world as a watcher'\)\);/);
+  assert.match(front, /if \(note\.on && !front\.hidden\) say\(note\.shown\(''\)\);/);
+  assert.match(front, /leaveFront\(note\.shown\(watch \? 'Watching the fight\.\.\.' : 'Starting match\.\.\.'\)\);/);
+  assert.equal((front.match(/note\.end\(\);/g) ?? []).length, 2);   // both of rejoinWorld's ways out without the world
+  assert.match(front, /settleWorldBuildReload\(tabStorage\(\), pageSim\);/);
 });
 
 test('the world refusing this page\'s build reloads it once onto the current page, from the world\'s join and watch only', () => {

@@ -67,3 +67,14 @@ export function worldBuildReload(storage, error, pageSim) {
 export function currentPageUrl(location) {
   return `${location.origin}${siteRoot(location.pathname)}${location.search ?? ''}`;
 }
+
+// The reload guard ends once the page runs another build than the one it reloaded from (the update took): a later refusal in this tab,
+// from a page of the old build again (a private lobby's kept build), reloads once more. A page of the same build (the server moved, the
+// site not yet) keeps it, so the refusal stays on screen. Called whenever the page reads its own id (front.js buildId)
+export function settleWorldBuildReload(storage, pageSim) {
+  if (!storage || !BUILD_ID.test(pageSim ?? '')) return;
+  try {
+    const pair = storage.getItem(WORLD_RELOAD_KEY);
+    if (pair && pair.split('>')[0] !== pageSim) storage.removeItem(WORLD_RELOAD_KEY);
+  } catch { /* storage refused: no guard was kept either */ }
+}

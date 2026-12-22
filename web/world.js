@@ -151,6 +151,20 @@ export function withUpdateNote(text, updated) {
   return updated ? `The game was updated.${text ? ` ${text}` : ''}` : text;
 }
 
+// The update note of a page reloaded for a game update, with one clear end: it leads the join's own lines (a world-busy retry keeps it)
+// and ends at the first screen past the join that shows it (the waiting card, or a fight that takes the player at once), or when the
+// rejoin gives up (end). Past its end every line is plain, a private lobby's included
+export function updateNote() {
+  let on = false;
+  return {
+    get on() { return on; },
+    begin() { on = true; },
+    joining(text) { return withUpdateNote(text, on); },
+    shown(text) { const line = withUpdateNote(text, on); on = false; return line; },
+    end() { on = false; },
+  };
+}
+
 export function retryWorldJoin({ frontHidden, inLobby, entering, tries, error }) {
   if (frontHidden || inLobby || entering || tries >= REJOIN_TRIES) return false;
   return /^world-busy\b/.test(String(error));

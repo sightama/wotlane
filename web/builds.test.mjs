@@ -2,7 +2,7 @@
 // ABOUTME: lobby runs another build (its retained copy, with the lobby code), or that it stays when none is kept. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildForSim, currentPageUrl, lobbyBuildUrl, newerPageUrl, siteRoot, worldBuildReload } from './builds.js';
+import { buildForSim, currentPageUrl, lobbyBuildUrl, newerPageUrl, settleWorldBuildReload, siteRoot, worldBuildReload } from './builds.js';
 
 const index = { builds: [
   { page: 'wl-aaaa000000000001', sim: 'wl-5111111111111111', time: '2026-11-24T10:00:00Z' },
@@ -109,4 +109,16 @@ test('the current page is the site root above a build folder, with the page\'s p
   assert.equal(currentPageUrl(at('/b/wl-aaaa000000000001/', '?world=1')), 'https://playwotm.com/?world=1');
   assert.equal(currentPageUrl(at('/play/b/wl-aaaa000000000001/index.html')), 'https://playwotm.com/play/');
   assert.equal(currentPageUrl(at('/', '?thin=1')), 'https://playwotm.com/?thin=1');
+});
+
+test('the reload guard ends once the page runs another build than the one it reloaded from', () => {
+  const tab = memory();
+  assert.equal(worldBuildReload(tab, worldRefusal('wl-5222222222222222'), 'wl-5111111111111111'), true);
+  settleWorldBuildReload(tab, 'wl-5111111111111111');   // the reload brought the same page back (server first): the guard holds
+  assert.equal(worldBuildReload(tab, worldRefusal('wl-5222222222222222'), 'wl-5111111111111111'), false);
+  settleWorldBuildReload(tab, 'wl-5222222222222222');   // the update took: this tab runs the new build
+  // later in the tab, a page of the old build again (a private lobby's kept build), refused by the world: it reloads once more
+  assert.equal(worldBuildReload(tab, worldRefusal('wl-5222222222222222'), 'wl-5111111111111111'), true);
+  settleWorldBuildReload(null, 'wl-5222222222222222');   // no storage: nothing to settle, no error
+  settleWorldBuildReload(memory(), '');                  // no id of its own: nothing to compare
 });

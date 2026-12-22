@@ -4,7 +4,7 @@ import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam, bigMapBlock } from './lobby.js';
 import { ServerPath, openLobby, openMatchSocket } from './server_path.js';
-import { bindWorldBots, bindWorldStartNow, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, withUpdateNote, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { bindWorldBots, bindWorldStartNow, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, updateNote, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -16,7 +16,7 @@ import { RateMemory, healthLine, rememberedHealth } from './rate.js';
 import { lobbyWarnings, memberStatus } from './lobby_status.js';
 import { frontNotice } from './device_notice.js';
 import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
-import { currentPageUrl, lobbyBuildUrl, newerPageUrl, siteRoot, worldBuildReload } from './builds.js';
+import { currentPageUrl, lobbyBuildUrl, newerPageUrl, settleWorldBuildReload, siteRoot, worldBuildReload } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
 import { mountVoice, mountVoiceSettings, talkVoteKeys } from './voice_ui.js';
@@ -64,7 +64,7 @@ function safeLocalStorage() {
 
 // the full id of this page's build (version.json's build), which diagnostics carry next to the simulation id; set by buildId()
 let fullBuild;
-let gameUpdated = false;   // this page reloaded for a game update (rejoinWorld): its join and its next fight's start say so
+const note = updateNote();   // this page reloaded for a game update (rejoinWorld): its join and the first screen after it say so
 let pageSim = '';   // this page's simulation id (version.json's sim); set by buildId()
 // the RAM the HELLO says (lobby.js helloRam): 128 when the page has the 128 MB build for big-map stages and the device may load it;
 // set by buildId()
@@ -78,6 +78,7 @@ async function buildId() {
     const v = await r.json();
     fullBuild = v.build || undefined;
     pageSim = v.sim || '';
+    settleWorldBuildReload(tabStorage(), pageSim);   // a reload for an update that took ends its guard
     pageRam = helloRam(v, window);
     window.wotmBigMapBlock = bigMapBlock(v, window);   // why it has no 128 MB game, for the big-map refusal's wording (messages.js)
     return v.sim || v.build || 'sem-buildid';
@@ -253,18 +254,18 @@ window.wotmWorldNewerPage = (text) => {
 // still emptying for a moment, so a refusal is tried again a few times
 async function rejoinWorld(who) {
   for (let tries = 1; ; tries++) {
-    if (front.hidden || lobby || entering) return;   // the player has chosen something else
+    if (front.hidden || lobby || entering) return note.end();   // the player has chosen something else
     if (tries === 1) {
       $('name').value = who.name;
       $('monster').value = who.monster;
-      gameUpdated = !!who.updated;
+      if (who.updated) note.begin();
     }
     if (await (who.watch ? watchWorld() : joinWorld())) {
-      if (who.updated) say(withUpdateNote('', true));
+      if (note.on && !front.hidden) say(note.shown(''));   // the waiting card shows it, unless a fight took the player first
       return;
     }
     await new Promise((r) => setTimeout(r, 1500));
-    if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return;
+    if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return note.end();
   }
 }
 
@@ -542,8 +543,7 @@ function wireLobby(client, build, state) {
     if (lobby !== client) return;   // this page left that lobby (Play instead) as its fight began: it plays the world it joined instead
     if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
     const watch = match.watch === '1';   // this page watches: the game gets WOTM_NETWATCH (matchEnv) and follows seat `you` first
-    leaveFront(withUpdateNote(watch ? 'Watching the fight...' : 'Starting match...', gameUpdated));
-    gameUpdated = false;
+    leaveFront(note.shown(watch ? 'Watching the fight...' : 'Starting match...'));
     await settingsSaved();   // a change made a moment ago is in the file before the game reads it
     await serverPath.recheck();   // the direct hostname still answers on /match, or the match goes the proxied way (and its diagnostics say so)
     startDiag(client, client.socket, match, build);
@@ -701,7 +701,7 @@ async function joinWorld() {
   myMonster = monster;
   remember('monster', monster);
   clearRejoin(tabStorage());   // the world keeps no place for a page that goes away
-  say(withUpdateNote('Joining the world', gameUpdated));
+  say(note.joining('Joining the world'));
   return enterLobby(async (l) => ({ code: await l.joinWorld(name, monster), isOwner: false }), false, '', true);
 }
 
@@ -715,7 +715,7 @@ async function watchWorld() {
   myName = name;
   myMonster = $('monster').value;   // kept for Play instead and the rejoin after a rotation
   clearRejoin(tabStorage());
-  say(withUpdateNote('Joining the world as a watcher', gameUpdated));
+  say(note.joining('Joining the world as a watcher'));
   return enterLobby(async (l) => {
     spectating = true;
     return { code: await l.watchWorld(name), isOwner: false };
