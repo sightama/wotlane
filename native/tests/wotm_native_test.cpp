@@ -1822,16 +1822,81 @@ namespace
             const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
             donor.st.save(now, 900);
             sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            joiner.a = joiner.b = joiner.c = {};
             rb::Snapshot got;
             std::string why;
             CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && joiner.st.load(got));
             CHECK(sent.back().size() < 600u);   // no samples travel
             CHECK(joiner.a && joiner.b && joiner.c && (*joiner.a)[0] == 9 && (*joiner.b)[0] == 9 && (*joiner.c)[0] == 4);   // each sound's own
-            for (const rb::Blob *b : {&joiner.a, &joiner.b, &joiner.c})   // the joiner's own buffers
-                CHECK(b->get() == joinerBase.blobs[0].get() || b->get() == joinerBase.blobs[1].get() || b->get() == joinerBase.blobs[2].get());
+            // the joiner's own buffers: a and b as the first frame's first stream of their samples, c as its own
+            CHECK(joiner.a.get() == joinerBase.blobs[0].get() && joiner.b.get() == joinerBase.blobs[0].get() &&
+                  joiner.c.get() == joinerBase.blobs[2].get());
         }
         CHECK(sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
+    }
+
+    // streams that stop or start after the first frame move the others' places in the table, and one started after it may share a
+    // first-frame load on one PC and have its own on another: two donors still send the same bytes, and the joiner gets each sound's own
+    // stream, one the first frame held from its own first frame and a new one with its samples
+    TEST(dropin_state_names_each_stream_after_streams_stop_and_start_however_each_pc_shared_its_loads)
+    {
+        struct Streams
+        {
+            std::vector<rb::Blob> playing;
+            rb::State st;
+            Streams()
+            {
+                st.add({"streams",
+                        [this](rb::Writer &w) {
+                            w.pod(static_cast<uint32_t>(playing.size()));
+                            for (const rb::Blob &b : playing)
+                                w.blob(b);
+                        },
+                        [this](rb::Reader &r) {
+                            playing.resize(r.count(sizeof(uint32_t)));
+                            for (rb::Blob &b : playing)
+                                b = r.blob();
+                        }});
+            }
+        };
+        const auto samples = [](uint8_t v) { return std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, v)); };
+        // the first frame: x1 and x2 one stream (of 9), y another (of 4); `shared`: x1 and x2 share one load
+        const auto firstFrame = [&](Streams &pc, bool shared) {
+            const rb::Blob x1 = samples(9);
+            pc.playing = {x1, shared ? x1 : samples(9), samples(4)};
+        };
+        std::vector<std::vector<uint8_t>> sent;
+        for (const bool donorShared : {false, true})
+        {
+            Streams donor, joiner;
+            firstFrame(donor, donorShared);
+            firstFrame(joiner, !donorShared);
+            rb::Snapshot donorBase, joinerBase, now;
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            // by frame 900 x1 stopped (x2 and y move up a place), d started x's stream again (sharing x1's load where x1 and x2 shared
+            // one, a load of its own where they did not) and z started one the first frame did not hold (of 5)
+            const rb::Blob x1 = donor.playing[0], d = donorShared ? x1 : samples(9);
+            donor.playing = {donor.playing[1], donor.playing[2], d, samples(5)};
+            donor.st.save(now, 900);
+            sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            CHECK(sent.back().size() < 5000u + 600u);   // only z's samples travel
+            joiner.playing.clear();
+            rb::Snapshot got;
+            std::string why;
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(why.empty() && joiner.st.load(got) && joiner.playing.size() == 4u);
+            if (joiner.playing.size() != 4u)
+                continue;
+            // x2 and d as the first frame's x (its first place), y as its own, z with the donor's samples
+            CHECK(joiner.playing[0].get() == joinerBase.blobs[0].get() && joiner.playing[2].get() == joinerBase.blobs[0].get());
+            CHECK(joiner.playing[1].get() == joinerBase.blobs[2].get());
+            CHECK(joiner.playing[3] && *joiner.playing[3] == *samples(5));
+            CHECK(*joiner.playing[0] == *samples(9) && *joiner.playing[1] == *samples(4));
+        }
+        CHECK(sent.size() == 2u && sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
     }
 
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
