@@ -11,3 +11,9 @@ export function movedOffBigMap(log, from, to) {
   const atAdmission = new RegExp(`stage ${f} is a big map nobody here can play; the world moves to stage ${t}\\b`);
   return leftAlone.test(log) || atAdmission.test(log);
 }
+
+// the monsters of a past-16 fight with `seats` seats that asks for `asked` (wotm_net_server.hpp Server::bigMapFightMonsters): the
+// setting, at most 26 AIs past the game's players (min(seats, 4)), and never fewer than the seats
+export function past16FightMonsters(seats, asked) {
+  return Math.max(seats, Math.min(asked, Math.min(seats, 4) + 26));
+}

@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox, startLocal } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
-import { movedOffBigMap } from './lib/bigmap.mjs';
+import { movedOffBigMap, past16FightMonsters } from './lib/bigmap.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome] [--copy-env K=V]... [--monsters N] [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city;
@@ -50,7 +50,7 @@ function args() {
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
   if (!o.mods || !['chromium', 'chrome'].includes(o.chrome) || o.copyEnv.some((e) => !/^[A-Z0-9_]+=/.test(e)) ||
-    !(o.monsters === 0 || (o.monsters >= 17 && o.monsters <= 30))) { console.error(USAGE); process.exit(2); }
+    !(o.monsters === 0 || (Number.isInteger(o.monsters) && o.monsters >= 17 && o.monsters <= 30))) { console.error(USAGE); process.exit(2); }
   return o;
 }
 
@@ -187,11 +187,12 @@ try {
     'C1 and F1 load their 128 MB build');
   if (o.monsters) {   // past 16: the copy formed every monster on the past-16 tables, and the players' MATCH said so
     const copyText = existsSync(join(out, 'copy-WRLD.log')) ? readFileSync(join(out, 'copy-WRLD.log'), 'utf8') : '';
-    check(new RegExp(`\\[bigfight\\] ${o.monsters} monsters \\(\\d+ players\\).*past-16 slots armed`).test(copyText),
-      `the copy forms ${o.monsters} monsters on the past-16 tables`);
+    const monsters = past16FightMonsters(o.seats, o.monsters);   // the server caps --monsters by the seats
+    check(new RegExp(`\\[bigfight\\] ${monsters} monsters \\(\\d+ players\\).*past-16 slots armed`).test(copyText),
+      `the copy forms ${monsters} monsters on the past-16 tables`);
     check(o.native ? /^WOTM_PAST16=1$/m.test(readFileSync(n1.env, 'utf8')) : /past-16 slots armed/.test(await c1.log()),
       o.native ? "N1's MATCH says past16=1" : "C1's game forms the fight on the past-16 tables (MATCH past16=1)");
-    result.monsters = o.monsters;
+    result.monsters = monsters;
   }
 
   // 3. S1 (64 MB) is refused
