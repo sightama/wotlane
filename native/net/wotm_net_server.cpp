@@ -3412,16 +3412,19 @@ namespace wotm_net
                     std::all_of(seated.begin(), seated.end(), knows) && std::all_of(watching.begin(), watching.end(), knows) &&
                     std::all_of(watching.begin(), watching.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->thin; }) &&
                     static_cast<int>(watching.size()) <= cfg_.thinSpectators;
-        const int monsters = m->past16 ? bigMapFightMonsters(players, cfg_.worldBigMapMonsters) : worldFightMonsters(players, cfg_.worldMonsters);
+        // --world-bigmap-seats: when every member and waiting watcher also knows seats past 16 (kWireSeatsPast16), the fight's AIs are seats,
+        // up to that many: bots a thin joiner that knows them can take. Its monsters are capped by those seats (a world of fewer than 4
+        // seats would cap them below the setting: 26 AIs past its seats)
+        const auto knowsSeats = [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireSeatsPast16; };
+        const bool seatsPast16 = m->past16 && cfg_.worldBigMapSeats > players && std::all_of(seated.begin(), seated.end(), knowsSeats) &&
+                                 std::all_of(watching.begin(), watching.end(), knowsSeats);
+        const int monsters = m->past16 ? bigMapFightMonsters(seatsPast16 ? cfg_.worldBigMapSeats : players, cfg_.worldBigMapMonsters)
+                                       : worldFightMonsters(players, cfg_.worldMonsters);
         if (m->dropIn && !m->parked)   // --world-monsters past the seats: the game's own AIs after them, on no seat (none when parked)
             for (int k = players; k < monsters; ++k)
                 if (const int species = leastUsedSpecies(m->monsters))
                     m->monsters.push_back(std::to_string(species));
-        // --world-bigmap-seats: when every member and waiting watcher also knows seats past 16 (kWireSeatsPast16), those AIs are seats,
-        // up to that many: bots a thin joiner that knows them can take
-        const auto knowsSeats = [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireSeatsPast16; };
-        if (m->past16 && cfg_.worldBigMapSeats > players && std::all_of(seated.begin(), seated.end(), knowsSeats) &&
-            std::all_of(watching.begin(), watching.end(), knowsSeats))
+        if (seatsPast16)
         {
             for (size_t k = m->slots.size(); k < std::min(static_cast<size_t>(cfg_.worldBigMapSeats), m->monsters.size()); ++k)
             {
