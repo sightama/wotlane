@@ -2,7 +2,7 @@
 // ABOUTME: from starting while Lane plays. Run with `node --test tools/browser_mp_test/test/`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { abPlan, guardReasons } from '../lib/ab_plan.mjs';
+import { abPlan, guardReasons, probeOutcome } from '../lib/ab_plan.mjs';
 
 test('abPlan: each block runs both arms in each browser, the arms in turn first (off-on, then on-off), browsers interleaved', () => {
   const plan = abPlan({ browsers: ['firefox', 'chromium'], blocks: 2 });
@@ -24,4 +24,33 @@ test('guardReasons: the Teamfight Tactics client or gaming_mode.sh running refus
   assert.equal(guardReasons([...tft, gaming.at(-1)]).length, 2);
   // a command that only names the script (an editor, a grep) is not it running
   assert.deepEqual(guardReasons([...quiet, 'grep gaming_mode.sh notes.txt', 'vim gaming_mode.sh']), []);
+});
+
+test('guardReasons: gaming_mode.sh run with shell flags is still it; when the processes cannot be listed, it refuses', () => {
+  assert.match(guardReasons(['/bin/bash -e /Users/x/gaming_mode.sh']).join(' '), /gaming_mode\.sh/);
+  assert.match(guardReasons(['bash -x -e gaming_mode.sh --quiet']).join(' '), /gaming_mode\.sh/);
+  assert.match(guardReasons(null).join(' '), /could not list/);
+});
+
+test('probeOutcome: a whole run is kept; a bad exit, fewer visits, no results or made-up ones are a failed run, each missing visit a failed join', () => {
+  const v = (n) => ({ n, marks: { promoted: { t: 1 } }, errors: [] });
+  const whole = probeOutcome({ code: 0, parsed: { rows: [v(1), v(2), v(3)] }, visitors: 3 });
+  assert.equal(whole.ok, true);
+  assert.equal(whole.rows.length, 3);
+  assert.ok(whole.rows.every((r) => !r.probeFailed));
+  const crashed = probeOutcome({ code: 1, parsed: { rows: [v(1)] }, visitors: 3 });   // gave up after one visitor
+  assert.equal(crashed.ok, false);
+  assert.equal(crashed.rows.length, 3);
+  assert.ok(crashed.rows.every((r) => r.probeFailed));
+  assert.equal(crashed.rows.filter((r) => !r.marks.promoted).length, 2);
+  const short = probeOutcome({ code: 0, parsed: { rows: [v(1), v(2)] }, visitors: 3 });
+  assert.equal(short.ok, false);
+  const none = probeOutcome({ code: 0, parsed: null, visitors: 3 });
+  assert.equal(none.ok, false);
+  assert.equal(none.rows.length, 3);
+  const madeUp = probeOutcome({ code: 0, parsed: { made_up: true, rows: [v(1), v(2), v(3)] }, visitors: 3 });
+  assert.equal(madeUp.ok, false);
+  assert.ok(madeUp.rows.every((r) => r.probeFailed && !r.marks.promoted));
+  const notRows = probeOutcome({ code: 0, parsed: { rows: 'x' }, visitors: 3 });
+  assert.equal(notRows.ok, false);
 });

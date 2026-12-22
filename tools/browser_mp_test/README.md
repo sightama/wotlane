@@ -135,7 +135,7 @@ the visit). `node tools/browser_mp_test/state_at_fight_ab.mjs` runs it with `wot
 Firefox and Chromium, and decides from the visits whether the flag goes on, by a rule it prints and writes to `rule.txt` before the
 first run (`lib/ab_stats.mjs`, tested in `test/ab_stats.test.mjs`). It is a timing measurement: run it alone through
 `heavy-run --exclusive`. It refuses to start while the Teamfight Tactics client or `gaming_mode.sh` runs, and `--dry-run` checks
-the guards and what the runs need, and runs the report on made-up visits, with no browser.
+the guards and what the runs need, and runs the report on made-up visits (which keep the flag off: the decision fails closed on anything that is not a whole measurement), with no browser.
 
 ## Fight screenshot (a web dist before a deploy)
 

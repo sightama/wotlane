@@ -1,12 +1,12 @@
 // ABOUTME: Browser A/B of wotm_server --state-at-fight: join_probe runs with the flag off and on, alternating, headless, in Firefox and
 // ABOUTME: Chromium; per arm the Join-to-play times, worst frame gaps, bytes and failed joins, and the decision of a rule fixed beforehand.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, createWriteStream } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, createWriteStream, rmSync } from 'node:fs';
 import { tmpdir, loadavg, cpus } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO } from './lib/infra.mjs';
-import { abPlan, guardReasons } from './lib/ab_plan.mjs';
+import { abPlan, guardReasons, probeOutcome } from './lib/ab_plan.mjs';
 import { armSummary, decide, median, RULE } from './lib/ab_stats.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -26,7 +26,7 @@ It refuses to start while the Teamfight Tactics client or gaming_mode.sh runs.
   --dist <dir> --runtime <dir> --data <dir>   as join_probe (the dist and the runtime's copy must be one build)
   --out <dir>        rule.txt, each probe run's folder and log, report.txt and report.json (default a temporary folder)
   --dry-run          opens no browser and starts no server: checks the guards and what the runs need, prints the plan, and runs the
-                     summary and the decision on made-up visits (labelled so), to test this script
+                     summary and the decision on made-up visits (labelled so; they keep the flag off), to test this script
 Exit status: 0 with the decision made (either way), 1 when a probe run failed to give results, 2 on bad options, 3 when it refuses
 to start (a guard, or something the runs need is missing).`;
 
@@ -45,12 +45,10 @@ if (!browsers.length || browsers.some((b) => !['firefox', 'chromium'].includes(b
   console.error(HELP);
   process.exit(2);
 }
-const out = resolve(opt('out', mkdtempSync(join(tmpdir(), 'state-at-fight-ab-'))));
-mkdirSync(out, { recursive: true });
 
 // what stops a run from starting: the guards, and what the runs need
 const ps = spawnSync('ps', ['-axo', 'command='], { encoding: 'utf8' });
-const refusals = guardReasons((ps.stdout || '').split('\n'));
+const refusals = guardReasons(ps.error || ps.status !== 0 ? null : ps.stdout.split('\n'));
 const needs = [];
 const help = existsSync(server) ? spawnSync(server, ['--help'], { encoding: 'utf8', timeout: 5000 }) : null;
 if (!help) needs.push(`no wotm_server at ${server}`);
@@ -64,8 +62,11 @@ if (distSim && copySim && distSim !== copySim) needs.push(`the dist (${distSim})
 if (!existsSync(data)) needs.push(`no data folder ${data}`);
 
 const plan = abPlan({ browsers, blocks });
-const probeArgs = (p) => ['--browser', p.browser, '--runs', String(visitors), '--mbps', mbps, '--delay', delay, '--fight', fight,
-  '--server', server, '--dist', dist, '--runtime', runtime, '--data', data, '--out', join(out, `${p.block}-${p.browser}-${p.arm}`),
+// the run's folder: made only once the run may start (or for a dry run), and a temporary one only when --out is not given
+const outGiven = opt('out', null);
+const out = outGiven ? resolve(outGiven) : join(tmpdir(), 'state-at-fight-ab-<made at the start>');
+const probeArgs = (p, base = out) => ['--browser', p.browser, '--runs', String(visitors), '--mbps', mbps, '--delay', delay, '--fight', fight,
+  '--server', server, '--dist', dist, '--runtime', runtime, '--data', data, '--out', join(base, `${p.block}-${p.browser}-${p.arm}`),
   ...(p.arm === 'on' ? ['--server-arg', '--state-at-fight'] : [])];
 
 const rule = [
@@ -79,7 +80,6 @@ const rule = [
   `- each arm has at least ${RULE.minVisits} promotions in each browser.`,
   'Reported besides, not in the rule: Join to the first stream frame, MiB over the joiner\'s line by its first frame, by its promotion and in all, and the joiner\'s worst gap on the stream.',
 ].join('\n');
-writeFileSync(join(out, 'rule.txt'), `${rule}\n`);
 console.log(rule);
 console.log(`\nplan (${plan.length} probe runs; logs in ${out}):`);
 for (const p of plan) console.log(`  ${p.block} ${p.browser.padEnd(8)} ${p.arm.padEnd(3)}  node join_probe.mjs ${probeArgs(p).join(' ')}`);
@@ -89,11 +89,16 @@ if (refusals.length || needs.length) {
   console.log(`\n${dryRun ? 'a real run would refuse to start' : 'refusing to start'}:\n${all.map((w) => `  - ${w}`).join('\n')}`);
   if (!dryRun) process.exit(3);
 }
+const runOut = outGiven ? out : mkdtempSync(join(tmpdir(), 'state-at-fight-ab-'));
+mkdirSync(runOut, { recursive: true });
+writeFileSync(join(runOut, 'rule.txt'), `${rule}\n`);
 
-// one probe run: its visits (results.json rows), or none when it failed to give results
+// one probe run: its visits and whether it was whole (lib/ab_plan.mjs probeOutcome; a failed run's visits are marked, and each visit it
+// did not give is a failed join)
 function runProbe(p) {
-  const dir = join(out, `${p.block}-${p.browser}-${p.arm}`);
+  const dir = join(runOut, `${p.block}-${p.browser}-${p.arm}`);
   mkdirSync(dir, { recursive: true });
+  rmSync(join(dir, 'results.json'), { force: true });   // never a leftover one (an earlier run's, a dry run's made-up visits)
   if (dryRun) {
     // made-up visits, so that the summary and the decision run: the flag 3 s sooner in Firefox, the same in Chromium
     const rows = Array.from({ length: visitors }, (_, i) => {
@@ -102,21 +107,26 @@ function runProbe(p) {
         total: 46 << 20, errors: [], gaps: { joinerStreamMs: 90, joinerOwnMs: 70, keeperMs: 45 } };
     });
     writeFileSync(join(dir, 'results.json'), JSON.stringify({ made_up: true, rows }, null, 2) + '\n');
-    return Promise.resolve(rows);
+    return Promise.resolve({ rows, ok: true });
   }
   return new Promise((done) => {
     const log = createWriteStream(join(dir, 'probe.log'));
-    const child = spawn(process.execPath, [join(HERE, 'join_probe.mjs'), ...probeArgs(p)], { stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout.pipe(log), child.stderr.pipe(log);
+    let settled = false;
+    const finish = (rows, why) => {
+      if (settled) return;
+      settled = true;
+      log.end();
+      console.log(`  ${p.block} ${p.browser} ${p.arm}: ${why}`);
+      done(rows);
+    };
+    const child = spawn(process.execPath, [join(HERE, 'join_probe.mjs'), ...probeArgs(p, runOut)], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.pipe(log, { end: false }), child.stderr.pipe(log, { end: false });
+    child.on('error', (e) => finish(probeOutcome({ code: null, parsed: null, visitors }), `could not start (${e.message}); see ${join(dir, 'probe.log')}`));
     child.on('close', (code) => {
-      try {
-        const rows = JSON.parse(readFileSync(join(dir, 'results.json'), 'utf8')).rows;
-        console.log(`  ${p.block} ${p.browser} ${p.arm}: ${rows.length} visit(s), exit ${code}`);
-        done(rows);
-      } catch {
-        console.log(`  ${p.block} ${p.browser} ${p.arm}: no results (exit ${code}); see ${join(dir, 'probe.log')}`);
-        done(null);
-      }
+      let parsed = null;
+      try { parsed = JSON.parse(readFileSync(join(dir, 'results.json'), 'utf8')); } catch {}
+      const o = probeOutcome({ code, parsed, visitors });
+      finish(o, `${o.rows.filter((r) => !r.errors?.includes('probe run failed')).length} of ${visitors} visit(s), exit ${code}${o.ok ? '' : `: failed; see ${join(dir, 'probe.log')}`}`);
     });
   });
 }
@@ -125,15 +135,11 @@ const byArm = {};
 let lost = 0;
 console.log(dryRun ? '\nruns (dry run: made-up visits, no browser):' : '\nruns:');
 for (const p of plan) {
-  const rows = await runProbe(p);
+  const { rows, ok } = await runProbe(p);
   const key = `${p.browser}/${p.arm}`;
   byArm[key] = byArm[key] || [];
-  if (rows) byArm[key].push(...rows);
-  else {
-    lost++;
-    // a probe run that gave nothing counts as failed joins for each of its visitors
-    for (let i = 0; i < visitors; ++i) byArm[key].push({ marks: {}, errors: ['probe run failed'], gaps: {} });
-  }
+  byArm[key].push(...rows);   // a failed run's visits keep the flag off (lib/ab_stats.mjs decide)
+  if (!ok) lost++;
 }
 
 const summaries = {};
@@ -151,7 +157,7 @@ for (const b of browsers)
 lines.push('', ...decision.numbers, '', decision.on ? 'DECISION: the flag goes on (every condition of rule.txt holds)'
   : `DECISION: the flag stays off:\n${decision.reasons.map((r) => `  - ${r}`).join('\n')}`);
 if (lost) lines.push(`${lost} probe run(s) gave no results (counted as failed joins)`);
-writeFileSync(join(out, 'report.txt'), `${lines.join('\n')}\n`);
-writeFileSync(join(out, 'report.json'), JSON.stringify({ dryRun, summaries, decision, lost }, null, 2) + '\n');
-console.log(`\n${lines.join('\n')}\nreport: ${join(out, 'report.txt')}`);
+writeFileSync(join(runOut, 'report.txt'), `${lines.join('\n')}\n`);
+writeFileSync(join(runOut, 'report.json'), JSON.stringify({ dryRun, summaries, decision, lost }, null, 2) + '\n');
+console.log(`\n${lines.join('\n')}\nreport: ${join(runOut, 'report.txt')}`);
 process.exit(lost ? 1 : 0);

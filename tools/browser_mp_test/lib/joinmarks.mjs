@@ -66,3 +66,59 @@ export function visitEnd(text, { cold = false, untilRuntime = false } = {}) {
   if (untilRuntime && LOG_MARKS.runtime.test(text)) return 'runtime';
   return null;
 }
+
+// A page's frame record (join_probe's sampler, in the page's own ms): `gaps` [start, end] of each wait of kGapMs or more between two
+// presents of its game's loop, `last` its last present, `now` when the record was read, `seen` false when the game never presented
+export const kGapMs = 34;
+const going = (r) => (r.now - r.last >= kGapMs ? [[r.last, r.now]] : []);
+const longest = (gaps) => gaps.reduce((m, [a, b]) => Math.max(m, Math.round(b - a)), 0);
+
+// The joiner's worst waits by the phase each one ends in: on the stream (after its first stream frame, up to its promotion) and on its
+// own game (after the promotion: a stall right after it is the own game's). A wait still going on at the read is in the phase it is in;
+// null for a phase the visit never reached, or when the game never presented
+export function phaseGaps(r, { firstFrameAt, promotedAt }) {
+  if (!r.seen) return { joinerStreamMs: null, joinerOwnMs: null };
+  const all = [...r.gaps, ...going(r)];
+  const reached = (t) => t !== null && t !== undefined;
+  return {
+    joinerStreamMs: reached(firstFrameAt) ? longest(all.filter(([, e]) => e > firstFrameAt && (!reached(promotedAt) || e <= promotedAt))) : null,
+    joinerOwnMs: reached(promotedAt) ? longest(all.filter(([, e]) => e > promotedAt)) : null,
+  };
+}
+
+// a page's worst wait ending within [from, to] (its own ms), the one going on at `to` included; 0 with none of kGapMs or more, null when
+// its game never presented
+export function windowGap(r, from, to) {
+  if (!r.seen) return null;
+  const at = { ...r, now: Math.min(r.now, to) };
+  return longest([...r.gaps, ...going(at)].filter(([, e]) => e > from && e <= to));
+}
+
+// A page's frame record, made in the page (join_probe adds it as an init script: it must use nothing from this module): each wait of
+// `gapMs` or more between two presents of its game's loop (window.wotmFrames.frames counts them: native/wotm_webfs.cpp, one per animation
+// frame, on the stream as on its own game), and the join's marks timed when the page logs them (boot.js's window.wotmLog), so a stall
+// right after the promotion falls in the joiner's own game. `g`: the page's globals (a test's stand-ins)
+export function sampleFrameGaps(gapMs, g = globalThis) {
+  const win = g.window, perf = g.performance;
+  const fg = win.__fg = { seen: false, frames: 0, last: 0, gaps: [], marks: {} };
+  let log;
+  Object.defineProperty(win, 'wotmLog', { configurable: true, get: () => log, set: (lines) => {
+    log = lines;
+    const push = lines.push.bind(lines);
+    lines.push = (...items) => {
+      const t = perf.now();
+      for (const l of items) {
+        if (fg.marks.firstFrame === undefined && /\[thin\] stream-first: first frame/.test(l)) fg.marks.firstFrame = t;
+        if (fg.marks.promoted === undefined && /\[dropin\] stream-first: promoted/.test(l)) fg.marks.promoted = t;
+      }
+      return push(...items);
+    };
+  } });
+  g.setInterval(() => {
+    const f = win.wotmFrames?.frames;
+    if (!(f > 0) || f === fg.frames) return;   // (0: the first present has not ended)
+    const now = perf.now();
+    if (fg.seen && now - fg.last >= gapMs) fg.gaps.push([fg.last, now]);
+    fg.seen = true, fg.frames = f, fg.last = now;
+  }, 5);
+}

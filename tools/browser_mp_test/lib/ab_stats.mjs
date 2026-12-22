@@ -39,7 +39,8 @@ const MiB = (b) => b / (1 << 20);
 
 // one arm's visits (join_probe results.json rows): seconds from the Join click to the first stream frame and to the promotion, MiB over
 // the visitor's line by each and in all, the worst frame gaps (the joiner on the stream and on its own game, the keeper during the
-// visit), and the failed joins (no promotion)
+// visit), the failed joins (no promotion), and the visits that are no whole measurement: made up (a dry run's), of a probe run that
+// failed (join_probe exited badly or gave fewer visits than asked), or with page errors (a crashed visitor)
 export function armSummary(rows) {
   const since = (r, k) => (r.marks?.[k] && r.marks?.click ? (r.marks[k].t - r.marks.click.t) / 1000 : null);
   const kept = (f) => rows.map(f).filter((v) => v !== null && v !== undefined);
@@ -54,6 +55,9 @@ export function armSummary(rows) {
     joinerStreamGapMs: kept((r) => r.gaps?.joinerStreamMs),
     joinerOwnGapMs: kept((r) => r.gaps?.joinerOwnMs),
     keeperGapMs: kept((r) => r.gaps?.keeperMs),
+    madeUp: rows.filter((r) => r.made_up).length,
+    probeFailed: rows.filter((r) => r.probeFailed).length,
+    crashed: rows.filter((r) => !r.probeFailed && (r.errors?.length ?? 0) > 0).length,
   };
 }
 
@@ -63,7 +67,9 @@ export function armSummary(rows) {
 // - Chromium: the median Join-to-promotion is no more than 0.5 s longer with the flag;
 // - in each browser, no more failed joins with the flag than without;
 // - in each browser, the median worst frame gap of the keeper (the others) and of the joiner on its own game grows by no more than 50 ms;
-// - each arm has at least RULE.minVisits promotions.
+// - each arm has at least RULE.minVisits promotions, and as many of each gap's samples.
+// It fails closed: an arm with a made-up visit, a visit of a failed probe run or a visit with page errors keeps the flag off, and so does
+// anything that cannot be compared (no samples).
 export const RULE = {
   firefoxGainS: 1.0, firefoxP: 0.05, chromiumLossS: 0.5, gapGrowthMs: 50, minVisits: 8,
 };
@@ -74,6 +80,11 @@ export function decide(byBrowser) {
     const b = byBrowser[browser];
     if (!b?.off || !b?.on) { reasons.push(`${browser}: no runs of both arms`); continue; }
     const { off, on } = b;
+    for (const [arm, s] of [['off', off], ['on', on]]) {
+      if (s.madeUp > 0) reasons.push(`${browser} ${arm}: ${s.madeUp} made-up visit(s) (a dry run's results): not a measurement`);
+      if (s.probeFailed > 0) reasons.push(`${browser} ${arm}: ${s.probeFailed} visit(s) of a probe run that failed`);
+      if (s.crashed > 0) reasons.push(`${browser} ${arm}: ${s.crashed} visit(s) with page errors (a crashed visitor)`);
+    }
     if (off.promotedS.length < RULE.minVisits || on.promotedS.length < RULE.minVisits) {
       reasons.push(`${browser}: too few promotions (${off.promotedS.length} off, ${on.promotedS.length} on; ${RULE.minVisits} each needed)`);
       continue;
@@ -82,12 +93,16 @@ export function decide(byBrowser) {
     numbers.push(`${browser}: promotion median ${median(off.promotedS).toFixed(1)} s off, ${median(on.promotedS).toFixed(1)} s on (p ${mw.p.toFixed(3)})`);
     if (browser === 'firefox' && !(gain >= RULE.firefoxGainS && mw.p < RULE.firefoxP))
       reasons.push(`firefox: promotion ${gain.toFixed(1)} s sooner (p ${mw.p.toFixed(3)}); ${RULE.firefoxGainS} s and p < ${RULE.firefoxP} needed`);
-    if (browser === 'chromium' && -gain > RULE.chromiumLossS)
+    if (browser === 'chromium' && !(-gain <= RULE.chromiumLossS))
       reasons.push(`chromium: promotion ${(-gain).toFixed(1)} s later; no more than ${RULE.chromiumLossS} s allowed`);
     if (on.failed > off.failed) reasons.push(`${browser}: ${on.failed} failed join(s) on, ${off.failed} off`);
     for (const [k, who] of [['keeperGapMs', 'keeper'], ['joinerOwnGapMs', 'joiner on its own game']]) {
+      if (off[k].length < RULE.minVisits || on[k].length < RULE.minVisits) {
+        reasons.push(`${browser}: too few gap samples of the ${who} (${off[k].length} off, ${on[k].length} on; ${RULE.minVisits} each needed)`);
+        continue;
+      }
       const grow = median(on[k]) - median(off[k]);
-      if (grow > RULE.gapGrowthMs) reasons.push(`${browser}: the ${who}'s worst frame gap ${grow.toFixed(0)} ms longer; ${RULE.gapGrowthMs} ms allowed`);
+      if (!(grow <= RULE.gapGrowthMs)) reasons.push(`${browser}: the ${who}'s worst frame gap ${grow.toFixed(0)} ms longer; ${RULE.gapGrowthMs} ms allowed`);
     }
   }
   return { on: reasons.length === 0, reasons, numbers };

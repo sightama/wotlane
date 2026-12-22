@@ -72,3 +72,35 @@ test('decide: off with the reason when any condition fails', () => {
   assert.equal(missing.on, false);
   assert.match(missing.reasons.join(' '), /chromium/i);
 });
+
+test('armSummary counts made-up visits, visits of a probe run that failed and visits with page errors', () => {
+  const s = armSummary([row(1000, 17000, 30000), row(1000, 17000, 30000, { made_up: true }), { marks: {}, errors: ['probe run failed'], probeFailed: true, gaps: {} },
+    row(1000, 17000, 30000, { errors: ['RuntimeError: unreachable'] })]);
+  assert.equal(s.madeUp, 1);
+  assert.equal(s.probeFailed, 1);
+  assert.equal(s.crashed, 1);
+});
+
+// the decision fails closed: whatever is missing or not a real, whole measurement keeps the flag off, however good the times look
+test('decide: missing or too few gap samples keep the flag off', () => {
+  const noGaps = (a) => ({ ...a, keeperGapMs: [], joinerOwnGapMs: [] });
+  const good = { firefox: { off: arm(firefoxOff), on: arm(firefoxOn) }, chromium: { off: arm(chromiumOff), on: arm(chromiumOff) } };
+  const missing = decide({ ...good, firefox: { off: arm(firefoxOff), on: noGaps(arm(firefoxOn)) } });
+  assert.equal(missing.on, false);
+  assert.match(missing.reasons.join(' '), /gap samples/);
+  const few = decide({ ...good, chromium: { off: arm(chromiumOff), on: { ...arm(chromiumOff), keeperGapMs: [60, 60] } } });
+  assert.equal(few.on, false);
+  assert.match(few.reasons.join(' '), /chromium.*gap samples/);
+});
+
+test('decide: a failed probe run, made-up visits or a crashed visitor keep the flag off', () => {
+  const good = () => ({ firefox: { off: arm(firefoxOff), on: arm(firefoxOn) }, chromium: { off: arm(chromiumOff), on: arm(chromiumOff) } });
+  for (const [k, re] of [['probeFailed', /probe run/], ['madeUp', /made-up/], ['crashed', /page error/]]) {
+    const runs = good();
+    runs.chromium.off = { ...runs.chromium.off, [k]: 1 };
+    const d = decide(runs);
+    assert.equal(d.on, false, k);
+    assert.match(d.reasons.join(' '), re);
+  }
+  assert.equal(decide(good()).on, true);
+});
