@@ -4,7 +4,7 @@ import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam, bigMapBlock } from './lobby.js';
 import { ServerPath, openLobby, openMatchSocket } from './server_path.js';
-import { bindWorldBots, bindWorldStartNow, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { bindWorldBots, bindWorldStartNow, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, withUpdateNote, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -64,6 +64,7 @@ function safeLocalStorage() {
 
 // the full id of this page's build (version.json's build), which diagnostics carry next to the simulation id; set by buildId()
 let fullBuild;
+let gameUpdated = false;   // this page reloaded for a game update (rejoinWorld): its join and its next fight's start say so
 let pageSim = '';   // this page's simulation id (version.json's sim); set by buildId()
 // the RAM the HELLO says (lobby.js helloRam): 128 when the page has the 128 MB build for big-map stages and the device may load it;
 // set by buildId()
@@ -256,9 +257,10 @@ async function rejoinWorld(who) {
     if (tries === 1) {
       $('name').value = who.name;
       $('monster').value = who.monster;
+      gameUpdated = !!who.updated;
     }
     if (await (who.watch ? watchWorld() : joinWorld())) {
-      if (who.updated) say('The game was updated.');
+      if (who.updated) say(withUpdateNote('', true));
       return;
     }
     await new Promise((r) => setTimeout(r, 1500));
@@ -540,7 +542,8 @@ function wireLobby(client, build, state) {
     if (lobby !== client) return;   // this page left that lobby (Play instead) as its fight began: it plays the world it joined instead
     if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
     const watch = match.watch === '1';   // this page watches: the game gets WOTM_NETWATCH (matchEnv) and follows seat `you` first
-    leaveFront(watch ? 'Watching the fight...' : 'Starting match...');
+    leaveFront(withUpdateNote(watch ? 'Watching the fight...' : 'Starting match...', gameUpdated));
+    gameUpdated = false;
     await settingsSaved();   // a change made a moment ago is in the file before the game reads it
     await serverPath.recheck();   // the direct hostname still answers on /match, or the match goes the proxied way (and its diagnostics say so)
     startDiag(client, client.socket, match, build);
@@ -698,7 +701,7 @@ async function joinWorld() {
   myMonster = monster;
   remember('monster', monster);
   clearRejoin(tabStorage());   // the world keeps no place for a page that goes away
-  say('Joining the world');
+  say(withUpdateNote('Joining the world', gameUpdated));
   return enterLobby(async (l) => ({ code: await l.joinWorld(name, monster), isOwner: false }), false, '', true);
 }
 
@@ -712,7 +715,7 @@ async function watchWorld() {
   myName = name;
   myMonster = $('monster').value;   // kept for Play instead and the rejoin after a rotation
   clearRejoin(tabStorage());
-  say('Joining the world as a watcher');
+  say(withUpdateNote('Joining the world as a watcher', gameUpdated));
   return enterLobby(async (l) => {
     spectating = true;
     return { code: await l.watchWorld(name), isOwner: false };

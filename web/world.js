@@ -145,6 +145,12 @@ export function voteLine(view, { touch = false } = {}) {
 export const REJOIN_TRIES = 10;
 // After a failed try to join the world again: whether to try once more. Only while the world is still emptying (world-busy), up to REJOIN_TRIES,
 // and only while the player has done nothing else (the front panel is showing, no lobby, no join under way)
+// `text` led by the line that tells a page reloaded for a game update (front.js reloadForWorldBuild) why it reloaded: on its join, its
+// waiting card and its fight's start, so the player sees it whether the world waits or a fight takes it at once
+export function withUpdateNote(text, updated) {
+  return updated ? `The game was updated.${text ? ` ${text}` : ''}` : text;
+}
+
 export function retryWorldJoin({ frontHidden, inLobby, entering, tries, error }) {
   if (frontHidden || inLobby || entering || tries >= REJOIN_TRIES) return false;
   return /^world-busy\b/.test(String(error));
@@ -166,7 +172,9 @@ export function takeWorldRejoin(storage, now) {
   } catch {
     return null;
   }
-  const ok = kept && now - kept.at < REJOIN_MS && /^[A-Za-z0-9_-]{1,16}$/.test(kept.name) && typeof kept.monster === 'string' && /^[0-9]+$/.test(kept.monster);
+  // a player's monster is a stock one (the world takes no skins); a watcher's is only the picker's, skin and all (Play instead)
+  const monster = kept?.watch === true ? /^[0-9]+(:[a-z_][a-z0-9_]*)?$/ : /^[0-9]+$/;
+  const ok = kept && now - kept.at < REJOIN_MS && /^[A-Za-z0-9_-]{1,16}$/.test(kept.name) && typeof kept.monster === 'string' && monster.test(kept.monster);
   if (!ok) return null;
   return kept.updated === true ? { name: kept.name, monster: kept.monster, watch: kept.watch === true, updated: true }
                                : { name: kept.name, monster: kept.monster, watch: kept.watch === true };

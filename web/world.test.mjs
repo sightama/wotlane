@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind } from './world.js';
+import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind, withUpdateNote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -64,6 +64,31 @@ test('a page reloaded for a game update comes back as it was, and knows it was u
   assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3', watch: false });
 });
 
+test('a watcher with a skin picked comes back as a watcher with it; a player only with a stock monster, as the world takes', () => {
+  const kept = new Map();
+  const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };
+  storeWorldRejoin(storage, { name: 'Wes', monster: '3:gold_2', watch: true, updated: true }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Wes', monster: '3:gold_2', watch: true, updated: true });
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3:gold_2' }, 1000);
+  assert.equal(takeWorldRejoin(storage, 5000), null);
+  storeWorldRejoin(storage, { name: 'Wes', monster: '3:Gold<b>', watch: true }, 1000);
+  assert.equal(takeWorldRejoin(storage, 5000), null);
+});
+
+test('the update line leads what the player sees while joining and when the fight starts, and only after a reload for an update', () => {
+  assert.equal(withUpdateNote('Joining the world', true), 'The game was updated. Joining the world');
+  assert.equal(withUpdateNote('Starting match...', true), 'The game was updated. Starting match...');
+  assert.equal(withUpdateNote('Joining the world', false), 'Joining the world');
+  assert.equal(withUpdateNote('', true), 'The game was updated.');
+});
+
+test('a reloaded page leads its join, its waiting card and its fight start with the update line, once', () => {
+  assert.match(front, /say\(withUpdateNote\('Joining the world', gameUpdated\)\);/);
+  assert.match(front, /say\(withUpdateNote\('Joining the world as a watcher', gameUpdated\)\);/);
+  assert.match(front, /if \(who\.updated\) say\(withUpdateNote\('', true\)\);/);
+  assert.match(front, /leaveFront\(withUpdateNote\(watch \? 'Watching the fight\.\.\.' : 'Starting match\.\.\.', gameUpdated\)\);\n    gameUpdated = false;/);
+});
+
 test('the world refusing this page\'s build reloads it once onto the current page, from the world\'s join and watch only', () => {
   // enterLobby's refusal: only for the world (not a private lobby), with the front panel shown (no fight running), the choice kept
   assert.match(front, /if \(world && !front\.hidden && reloadForWorldBuild\(e\.message, watching\)\) return false;/);
@@ -71,7 +96,6 @@ test('the world refusing this page\'s build reloads it once onto the current pag
   assert.match(front, /if \(!worldBuildReload\(tabStorage\(\), message, pageSim\)\) return false;/);
   assert.match(front, /storeWorldRejoin\(tabStorage\(\), \{ name: myName, monster: myMonster, watch, updated: true \}, Date\.now\(\)\);/);
   assert.match(front, /location\.replace\(currentPageUrl\(location\)\);/);
-  assert.match(front, /if \(who\.updated\) say\('The game was updated\.'\);/);
 });
 
 test('the front panel has a Watch button that watches the world, and a watcher comes back as one after the rotation', () => {
