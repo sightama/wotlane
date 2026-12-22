@@ -11671,6 +11671,17 @@ TEST(orbitturn_turned_camera_orbits_its_pivot)
     CHECK(std::memcmp(&c, &static_cast<const wotm::GameCamera &>(ot::turned(c, r, a)), sizeof c) == 0);
 }
 
+// The seats the copy draws for thin clients: online the server's (the seats followed) and WOTM_THIN_SEATS's on top (a measurement of
+// the copy with more seats followed than thin clients in the room); with no match, WOTM_THIN_SEATS's alone
+TEST(chasecam_seats_to_draw)
+{
+    namespace cc = wotm::chasecam;
+    CHECK(cc::seatsToDraw(true, 0x6u, 0u) == 0x6u);
+    CHECK(cc::seatsToDraw(true, 0x6u, 0xFFF0u) == 0xFFF6u);
+    CHECK(cc::seatsToDraw(false, 0x6u, 0xF0u) == 0xF0u);
+    CHECK(cc::seatsToDraw(false, 0x6u, 0u) == 0u);
+}
+
 // Chase camera of players 5 to 8 (drawing only): the eye is pulled along the line to its monster until the segment between them is
 // free of buildings, keeping a margin, and never closer than a minimum distance
 TEST(chase_camera_stops_in_front_of_a_building)
