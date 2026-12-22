@@ -14954,38 +14954,49 @@ TEST(parallel_for_runs_each_index_once_and_returns_when_all_are_done)
             if (threads == 0)
                 CHECK(offCaller.load() == 0);
         }
-        // slow calls: the pool's threads take some of them
+        // the pool's threads take some of the calls: with a pool, the caller's calls wait (10 s at most in all) until a call has run on
+        // another thread, so a pool that never works fails here however busy the machine is
         std::atomic<int> offCaller{0};
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         pool.run(8, [&](unsigned) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
             if (std::this_thread::get_id() != caller)
                 offCaller.fetch_add(1);
+            else
+                while (threads > 0 && offCaller.load() == 0 && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
         });
         CHECK(threads == 0 ? offCaller.load() == 0 : offCaller.load() > 0);
     }
 }
 
 // A call that throws: run waits for the batch's other calls, then throws the first exception on the caller, whichever thread it was
-// thrown on; the pool takes the next batch
+// thrown on; the pool takes the next batch. With a pool, the call that throws is one on a pool thread (the caller's calls wait, 10 s at
+// most in all, until one has thrown), so the exception crosses threads
 TEST(parallel_for_rethrows_a_call_s_exception_on_the_caller_after_the_batch)
 {
     for (unsigned threads : {0u, 3u})
     {
         wotm::ParallelFor pool(threads);
         std::vector<std::atomic<int>> calls(12);
+        const std::thread::id caller = std::this_thread::get_id();
+        std::atomic<bool> workerThrew{false};
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         bool thrown = false;
         try
         {
             pool.run(12, [&](unsigned i) {
-                std::this_thread::sleep_for(std::chrono::microseconds(300));
-                if (i == 5)
+                if (threads == 0 && i == 5)
                     throw std::runtime_error("call 5");
+                if (threads > 0 && std::this_thread::get_id() != caller && !workerThrew.exchange(true))
+                    throw std::runtime_error("a pool thread's call");
+                while (threads > 0 && std::this_thread::get_id() == caller && !workerThrew.load() && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
                 calls[i].fetch_add(1);
             });
         }
         catch (const std::runtime_error &e)
         {
-            thrown = std::string(e.what()) == "call 5";
+            thrown = std::string(e.what()) == (threads == 0 ? "call 5" : "a pool thread's call");
         }
         CHECK(thrown);
         int ran = 0;

@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox, startLocal } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
-import { movedOffBigMap } from './lib/bigmap.mjs';
+import { movedOffBigMap, threadMsPerFrame } from './lib/bigmap.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome] [--copy-env K=V]... [--monsters N] [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city;
@@ -221,11 +221,11 @@ try {
   result.copy = { cpuMsPerFrame: median(headless.map((m) => Number(m[2]))), rate: median(headless.map((m) => Number(m[1]))),
     psCpuMedian: median(cpu), psCpuMax: Math.max(0, ...cpu), streamKbMedian: median(stream.map((m) => Number(m[1]))),
     streamKbLargest: Math.max(0, ...stream.map((m) => Number(m[2]))), env: o.copyEnv };
-  // each thread's CPU over the measured window, per fight frame at the copy's rate, busiest first (the first is the game thread)
-  const frames = wall * (result.copy.rate || 30);
-  result.copy.threadMsPerFrame = threads1.map((t, i) => Math.round(((t - (threads0[i] ?? 0)) * 1000 / frames) * 100) / 100)
-    .sort((a, b) => b - a).slice(0, 4);
-  console.log(`copy threads: ${result.copy.threadMsPerFrame.join(', ')} ms of CPU per fight frame (busiest first)`);
+  // each thread's CPU over the measured window, per fight frame at the copy's rate, busiest first (the first is the game thread); none
+  // when the copy's threads changed in the window
+  result.copy.threadMsPerFrame = threadMsPerFrame(threads0, threads1, wall * (result.copy.rate || 30));
+  console.log(result.copy.threadMsPerFrame ? `copy threads: ${result.copy.threadMsPerFrame.join(', ')} ms of CPU per fight frame (busiest first)`
+    : 'copy threads: none (the copy\'s threads changed during the window)');
   for (const [k, s] of Object.entries(result.clients))
     console.log(`${k}: ${s.n} windows, seat ${s.fpsMedian} fps (min ${s.fpsMin}), ${s.kbitMedian} kbit/s median (max ${s.kbitMax})`);
   console.log(`copy: ${result.copy.cpuMsPerFrame} ms of CPU per fight frame at ${result.copy.rate} frames/s, ps ${result.copy.psCpuMedian}% median ` +
