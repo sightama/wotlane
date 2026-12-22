@@ -34,6 +34,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <csignal>
 #include <cstdio>
 #include <deque>
@@ -2572,6 +2573,7 @@ namespace
     // ---- a loaded machine stops a whole process now and then for seconds (the server's thread under test with it) ----
 
     std::atomic<const char *> g_testName{""};   // the test running now (main), for the stall line
+    std::string g_selfPath;                     // this program (main's argv[0]), for the tests that run it as a child
 
     // The time this test process could not run: a thread wakes every kTickMs and counts, of each wake more than kLateMs late, the time
     // past its tick. A stall of a second or more is said with the test it hit (STALL lines), so a flake on a loaded machine shows it
@@ -2590,6 +2592,13 @@ namespace
         {
             std::lock_guard<std::mutex> lk(mu_);
             return stalledMs_ + stalledPart(nowMs() - lastMs_);
+        }
+        // the time this process has run (nowMs less the stalled time), both read at one instant
+        int64_t runMs() const
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            const int64_t now = nowMs();
+            return now - (stalledMs_ + stalledPart(now - lastMs_));
         }
         // when the last stall ended (nowMs), or 0 with none yet
         int64_t lastStallEndMs() const
@@ -2636,10 +2645,10 @@ namespace
     class RunDeadline
     {
     public:
-        explicit RunDeadline(int ms) : endMs_(StallClock::nowMs() + ms), stalledAt_(StallClock::get().stalledMs()) {}
+        explicit RunDeadline(int ms) : endMs_(StallClock::get().runMs() + ms) {}
         int leftMs() const
         {
-            const int64_t left = endMs_ + (StallClock::get().stalledMs() - stalledAt_) - StallClock::nowMs();
+            const int64_t left = endMs_ - StallClock::get().runMs();
             return static_cast<int>(std::clamp<int64_t>(left, 0, std::numeric_limits<int>::max()));
         }
         bool passed() const { return leftMs() <= 0; }
@@ -2651,7 +2660,7 @@ namespace
         }
 
     private:
-        int64_t endMs_, stalledAt_;
+        int64_t endMs_;   // in the process's run time (StallClock::runMs)
     };
 
     // MatchClient::waitFrame for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no frame missing. A
@@ -8302,9 +8311,9 @@ namespace
             if (now != last)
                 last = now, stuck = RunDeadline(stuckMs);
             else if (stuck.passed())
-                return false;
+                return done();   // (it may have come true while it was being given up on, as waitFor's last look)
             if (cap.passed())
-                return false;
+                return done();
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         return true;
@@ -15211,11 +15220,36 @@ namespace
         stop = true;
         steps.join();
         // stuck: gives up after 300 ms of the time this process runs, as the helper counts it (a stall of the machine is not counted)
-        const int64_t t0 = StallClock::nowMs(), stalled0 = StallClock::get().stalledMs();
+        const int64_t t0 = StallClock::get().runMs();
         CHECK(!waitProgressing([&] { return n > 600; }, [&] { return n.load(); }, 300, 60000));
-        const int64_t took = StallClock::nowMs() - t0 - (StallClock::get().stalledMs() - stalled0);
+        const int64_t took = StallClock::get().runMs() - t0;
         CHECK(took >= 250 && took < 5000);
         CHECK(!waitProgressing([&] { return false; }, [&] { return static_cast<int>(StallClock::nowMs()); }, 1000, 300));   // the cap
+    }
+
+    // the process's run time, read at one instant, never steps back and grows as the process runs
+    TEST(stall_clock_run_time_never_steps_back)
+    {
+        int64_t last = StallClock::get().runMs();
+        bool back = false;
+        for (int i = 0; i < 20000; ++i)
+        {
+            const int64_t now = StallClock::get().runMs();
+            back = back || now < last;
+            last = now;
+        }
+        const int64_t t0 = StallClock::get().runMs();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(!back && StallClock::get().runMs() - t0 >= 40);
+    }
+
+    // a wait whose condition came true while it was deciding to give up (here as its progress is read, past a deadline of 0) succeeds,
+    // as waitFor does
+    TEST(wait_progressing_that_runs_out_as_its_condition_comes_true_succeeds)
+    {
+        bool done = false;
+        int reads = 0;
+        CHECK(waitProgressing([&] { return done; }, [&] { return ++reads > 1 ? (done = true, 0) : 0; }, 0, 0));
     }
 
     // a promotion that names a frame well behind the frames sealed (more than Server::kReadyCheckedLag) is ignored too: the seat stays
@@ -17122,6 +17156,40 @@ namespace
         CHECK(waitFor([&] { return !c.running(); }, 5000));
         CHECK(c.exitStatus() == 0 && c.output().size() == 4096u);
     }
+
+    // ---- the run's time limit per test (main: WOTM_NET_TEST_LIMIT_S) ----
+
+    // a test that never ends, run only by the next test (WOTM_NET_TEST_HANG=1 in a child of this program); otherwise it passes at once
+    TEST(test_limit_hang_target)
+    {
+        if (!std::getenv("WOTM_NET_TEST_HANG"))
+            return;
+        for (;;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    // a test still running past the limit fails with its name and the run ends, so a wait the machine's load stretched without end
+    // (waitFor counts its sleeps; RunDeadline adds the time the process was stalled) does not hold the run for good
+    TEST(test_limit_fails_a_test_that_never_ends_and_ends_the_run)
+    {
+        const fs::path dir = tempDir("testlimit");
+        wotm_net::ChildProcess c;
+        wotm_net::ChildProcess::Spec s;
+        s.program = g_selfPath;
+        s.args = {"test_limit_hang_target"};
+        s.env = {"WOTM_NET_TEST_LIMIT_S=1", "WOTM_NET_TEST_HANG=1"};
+        s.dir = dir.string();
+        s.log = (dir / "child.log").string();
+        std::string err;
+        CHECK(c.start(s, err));
+        const bool ended = waitFor([&] { return !c.running(); }, 10000);
+        if (!ended)
+            c.stop(500);
+        CHECK(ended && c.exitStatus() == 3);
+        const std::string log = readFile(dir / "child.log");
+        CHECK(log.find("FAILED  test_limit_hang_target (still running after 1 s") != std::string::npos);
+        CHECK(log.find("ok      test_limit_hang_target") == std::string::npos);
+    }
 #endif
 
     TEST(repair_watch_tracks_new_repair_snapshot_ready_timeout_and_second_repair)
@@ -17287,12 +17355,32 @@ int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // every line goes out immediately: a hung test shows where it stopped
     const std::string only = argc > 1 ? argv[1] : "";
+    g_selfPath = std::filesystem::absolute(argv[0]).string();
+    // a test still running after limitS seconds of wall time (WOTM_NET_TEST_LIMIT_S, default 600) has hung: it fails with its name and
+    // the run ends (exit 3). A wait the machine's load stretched has no end of its own: waitFor counts its sleeps, and RunDeadline adds
+    // the time the process was stalled. The default is far past the slowest test, on a loaded or emulated runner too
+    const char *limitEnv = std::getenv("WOTM_NET_TEST_LIMIT_S");
+    const int limitS = limitEnv && std::atoi(limitEnv) > 0 ? std::atoi(limitEnv) : 600;
+    std::atomic<int64_t> testStartMs{0};
+    std::thread([&testStartMs, limitS] {
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            const int64_t start = testStartMs.load();
+            if (start == 0 || StallClock::nowMs() - start < int64_t(limitS) * 1000)
+                continue;
+            TestLog::get().print();   // (under its own lock)
+            std::printf("FAILED  %s (still running after %d s: hung; WOTM_NET_TEST_LIMIT_S)\n", g_testName.load(), limitS);
+            std::_Exit(3);
+        }
+    }).detach();
     for (const Test &t : tests())
     {
         if (!only.empty() && std::string(t.name).find(only) == std::string::npos)
             continue;
         const int before = g_failures;
         g_testName = t.name;
+        testStartMs = StallClock::nowMs();
         TestLog::get().clear();
         try
         {
