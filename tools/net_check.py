@@ -2,10 +2,12 @@
 # ABOUTME: Network match test on one computer (macOS, Linux or Windows; same as tools\net_check.ps1): starts wotm_server, forms the match
 # ABOUTME: through the lobby (net_lobby.py), opens one game per player with its own pad script and checks every frame's state is equal.
 """Usage: python3 tools/net_check.py [--players 2] [--monsters 3,1] [--stage 1] [--wins 0] [--mods turbo] [--secs 70] [--port 7811]
-                                [--exe a,b] [--server S] [--drop S] [--rtt 20,60] [--jitter 10] [--extra-env "A=1;B=2"] [--player-env "2:A=1|||3:B=2"]
+                                [--exe a,b] [--server S] [--server-arg A]... [--drop S] [--rtt 20,60] [--jitter 10] [--extra-env "A=1;B=2"] [--player-env "2:A=1|||3:B=2"]
                                 [--expect "re|||2:re|||*:re"] [--reject "re"] [--expect-refused "reason"]
   --exe         one game executable per player (comma list; the last one covers the rest). Default: the runtime's build_dev.
   --server      the wotm_server to run. Default: native/net/build, rebuilt when its sources changed.
+  --server-arg  one more wotm_server argument (repeatable; write a flag as --server-arg=--server-clock), e.g. the private clock:
+                --server-arg=--server-clock --server-arg=--private-clock
   --drop S      closes the last player after S seconds and checks that the others carry on.
   --rtt         simulated round trip (ms) to the server per player (comma list; the last one covers the rest), through
                 tools/net_lagproxy.py.   --jitter  spread of each one-way delay (ms), with --rtt.
@@ -46,6 +48,11 @@ def build_server():
     if not server.exists():
         raise SystemExit(f'error: {server} did not build')
     return server
+
+
+def server_command(server, port, extra):
+    """wotm_server's command line: the port, then the extra arguments (--server-arg) in order."""
+    return [str(server), '--port', str(port)] + list(extra)
 
 
 def rtts(spec, players):
@@ -162,6 +169,7 @@ def main():
     ap.add_argument('--port', type=int, default=7811)
     ap.add_argument('--exe', default='')
     ap.add_argument('--server', default='')
+    ap.add_argument('--server-arg', action='append', default=[])   # one more wotm_server argument (repeatable)
     ap.add_argument('--drop', type=int, default=0)
     ap.add_argument('--rtt', default='')
     ap.add_argument('--jitter', type=float, default=0.0)
@@ -184,7 +192,7 @@ def main():
 
     procs = []
     with open(out / 'server.log', 'w') as slog:
-        srv = subprocess.Popen([str(server), '--port', str(a.port)], stdout=slog, stderr=subprocess.STDOUT)
+        srv = subprocess.Popen(server_command(server, a.port, a.server_arg), stdout=slog, stderr=subprocess.STDOUT)
     proxy = start_proxy(a, out)
     try:
         time.sleep(0.5)

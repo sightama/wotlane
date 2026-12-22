@@ -115,6 +115,13 @@ const check = (ok, what, why = '') => { console.log(`${ok ? 'ok    ' : 'FAILED'}
 const result = {};
 const thinLines = (text) => [...text.matchAll(/\[thin\] frame (\d+): 300 frames drawn in [\d.]+ s \(([\d.]+) a second\), (\d+) kbit\/s on the wire/g)]
   .map((m) => ({ frame: Number(m[1]), fps: Number(m[2]), kbit: Number(m[3]) }));
+// a process's threads' CPU times in seconds, in ps -M's order (macOS; none elsewhere)
+function threadTimes(pid) {
+  if (!pid || process.platform !== 'darwin') return [];
+  const secs = (t) => t.split(':').reduce((a, p) => a * 60 + Number(p), 0);
+  return spawnSync('ps', ['-M', '-p', String(pid)], { encoding: 'utf8' }).stdout.split('\n').slice(1).filter((l) => l.trim())
+    .map((l) => (l.match(/\b(?:\d+:)?\d+:\d+\.\d+\b/g) || []).slice(0, 2).reduce((a, t) => a + secs(t), 0));   // STIME, UTIME
+}
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0; };
 const summary = (lines) => ({ n: lines.length, fpsMedian: median(lines.map((l) => l.fps)), fpsMin: Math.min(0 + (lines.length ? Infinity : 0), ...lines.map((l) => l.fps)),
   kbitMedian: median(lines.map((l) => l.kbit)), kbitMax: Math.max(0, ...lines.map((l) => l.kbit)) });
@@ -206,11 +213,13 @@ try {
   const copyLog = () => { const f = join(out, 'copy-WRLD.log'); return existsSync(f) ? readFileSync(f, 'utf8') : ''; };
   const copyMark = copyLog().length;
   const cpu = [];
+  const threads0 = threadTimes(copyPid);
   const t0 = Date.now();
   while (Date.now() - t0 < o.seconds * 1000) {
     if (copyPid) cpu.push(Number(spawnSync('ps', ['-o', '%cpu=', '-p', String(copyPid)], { encoding: 'utf8' }).stdout.trim() || 0));
     await sleep(5000);
   }
+  const threads1 = threadTimes(copyPid), wall = (Date.now() - t0) / 1000;
   const during = { C1: thinLines(await c1.log()).slice(marks.c1), F1: thinLines(await f1.log()).slice(marks.f1),
     ...(o.native ? { N1: thinLines(nativeLog()).slice(marks.n1) } : {}) };
   result.clients = Object.fromEntries(Object.entries(during).map(([k, v]) => [k, summary(v)]));
@@ -220,6 +229,11 @@ try {
   result.copy = { cpuMsPerFrame: median(headless.map((m) => Number(m[2]))), rate: median(headless.map((m) => Number(m[1]))),
     psCpuMedian: median(cpu), psCpuMax: Math.max(0, ...cpu), streamKbMedian: median(stream.map((m) => Number(m[1]))),
     streamKbLargest: Math.max(0, ...stream.map((m) => Number(m[2]))), env: o.copyEnv };
+  // each thread's CPU over the measured window, per fight frame at the copy's rate, busiest first (the first is the game thread)
+  const frames = wall * (result.copy.rate || 30);
+  result.copy.threadMsPerFrame = threads1.map((t, i) => Math.round(((t - (threads0[i] ?? 0)) * 1000 / frames) * 100) / 100)
+    .sort((a, b) => b - a).slice(0, 4);
+  console.log(`copy threads: ${result.copy.threadMsPerFrame.join(', ')} ms of CPU per fight frame (busiest first)`);
   for (const [k, s] of Object.entries(result.clients))
     console.log(`${k}: ${s.n} windows, seat ${s.fpsMedian} fps (min ${s.fpsMin}), ${s.kbitMedian} kbit/s median (max ${s.kbitMax})`);
   console.log(`copy: ${result.copy.cpuMsPerFrame} ms of CPU per fight frame at ${result.copy.rate} frames/s, ps ${result.copy.psCpuMedian}% median ` +

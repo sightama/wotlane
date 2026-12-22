@@ -26,6 +26,14 @@ constexpr uint32_t kTrainHud = 1u << 7;      // dummy's HUD on the right and the
 constexpr uint32_t kMoveTable = 1u << 8;     // P1's punch table (StatePunch configs) and the sphere before the attack window
 constexpr uint32_t kDefault = kShowAttacks | kShowHulls | kRefill | kPanel | kShowInputs | kTrainHud | kMoveTable;
 
+// Whether a hit's damage number is drawn over the monster (WOTM_DAMAGEPOP): the DAMAGE NUMBERS option (`option`) decides, in a fight
+// and in training mode (`training`) alike; the training damage panel is its own option (kPanel)
+inline bool damageNumbersShown(bool training, bool option)
+{
+    (void)training;
+    return option;
+}
+
 // Player 1's HUD cells in GS screen units (640 x 224, 4:3 band), measured from a screenshot (investigation 2026-10-23,
 // treino_hud.md): the dummy's is the mirror image (x' = 640 - x), the way the game draws player 2's
 namespace hud

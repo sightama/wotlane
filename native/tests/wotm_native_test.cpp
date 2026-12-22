@@ -18,6 +18,7 @@
 #include "wotm_custommoves.hpp"
 #include "wotm_firecolor.hpp"
 #include "wotm_mecha.hpp"
+#include "wotm_training.h"
 #include "wotm_detmath.hpp"
 #include "wotm_freecam.h"
 #include "wotm_glsl.hpp"
@@ -58,6 +59,7 @@
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"
 #include "wotm_ordered_worker.hpp"
+#include "wotm_parallel.hpp"
 #include "wotm_aoi.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
@@ -14841,6 +14843,18 @@ TEST(hudedge_bar_view_reaches_seats_9_to_16)
     CHECK(wotm::hudedge::barView(wotm_netstatus::localViewOf("16")) == wotm_netstatus::localViewOf("16"));
 }
 
+// a line clears only while it is still the one the caller set: another's (a stream-first "catching up") stays
+TEST(netstatus_clears_a_message_only_while_it_is_that_one)
+{
+    wotm_netstatus::setMessage("Reconnecting to the server's drawing");
+    wotm_netstatus::clearMessage("Reconnecting to the server's drawing");
+    CHECK(wotm_netstatus::message().empty());
+    wotm_netstatus::setMessage("Catching up with the fight");
+    wotm_netstatus::clearMessage("Reconnecting to the server's drawing");
+    CHECK(wotm_netstatus::message() == "Catching up with the fight");
+    wotm_netstatus::setMessage("");
+}
+
 TEST(netstatus_local_view_reaches_seats_9_to_16)
 {
     CHECK(wotm_netstatus::localViewOf(nullptr) == -1);
@@ -14886,6 +14900,88 @@ namespace ordered_worker_test
         int frame = 0;
         std::unique_ptr<Token> payload;   // stands for a frame's snapshot: released before the next job may come in
     };
+}
+
+// run(n, f) calls f once for each index 0 to n - 1, on the caller and the pool's threads, and returns when every call has returned;
+// with no threads every call is on the caller. The pool takes run after run (the copy's chase cameras, once a frame)
+TEST(parallel_for_runs_each_index_once_and_returns_when_all_are_done)
+{
+    for (unsigned threads : {0u, 1u, 3u})
+    {
+        wotm::ParallelFor pool(threads);
+        CHECK(pool.threads() == threads);
+        const std::thread::id caller = std::this_thread::get_id();
+        for (int round = 0; round < 200; ++round)
+        {
+            const unsigned n = unsigned(round % 13);
+            std::vector<std::atomic<int>> calls(n);
+            std::atomic<int> offCaller{0};
+            pool.run(n, [&](unsigned i) {
+                if (round % 50 == 0)
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));   // a slow call: run still waits for it
+                calls[i].fetch_add(1);
+                if (std::this_thread::get_id() != caller)
+                    offCaller.fetch_add(1);
+            });
+            bool once = true;
+            for (unsigned i = 0; i < n; ++i)
+                once = once && calls[i].load() == 1;
+            CHECK(once);
+            if (threads == 0)
+                CHECK(offCaller.load() == 0);
+        }
+        // slow calls: the pool's threads take some of them
+        std::atomic<int> offCaller{0};
+        pool.run(8, [&](unsigned) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            if (std::this_thread::get_id() != caller)
+                offCaller.fetch_add(1);
+        });
+        CHECK(threads == 0 ? offCaller.load() == 0 : offCaller.load() > 0);
+    }
+}
+
+// A call that throws: run waits for the batch's other calls, then throws the first exception on the caller, whichever thread it was
+// thrown on; the pool takes the next batch
+TEST(parallel_for_rethrows_a_call_s_exception_on_the_caller_after_the_batch)
+{
+    for (unsigned threads : {0u, 3u})
+    {
+        wotm::ParallelFor pool(threads);
+        std::vector<std::atomic<int>> calls(12);
+        bool thrown = false;
+        try
+        {
+            pool.run(12, [&](unsigned i) {
+                std::this_thread::sleep_for(std::chrono::microseconds(300));
+                if (i == 5)
+                    throw std::runtime_error("call 5");
+                calls[i].fetch_add(1);
+            });
+        }
+        catch (const std::runtime_error &e)
+        {
+            thrown = std::string(e.what()) == "call 5";
+        }
+        CHECK(thrown);
+        int ran = 0;
+        for (unsigned i = 0; i < 12; ++i)
+            ran += calls[i].load();
+        CHECK(threads == 0 ? ran == 5 : ran == 11);   // alone, the caller stops at the throw; with a pool every other call ran
+        std::atomic<int> after{0};
+        pool.run(6, [&](unsigned) { after.fetch_add(1); });
+        CHECK(after.load() == 6);
+    }
+}
+
+// The pool's default size: none on a machine of 2 cores or fewer (a 2-vCPU VM shares them with the recording thread) or off the
+// headless copy; else one fewer than the cores, at most 4
+TEST(parallel_for_default_threads)
+{
+    CHECK(wotm::ParallelFor::defaultThreads(1, true) == 0 && wotm::ParallelFor::defaultThreads(2, true) == 0);
+    CHECK(wotm::ParallelFor::defaultThreads(3, true) == 2 && wotm::ParallelFor::defaultThreads(4, true) == 3);
+    CHECK(wotm::ParallelFor::defaultThreads(10, true) == 4);
+    CHECK(wotm::ParallelFor::defaultThreads(10, false) == 0 && wotm::ParallelFor::defaultThreads(0, true) == 0);
 }
 
 // Every job handed over runs once, in order, on the worker's thread; when finish() returns all of them have run and it is joined
@@ -15548,4 +15644,16 @@ TEST(shadowpkt_object_cost_and_room_per_blocker)
     CHECK(sp::roomMask(0x1u, idx, 65535) == 0x0u);
     // bits past the 10 blockers the game has are left as they are (psObjectCull never reads them)
     CHECK(sp::roomMask(0x400u, idx, 0) == 0x400u);
+}
+
+// Damage numbers over the monsters follow the DAMAGE NUMBERS option in training mode too: training never turns them on or off by
+// itself (Yan Moura's upstream 1e09c5a7; the training damage panel is a separate option)
+TEST(training_damage_numbers_follow_the_option)
+{
+    using wotm_training::damageNumbersShown;
+    for (const bool training : {false, true})
+    {
+        CHECK(damageNumbersShown(training, true) == true);
+        CHECK(damageNumbersShown(training, false) == false);
+    }
 }

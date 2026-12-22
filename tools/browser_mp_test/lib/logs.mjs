@@ -87,6 +87,24 @@ export function joinerChecked(serverLog, name) {
   return serverLog.includes(` ${name}'s state matches the fight's`);
 }
 
+// whether wotm_server's log says `name` joined the global world (lobby WRLD) with a monster: a fighter, not a watcher
+export function worldJoined(serverLog, name) {
+  return serverLog.includes(`lobby WRLD: ${name} joined (monster `);
+}
+
+// The page's console errors ({text, url}, as Playwright reports them) less the one a signed-out player always gets: /api/me answers
+// 401 (web/cloud_saves.js reads that as "signed out"), and every browser logs a failed resource load as a console error.
+// `localSite`: the address of a dist served by tools/serve_web.py, which also lacks what the live site adds: the deploy's
+// manifest.webmanifest (docs/passos/WEB.md), the accounts service (/api/config 404 reads as "no sign-in here") and a lobby on its own
+// port (a page with no ?server= tries ws://<site>/lobby)
+export function unexpectedConsoleErrors(entries, { localSite = '' } = {}) {
+  const path = (e) => new URL(e.url, 'http://x/').pathname;
+  const host = localSite ? new URL(localSite).host : null;
+  const localMiss = (e) => (/status of 404\b/.test(e.text) && ['/manifest.webmanifest', '/api/config'].includes(path(e))) ||
+    e.text.startsWith(`WebSocket connection to 'ws://${host}/lobby' failed`);
+  return entries.filter((e) => !(path(e) === '/api/me' && /status of 401\b/.test(e.text)) && !(host && localMiss(e)));
+}
+
 // every "[match] round N ended" line counts one round
 export function roundsEnded(log) {
   return [...log.matchAll(/\[match\] round \d+ ended/g)].length;

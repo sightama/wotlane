@@ -60,6 +60,7 @@ namespace wotm_net
         int handshakeMs = 10000;   // a browser connection whose WebSocket handshake isn't done by then is closed
         int dropInputPercent = 0;               // test: discards this percentage of the input packets sent
         bool log = true;
+        std::function<void(const std::string &line)> logSink;   // tests: also gets each line log prints (logging or not), as printed
         // public listing: with announceHost set, a thread announces this server to that master every announceEveryMs, with its lobby counts
         std::string announceHost;
         uint16_t announcePort = proto::kDefaultMasterPort;
@@ -204,6 +205,13 @@ namespace wotm_net
         // both the frames moving and its own first frame
         bool serverClock = false;
         int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
+        // --private-clock: with serverClock, a private lobby's match runs on the clock too (its members all at proto::kWireClock), so one
+        // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
+        bool privateClock = false;
+        // on the private clock, how long a member may stay behind the server's frames before it is taken out, in place of clockBehindMs:
+        // a stage reloaded mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART) stops a slow device's game that long, and lockstep
+        // waited for it; a private seat has no bot to take it, so the member behind slows nobody else
+        int clockLoadMs = 20000;
         // --clock-own-start: on the clock each member starts at its own delay (clock::adviseDelay of its own round trip) instead of the
         // farthest member's, and its delay advice waits for its own first second only, not every member's (Server::pace): a far or slow
         // member's start costs the others nothing
@@ -708,6 +716,17 @@ namespace wotm_net
         // ServerConfig::copyRestart: the copies a world fight starts again at most after its first (one that keeps failing is not
         // started for ever)
         static constexpr int kCopyRestarts = 2;
+        // the command line's rules on the server clock (wotm_server checks them): "" when they hold, else what is wrong
+        static std::string clockArgsError(const ServerConfig &c)
+        {
+            if (c.privateClock && !c.serverClock)
+                return "--private-clock needs --server-clock";
+            // a world on the clock always has its copy; --private-clock asks for the clock in private matches, which have none
+            if (c.serverClock && (c.world || !c.privateClock) && c.simExe.empty() && c.copySecret.empty())
+                return c.world ? "--server-clock needs --sim-exe or --copy-secret-file (the server's copy of the world's fights)"
+                               : "--server-clock needs --sim-exe or --copy-secret-file (the server's copy of the fight), or --private-clock";
+            return "";
+        }
         static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
         // a count the flag gives as text, 0 or `low` to `high` (digits only); anything else -1, which Server::start refuses
         static int countFor(const std::string &text, int low, int high)

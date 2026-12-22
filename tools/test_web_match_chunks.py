@@ -16,17 +16,19 @@ NAMES = ['LVL/CENTRAL.NGP', 'LVL/METRO.NGP', 'SND/GENAM_LS.BNK', 'MON/MONKEY0.NG
          'MON/LIZARD0.NGP', 'MON/LIZARD1.NGP', 'MON/LIZARD2.NGP', 'RST/LIZARD.CHR', 'SND/LIZRD_LS.BNK', 'VAG/GEN1AMB.VPK']
 FILES = [((10 + i) * SECTORS_PER_MIB, MIB, name) for i, name in enumerate(NAMES)]
 CHUNK = {name: 10 + i for i, name in enumerate(NAMES)}
+# the game's code (SCUS_971.97) names the banks it loads, as the retail ELF does (SoundManager::loadRTSoundBanks)
+GAME = b'\x00GenAm_ls.bnk\x00\x00\x00Ape_ls.bnk\x00Lizrd_ls.bnk\x00Mants_ls.bnk\x00Lizard_s.bnk\x00'
 
 
-def read(name):
-    lsn = next(f[0] for f in FILES if f[2] == name)
+def read(name, files=FILES):
+    lsn = next(f[0] for f in files if f[2] == name)
     return f'5.00s [boot]   2.00 s  disc: LSN {lsn}, 3 sectors (ISO) in 1.0 ms'
 
 
-def fight(stage, monsters, names, after=()):
+def fight(stage, monsters, names, after=(), files=FILES):
     members = ' and '.join(f'{m}:0 (player {i + 1})' for i, m in enumerate(monsters))
-    return ([read('LVL/METRO.NGP'), f'3.88s [match] 1: monster {members} no AI, stage {stage}'] + [read(n) for n in names]
-            + ['7.11s [boot]   4.59 s  ready: stage on screen'] + [read(n) for n in after])
+    return ([read('LVL/METRO.NGP', files), f'3.88s [match] 1: monster {members} no AI, stage {stage}'] + [read(n, files) for n in names]
+            + ['7.11s [boot]   4.59 s  ready: stage on screen'] + [read(n, files) for n in after])
 
 
 class MatchChunksTest(unittest.TestCase):
@@ -46,17 +48,17 @@ class MatchChunksTest(unittest.TestCase):
         monkey = fight(1, [1, 1], ['LVL/CENTRAL.NGP', 'SND/GENAM_LS.BNK', 'MON/MONKEY0.NGP', 'RST/MONKEY.CHR', 'SND/APE_LS.BNK'])
         lizard = fight(1, [3, 3], ['LVL/CENTRAL.NGP', 'SND/GENAM_LS.BNK', 'MON/LIZARD0.NGP', 'RST/LIZARD.CHR', 'SND/LIZRD_LS.BNK'])
         metro = fight(4, [1, 1], ['LVL/METRO.NGP', 'SND/GENAM_LS.BNK', 'MON/MONKEY0.NGP', 'RST/MONKEY.CHR', 'SND/APE_LS.BNK'])
-        t = wmc.table([monkey, lizard], [monkey, metro], FILES)
+        t = wmc.table([monkey, lizard], [monkey, metro], FILES, GAME)
         self.assertEqual(t['stages'], {'1': [CHUNK['LVL/CENTRAL.NGP'], CHUNK['SND/GENAM_LS.BNK']],
                                        '4': [CHUNK['LVL/METRO.NGP'], CHUNK['SND/GENAM_LS.BNK']]})
         # each monster: what every costume needs, then each costume on the disc (MONKEY0..1, LIZARD0..2)
-        self.assertEqual(t['monsters']['1'], {'all': [CHUNK['RST/MONKEY.CHR'], CHUNK['SND/APE_LS.BNK']],
+        self.assertEqual(t['monsters']['1'], {'all': [CHUNK['RST/MONKEY.CHR'], CHUNK['SND/APE_LS.BNK']], 'few': [],
                                               'costumes': [[CHUNK['MON/MONKEY0.NGP']], [CHUNK['MON/MONKEY1.NGP']]]})
         self.assertEqual(t['monsters']['3']['costumes'], [[CHUNK[f'MON/LIZARD{c}.NGP']] for c in range(3)])
 
     def test_a_monster_run_needs_one_monster(self):
         with self.assertRaises(ValueError):
-            wmc.table([fight(1, [1, 3], ['LVL/CENTRAL.NGP'])], [], FILES)
+            wmc.table([fight(1, [1, 3], ['LVL/CENTRAL.NGP'])], [], FILES, GAME)
 
     def test_music_is_the_stage_chunks_only_big_streams_cover(self):
         big = 3 * MIB   # a stage's music: a VAG/*.VPK stream of 2 MB or more, read after the stage is on screen
@@ -69,17 +71,35 @@ class MatchChunksTest(unittest.TestCase):
         files = FILES[:-1] + [(FILES[-1][0], 3 * MIB, 'VAG/GEN1AMB.VPK')]
         monkey = fight(1, [1, 1], ['LVL/CENTRAL.NGP', 'MON/MONKEY0.NGP', 'RST/MONKEY.CHR', 'SND/APE_LS.BNK', 'VAG/GEN1AMB.VPK'])
         lizard = fight(1, [3, 3], ['LVL/CENTRAL.NGP', 'MON/LIZARD0.NGP', 'RST/LIZARD.CHR', 'SND/LIZRD_LS.BNK', 'VAG/GEN1AMB.VPK'])
-        t = wmc.table([monkey, lizard], [monkey], files)
+        t = wmc.table([monkey, lizard], [monkey], files, GAME)
         music = CHUNK['VAG/GEN1AMB.VPK']
         self.assertEqual(t['music'], {'1': [music, music + 1, music + 2]})
         self.assertEqual(t['stages']['1'], [CHUNK['LVL/CENTRAL.NGP'], music, music + 1, music + 2])   # the stage keeps its music too
 
     def test_the_table_lists_the_low_resolution_banks_of_fights_of_three_and_more(self):
-        files = FILES + [(31 * SECTORS_PER_MIB - 1, 8192, 'SND/MANTS_LS.BNK'), (40 * SECTORS_PER_MIB, 4096, 'SND/APE_S.BNK')]
+        files = FILES + [(31 * SECTORS_PER_MIB - 1, 8192, 'SND/MANTS_LS.BNK'), (40 * SECTORS_PER_MIB, 4096, 'SND/APE_S.BNK'),
+                         (45 * SECTORS_PER_MIB, 4096, 'SND/3MILE_LS.BNK')]
         monkey = fight(1, [1, 1], ['LVL/CENTRAL.NGP', 'MON/MONKEY0.NGP', 'RST/MONKEY.CHR'])
-        t = wmc.table([monkey], [monkey], files)
-        # every SND/*_LS.BNK, read or not (MANTS_LS crosses into chunk 31); an _S bank is the 2-fighter one
+        t = wmc.table([monkey], [monkey], files, GAME)
+        # every SND/*_LS.BNK the game's code names, read or not (MANTS_LS crosses into chunk 31); an _S bank is the 2-fighter one, and
+        # 3MILE_LS is on the disc but no code loads it
         self.assertEqual(t['many'], [CHUNK['SND/GENAM_LS.BNK'], CHUNK['SND/APE_LS.BNK'], CHUNK['SND/LIZRD_LS.BNK'], 30, 31])
+
+    def test_the_banks_the_game_loads_are_the_bank_names_in_its_code(self):
+        self.assertEqual(wmc.banks_in_code(GAME), {'SND/GENAM_LS.BNK', 'SND/APE_LS.BNK', 'SND/LIZRD_LS.BNK', 'SND/MANTS_LS.BNK',
+                                                   'SND/LIZARD_S.BNK'})
+
+    def test_a_monster_lists_apart_the_chunks_only_its_bank_of_fights_of_two_covers(self):
+        # a monster run (both seats one monster: 2 fighters) reads its _S bank; a fight of 3 or more reads the _LS one in its place.
+        # APE_S.BNK alone in chunk 40; APE2_S.BNK in chunk 41 beside the start of MONKEY.AIC, which any fight reads: 41 stays
+        files = FILES + [(40 * SECTORS_PER_MIB, 4096, 'SND/APE_S.BNK'), (42 * SECTORS_PER_MIB - 2, 8192, 'RST/MONKEY.AIC'),
+                         (41 * SECTORS_PER_MIB + 8, 4096, 'SND/APE2_S.BNK')]
+        monkey = fight(1, [1, 1], ['LVL/CENTRAL.NGP', 'MON/MONKEY0.NGP', 'RST/MONKEY.CHR', 'SND/APE_S.BNK', 'RST/MONKEY.AIC', 'SND/APE2_S.BNK'], files=files)
+        lizard = fight(1, [3, 3], ['LVL/CENTRAL.NGP', 'MON/LIZARD0.NGP', 'RST/LIZARD.CHR'], files=files)
+        t = wmc.table([monkey, lizard], [monkey], files, GAME)
+        self.assertEqual(t['monsters']['1']['all'], [CHUNK['RST/MONKEY.CHR'], 40, 41, 42])   # every chunk a fight of 2 reads
+        self.assertEqual(t['monsters']['1']['few'], [40])
+        self.assertEqual(t['monsters']['3']['few'], [])
 
     def test_a_file_across_a_chunk_edge_takes_both_chunks(self):
         self.assertEqual(wmc.chunks_of(['A'], [(SECTORS_PER_MIB - 1, 4096, 'A')]), [0, 1])

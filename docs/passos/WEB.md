@@ -89,7 +89,10 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
   once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces; the
   game's boot asks again at once for what is still missing. A fight of 3 fighters or more (a world fight) loads the low resolution
-  sound banks (`SND/*_LS.BNK`, `many` in `match_chunks.json`) in place of the 2-fighter `_S` ones, and the stage's music (`music`: the
+  sound banks (`SND/*_LS.BNK` whose names the game's ELF holds, `many` in `match_chunks.json`; the disc's `3MILE_LS` and `GENMN_LS` are
+  loaded by nothing) in place of the 2-fighter `_S` ones, but for the first fighter of exactly 3 (`SoundManager::loadRTSoundBanks`), so its
+  prefetch leaves out the other fighters' `few`: the chunks that only their monster's `SND/<MONSTER>_S.BNK` covers, unless another list of
+  the match has them; and it loads the stage's music (`music`: the
   stage chunks that only `VAG/*.VPK` streams of 2 MiB or more cover) once the stage is on screen; the music's header sectors are read
   during the load, on demand (prefetched, a header would make the whole stream load at once, beside the load). The boot's prefetch is
   what the load reads: the banks in, the music out, so the music's download does not share the line with the load; the range disc reads
@@ -103,7 +106,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   request while the main thread waits on one). `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
   in both seats on stage 1, one per stage) then `python3 tools/web_match_chunks.py <data>/game.iso runtime/match_logs`: a file read in
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
-  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`); `music` and `many` come from the disc's directory alone (`--disc-lists` adds
+  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name; `music` and `many` come from the disc alone, its directory and the bank names in its ELF (`--disc-lists` adds
   them to an existing file without logs). A map of the player's own (a map id as the stage) prefetches its monsters
   only. Once the boot's chunks and the wasm are in, `web/game_prefetch.js` fetches the rest of the game in the background: every chunk
   of `match_chunks.json` (every stage, every monster with all its costumes, the banks of fights of 3 or more) and the boot's, about 270 MiB, two 2 MiB runs at a time
@@ -406,7 +409,7 @@ During a match:
 - after 60 s waiting for a player the page offers Keep waiting (asks again 60 s later) or Leave the match (`web/stall.js`);
 - a match that stops (refused, desync, connection lost) shows the reason with a way back to the front panel, the lobby code filled in.
 
-- **Safari and iOS:** Safari 27 and iOS 27 have JSPI, so the same wasm runs there, on the main-thread disc and save path Firefox uses. Older Safari and iOS get a message asking to update. WebGL2 there names its renderer "Apple GPU" and gives the performance-caveat context, so the GPU drawing defaults stay on. `tools/browser_mp_test/webkit_check.mjs` checks a dist in Playwright's WebKit (a Mac view and an iPhone view, each in a persistent profile: Playwright's throwaway contexts refuse OPFS). `tools/safari_run.py` runs the real Safari on a Mac without WebDriver (`open -a Safari` and a
+- **Safari and iOS:** Safari 27 and iOS 27 have JSPI, so the same wasm runs there, on the main-thread disc and save path Firefox uses. Older Safari and iOS get a message asking to update. WebGL2 there names its renderer "Apple GPU" and gives the performance-caveat context, so the GPU drawing defaults stay on. `tools/browser_mp_test/webkit_check.mjs` checks a dist in Playwright's WebKit (a Mac view and an iPhone view, each in a persistent profile: Playwright's throwaway contexts refuse OPFS): an AI fight, GPU drawing, saves, touch controls and console errors (all but `/api/me`'s 401 when signed out, and on a local dist the deploy's manifest, the accounts service and a lobby on the page's own port, which `serve_web.py` lacks); `--world` also joins a local `wotm_server --world` alone and waits for the fight's first frame, and `--url` runs the same checks read-only on the live site. It is the release check for Safari and iOS until a real device is at hand: `--world` on the dist, then `--url https://playwotm.com/`. Headless WebKit has no sound device, so sound stays on the device checklist. `tools/safari_run.py` runs the real Safari on a Mac without WebDriver (`open -a Safari` and a
 collector script that posts the game's log back; a visible window, so only while nobody is at the Mac, and `--front`: a window behind
 others gets no animation frames and the game presents nothing). In Safari 27.2 on an M1 Max a 1v1 AI fight runs at 60 frames a
 second with the synctest's present frame at about 5 ms, as in Chrome. What only a real device shows (memory limits on an iPhone, touch feel, sound after the first tap, the ring/silent switch, frame rate) goes through the tester checklist in `docs/SAFARI_IOS_TEST.md`.

@@ -145,3 +145,37 @@ test('joinerChecked finds the server confirming a joiner\'s state after its take
   assert.equal(joinerChecked(server, 'J92'), false);   // a name is matched whole
   assert.equal(joinerChecked('', 'J9249'), false);
 });
+
+test('worldJoined finds the server letting `name` into the world as a fighter, not as a watcher, for that name only', async () => {
+  const { worldJoined } = await import('../lib/logs.mjs');
+  const server = '[server] lobby WRLD: W17 joined (monster 3 Agamo), 1 player(s)\n' +
+    '[server] lobby WRLD: V2 joined (watching), 2 player(s)\n' +
+    '[server] lobby ABCD: L5 joined (monster 1 Congar), 1 player(s)\n';
+  assert.equal(worldJoined(server, 'W17'), true);
+  assert.equal(worldJoined(server, 'V2'), false);    // a watcher has no seat
+  assert.equal(worldJoined(server, 'L5'), false);    // another lobby
+  assert.equal(worldJoined(server, 'W1'), false);    // a name is matched whole
+  assert.equal(worldJoined('', 'W17'), false);
+});
+
+test('unexpectedConsoleErrors keeps every console error but the signed-out answer from /api/me', async () => {
+  const { unexpectedConsoleErrors } = await import('../lib/logs.mjs');
+  const signedOut = { text: 'Failed to load resource: the server responded with a status of 401 ()', url: 'https://playwotm.com/api/me' };
+  const other401 = { text: 'Failed to load resource: the server responded with a status of 401 ()', url: 'https://playwotm.com/api/saves' };
+  const meDown = { text: 'Failed to load resource: the server responded with a status of 500 ()', url: 'https://playwotm.com/api/me' };
+  const thrown = { text: 'TypeError: undefined is not an object', url: 'http://127.0.0.1:8000/front.js' };
+  assert.deepEqual(unexpectedConsoleErrors([signedOut, other401, meDown, thrown]), [other401, meDown, thrown]);
+  assert.deepEqual(unexpectedConsoleErrors([signedOut, { ...signedOut, url: 'http://127.0.0.1:8000/api/me' }]), []);
+  assert.deepEqual(unexpectedConsoleErrors([]), []);
+});
+
+test('unexpectedConsoleErrors with localSite also lets through what only tools/serve_web.py misses: deploy files, accounts, its own lobby', async () => {
+  const { unexpectedConsoleErrors } = await import('../lib/logs.mjs');
+  const notFound = (path) => ({ text: 'Failed to load resource: the server responded with a status of 404 (File not found)', url: `http://127.0.0.1:8771${path}` });
+  const lobby = { text: "WebSocket connection to 'ws://127.0.0.1:8771/lobby' failed: There was a bad response from the server.", url: '' };
+  const otherLobby = { text: "WebSocket connection to 'ws://127.0.0.1:9999/lobby' failed: There was a bad response from the server.", url: '' };
+  const missingScript = notFound('/front.js');
+  const local = [notFound('/manifest.webmanifest'), notFound('/api/config'), lobby, lobby, otherLobby, missingScript];
+  assert.deepEqual(unexpectedConsoleErrors(local, { localSite: 'http://127.0.0.1:8771/' }), [otherLobby, missingScript]);
+  assert.equal(unexpectedConsoleErrors(local).length, local.length);   // on the live site every one of them is a problem
+});

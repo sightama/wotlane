@@ -174,8 +174,8 @@ last: it is the outermost hook of `update`/`takeHit`/`takeDamage`), drawing, pan
   with its type (and the BASE, the damage the hit requested, when the applied one was different), the combo and the max combo, the last 4 and the last 3 hits in frame data. The combo is the
   hits the victim took without recovering: it chains when the victim was still in a reaction state at the entry of `takeHit` (or the damage
   came up to 3 frames after the previous one), and ends when the reaction after the last hit closes. Types
-  by `source`: 2 and 11 melee, 3 held object, 1 projectile, 7 butt slam, 8 and 13 throw, 5, 6, 12, 14 and 20 special. With the
-  mode on, the damage numbers (`WOTM_DAMAGEPOP`) appear even with the option off. Log: `[training] damage ...` on the first 30 and
+  by `source`: 2 and 11 melee, 3 held object, 1 projectile, 7 butt slam, 8 and 13 throw, 5, 6, 12, 14 and 20 special. The damage
+  numbers over the monsters follow the DAMAGE NUMBERS option (`WOTM_DAMAGEPOP`) here too (`damageNumbersShown`). Log: `[training] damage ...` on the first 30 and
   every 100.
 - **Punch table** (PUNCH TABLE line, on by default): at the exit of `Monster::update`, with the monster in `StatePunch`, the config of the
   punch in progress (the `PunchConfig` of the position and the type, the `.CHR` values; `FORMATOS.md`, "Character"), the animation point
@@ -693,6 +693,12 @@ thousandths (`growPowerMilli`, `growSizeMilli`, `growCameraMilli`, `glassTakenMi
 
 The ARCADE row of screens 2 and 5 arms a run of 5 fights without going back to the menus: four fights on random stages (the challenge for 1 player, the free-for-all for 2 to 4) with 1 to ARCADE CPUS CPUs (FEATURES tab, `WOTM_ARCADE_CPUS`, 1 to 7, never more than 8 monsters in all) growing with each fight, then the boss, Goliath Prime (stage 3) or Cerebulon (stage 11), on its own stage. A defeat opens the adventure's dialog (CONTINUE repeats the fight, QUIT goes to the menu with the tokens earned); tokens (per fight the token manager's total plus 200 to 800 times the difficulty, the boss 1500 times the difficulty plus 3000 plus 3000 times the difficulty, with 10, 15 or 20 for the difficulty), the victory pose and no friendly fire (player does not hurt player, CPU does not hurt CPU); bots in an arcade fight (`WOTM_AIVSAI`) take the adventure's sides. 1 player picks their monster alone (screen 3, no CPU choice), 2 to 4 share the adventure's selection. `WOTM_ARCADE=<seed>[,<fight 1-5>]` starts a run for a `WOTM_MATCH` fight. Offline only (`WOTM_ARCADE` is ignored in a network match; its state is not in the rollback snapshot).
 
+**Loading screen:** `Shell::DisplayLoadBackground` picks its poster from `m_levelNum` before `ResolveCommandLineArguments` writes the
+fight (at the end of `EvaluateGameStatus`, with `m_restart`, for the next fight and CONTINUE; on menu screen 99 for the first fight), so
+the hook at its entry writes the stage of the fight being loaded first, and draws the run there if it is only armed (`startRun`, shared
+with `resolveArgsHook`). A `WOTM_ARCADE` run starts in a `WOTM_MATCH` fight, which shows no loading screen before its first fight. Log:
+`[arcade] loading screen of fight <n>: stage <s> (was <previous>)`.
+
 ## Stage selection (`wotm_levelsel.inc`)
 - **Lists:** the `screenLevelSelect` hook (screen 8) swaps the `g_levelList` of retail's four lists (`PO_1PFreeForAll`,
   `PO_MPFreeForAll`, `PO_1PEndurance`, `PO_MPElimination`) for a copy at the top of RAM (`PS2_RAM_SIZE - 0x300`): retail's stages
@@ -897,6 +903,7 @@ The table is checked against the code by `python tools/wotm_env.py` (lists what 
 | `WOTM_THIN_HOSTILE=1` | with `WOTM_THIN_SELFTEST`: once, on the first frame with particles from frame 120, frames made hostile from it (a palette short of 32 matrices, a particle system twice or more than `fx[]` has, a frame cut short after its particles, more bars, HUD polygons, text or health icons than a frame holds) must be refused with the thin spectator's particle RAM left as it was, and the game's own frame must play; a `[thin] hostile frame:` line per case and `[thin] hostile frames: N of M cases right`, then the game stops (`tools/thin_hostile_selftest.sh`) |
 | `WOTM_THIN_SEATS=<mask>` | with `WOTM_THIN_SELFTEST`, or `WOTM_THIN_STREAM` with no match (`tools/thin_copy_cost.sh` measures the copy so): the seats the round trip also records from their own views, as the server's copy does for the seats thin spectators follow (bit n: seat n + 1; seats 2 to 4 are the game views 1 to 3, seats 5 to 16 the chase cameras; e.g. `0xF0`); a `[thin] other seats:` line every 300 frames (frames drawn, ms and KB each, chase views collected) measures the cost per seat |
 | `WOTM_THIN_RECORDSYNC=1` | the server's copy records its thin streams on the game thread instead of its recording thread (`wotm_thin.inc`, `Recorder`): the before of `tools/thin_copy_cost.sh` and `tools/thin_record_check.sh` |
+| `WOTM_CHASE_THREADS=<n>` | the threads (0 to 11) that collect the chase seats thin spectators follow, beside the game's thread, while it waits (`wotm_framecapture.inc` `chasePool`, `native/wotm_parallel.hpp`); the default is one fewer than the cores, at most 4, on the headless server's copy with more than 2 cores, and 0 elsewhere; 0: every seat on the game's thread |
 | `WOTM_THIN_CHECKTHREAD=1` | the server's copy records every seat's frame on its recording thread and on the game thread too, and a `[thin] recording thread:` line every 300 frames counts the frames whose bytes differ (a frame the thread read while the game thread changed it; `tools/thin_record_check.sh`) |
 | `WOTM_THIN_EXITAT=<frame>` | tests only (`tools/copy_selftest.sh --thin-exit`): at that frame of its own the server's copy ends as it does when its match stops (`netFail`: exit status 3), while its recording thread holds frames and its match connection is up; the thread sends them and ends first (`[thin] recording thread finished` line) |
 | `WOTM_THIN_AOI=<radius>` | the server's copy (or the round trip): every seat's frame leaves out the objects' draw items, sprites, shadows and particle systems past that many world units from the seat's camera (`native/wotm_aoi.hpp`; the stage, sky and screen lists stay); off when unset or 0; a `[thin] area of interest` line every 300 frames counts what it left out |

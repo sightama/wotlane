@@ -2213,8 +2213,9 @@ public:
     }
 
     // Copies the current scene state (after collect) into a snapshot: items, sky, camera and the skinned objects' matrix palettes
-    // (RAM is rewritten every game frame; the snapshot has to keep the values).
-    Snapshot takeSnapshot(const Ram &ram, uint32_t g) {
+    // (RAM is rewritten every game frame; the snapshot has to keep the values). `publish`: it also sets the page's result and voice
+    // cells from this frame, which only the game's thread may do (a chase seat collected on another thread passes false)
+    Snapshot takeSnapshot(const Ram &ram, uint32_t g, bool publish = true) {
         Snapshot sn;
         sn.items = items;
         sn.sky = sky;
@@ -2230,9 +2231,9 @@ public:
         sn.shadows = shadows;
         sn.lights = lights_;
         sn.fog = fog_;
-        matchresult::publish(matchresult::read(ram, seats::envGamePlayers()));   // read-only: the page's result card (wotm_web_result)
+        if (publish) matchresult::publish(matchresult::read(ram, seats::envGamePlayers()));   // read-only: the page's result card (wotm_web_result)
         sn.cam = readGameCamera(ram, vctx.view);
-        {   // read-only: the page's proximity voice chat (wotm_web_voice)
+        if (publish) {   // read-only: the page's proximity voice chat (wotm_web_voice)
             voicepos::Frame vf = voicepos::read(ram, sn.cam, seats::envGamePlayers());
             if (sn.cam.ok) voicepos::screenRight(ram, addr::worldToScreenMat + 0x40 * vctx.view, sn.cam.fwd, vf.right);
             voicepos::publish(vf);

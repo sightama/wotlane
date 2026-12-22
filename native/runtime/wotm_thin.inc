@@ -1394,7 +1394,11 @@ struct Watcher
         if (on == saidReconnecting)
             return;
         saidReconnecting = on;
-        wotm_netstatus::setMessage(on ? "Reconnecting to the server's drawing" : "");
+        static const std::string kReconnecting = "Reconnecting to the server's drawing";
+        if (on)
+            wotm_netstatus::setMessage(kReconnecting);
+        else   // another line set since (a stream-first one) stays
+            wotm_netstatus::clearMessage(kReconnecting);
         if (on ? stopped : heldWatchdog)
             wotm_netstatus::g_waiting = heldWatchdog = on;
         std::fprintf(stderr, on ? "[thin] the server's drawing stopped: reconnecting\n" : "[thin] the server's drawing is back\n");

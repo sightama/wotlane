@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUTME: Tests for the pure parts of tools/net_check.py: the per-player simulated round trips and the pace summary read from a log.
+# ABOUTME: Tests for the pure parts of tools/net_check.py: the per-player simulated round trips, the server's command line and the pace summary.
 # ABOUTME: Run: python tools/test_net_check.py
 import argparse
 import socket
@@ -24,6 +24,15 @@ class RttTest(unittest.TestCase):
 
     def test_none_without_rtt(self):
         self.assertEqual(net_check.rtts('', 3), [])
+
+
+class ServerCommandTest(unittest.TestCase):
+    def test_the_port_then_the_extra_arguments_in_order(self):
+        self.assertEqual(net_check.server_command('/b/wotm_server', 7811, ['--server-clock', '--private-clock']),
+                         ['/b/wotm_server', '--port', '7811', '--server-clock', '--private-clock'])
+
+    def test_no_extra_arguments(self):
+        self.assertEqual(net_check.server_command('/b/wotm_server', 7900, []), ['/b/wotm_server', '--port', '7900'])
 
 
 class PaceTest(unittest.TestCase):

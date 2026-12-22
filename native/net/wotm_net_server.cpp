@@ -125,15 +125,29 @@ namespace wotm_net
 
     void Server::log(const char *fmt, ...)
     {
-        if (!cfg_.log)
+        if (!cfg_.log && !cfg_.logSink)
             return;
         va_list ap;
         va_start(ap, fmt);
-        std::printf("[server] ");
-        std::vprintf(fmt, ap);
-        std::printf("\n");
-        std::fflush(stdout);
+        va_list again;
+        va_copy(again, ap);
+        const int n = std::vsnprintf(nullptr, 0, fmt, ap);
+        std::string line = "[server] ";
+        if (n > 0)
+        {
+            std::vector<char> text(static_cast<size_t>(n) + 1u);
+            std::vsnprintf(text.data(), text.size(), fmt, again);
+            line += text.data();
+        }
+        va_end(again);
         va_end(ap);
+        if (cfg_.log)
+        {
+            std::printf("%s\n", line.c_str());
+            std::fflush(stdout);
+        }
+        if (cfg_.logSink)
+            cfg_.logSink(line);
     }
 
     bool Server::start(std::string &err)
@@ -3031,6 +3045,8 @@ namespace wotm_net
             std::printf("[diag] %s\n", line.c_str());
             std::fflush(stdout);
         }
+        if (cfg_.logSink)
+            cfg_.logSink("[diag] " + line);
         archive_.append(file, diag::utcNow() + " " + line, fromServer);
     }
 
@@ -3322,8 +3338,9 @@ namespace wotm_net
                     std::all_of(seated.begin(), seated.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
         const int players = m->dropIn ? cfg_.maxPlayers : humans;
         // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight whose members all know it, with or without the
-        // server's copy (its host may be asleep or still booting: docs/investigacoes/2026-12-15/global-lag); sealing needs no copy
-        const bool clockWanted = cfg_.serverClock && l.world;
+        // server's copy (its host may be asleep or still booting: docs/investigacoes/2026-12-15/global-lag); sealing needs no copy. With
+        // --private-clock a private lobby's match too (#525)
+        const bool clockWanted = cfg_.serverClock && (l.world || cfg_.privateClock);
         m->clock.on = clockWanted && std::all_of(seated.begin(), seated.end(),
                                                  [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireClock; });
         if (clockWanted && !m->clock.on)
@@ -4268,7 +4285,12 @@ namespace wotm_net
                 log("lobby %s: the server's copy of the fight starts again (%d of %d); its thin seats wait for its drawing", l.code.c_str(),
                     m.copyRestarts, kCopyRestarts);
                 diagEvent(l, "event=sim_restart restarts=" + std::to_string(m.copyRestarts));
-                startCopy(l, m, true);
+                if (!startCopy(l, m, true) && m.copyRestarting)   // (one that failed to start let them go already; this is any other way)
+                {
+                    m.copyRestarting = false, m.copyGoneAt = {};
+                    dropThinSpectators(m, "the server could not draw this fight; watch again");
+                    dropThinPlayers(m, "the server could not draw this fight; join again");
+                }
             }
         for (auto it = retiring_.begin(); it != retiring_.end();)
         {
@@ -5537,6 +5559,9 @@ namespace wotm_net
         // clockGraceMs after both the frames moving and the member's own first frame; a member whose game never ran its first frame is
         // taken out clockStartTimeoutMs after the start
         const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
+        // a private match (ServerConfig::privateClock) gives a member behind clockLoadMs: a stage reloaded mid-match stops a slow device's
+        // game that long, and nobody else waits for it
+        const int behindFor = l.world ? cfg_.clockBehindMs : std::max(cfg_.clockBehindMs, cfg_.clockLoadMs);
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             Slot &s = m.slots[i];
@@ -5572,7 +5597,7 @@ namespace wotm_net
             }
             if (c.behindSince[i] == Clock::time_point{})
                 c.behindSince[i] = now;
-            if (now - c.behindSince[i] < std::chrono::milliseconds(cfg_.clockBehindMs))
+            if (now - c.behindSince[i] < std::chrono::milliseconds(behindFor))
                 continue;
             const double behindS = (c.sealed - next) * proto::frameMs(m.step) / 1000.0;
             if (demote(m, i, behindS))

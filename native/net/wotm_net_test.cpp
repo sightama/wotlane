@@ -36,6 +36,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -2372,6 +2373,44 @@ namespace
 
     uint16_t g_nextPort = 27770;
 
+    // The lines the servers under test logged during the test running now (ServerConfig::logSink), kLines at most (the newest): main
+    // prints them when the test fails, so a failure on a CI runner, which runs without WOTM_NET_TEST_LOG, still says what the server did
+    class TestLog
+    {
+    public:
+        static constexpr size_t kLines = 3000;
+        static TestLog &get()
+        {
+            static TestLog t;
+            return t;
+        }
+        void add(const std::string &line)
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            lines_.push_back(line);
+            if (lines_.size() > kLines)
+                lines_.pop_front(), ++dropped_;
+        }
+        void clear()
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            lines_.clear(), dropped_ = 0;
+        }
+        void print()
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            std::printf("  the servers' log of this test (%zu line(s)%s):\n", lines_.size(),
+                        dropped_ ? (", the first " + std::to_string(dropped_) + " left out").c_str() : "");
+            for (const std::string &l : lines_)
+                std::printf("    %s\n", l.c_str());
+        }
+
+    private:
+        std::mutex mu_;
+        std::deque<std::string> lines_;
+        size_t dropped_ = 0;
+    };
+
     // server running on a thread for the duration of the test
     struct RunningServer
     {
@@ -2408,10 +2447,13 @@ namespace
                 thread.join();
         }
         ~RunningServer() { halt(); }
-        // WOTM_NET_TEST_LOG=1: the servers under test log to stdout (to see what a failing test did)
+        // WOTM_NET_TEST_LOG=1: the servers under test log to stdout (to see what a failing test did); without it their lines are kept for
+        // a failing test (TestLog)
         static ServerConfig withQuiet(ServerConfig c)
         {
             c.log = std::getenv("WOTM_NET_TEST_LOG") != nullptr;
+            if (!c.log && !c.logSink)
+                c.logSink = [](const std::string &line) { TestLog::get().add(line); };
             return c;
         }
     };
@@ -2630,18 +2672,41 @@ namespace
     }
 
     // MatchClient::waitStarted for up to `ms` of the time this process runs (RunDeadline): a stall of the machine is no start missing.
-    // A wait that ends with the client past joining (running, rejected, failed) returns then
-    bool waitStartedRunning(MatchClient &client, int ms)
+    // A wait that ends with the client past joining (running, rejected, failed) returns then. `expected`: a start the test needs, so one
+    // that does not come prints the client's status and message (a test that expects a refusal passes false). `C`: MatchClient, or a
+    // stand-in with its waitStarted, status and message
+    template <class C> bool waitStartedRunning(C &client, int ms, bool expected = true)
     {
         const RunDeadline until(ms);
         for (;;)
         {
             if (client.waitStarted(std::min(until.leftMs(), 100)))
                 return true;
-            const Status st = client.status();
+            const Status st = client.status();   // (it may have started since the slice ran out)
+            if (st == Status::Running)
+                return true;
             if ((st != Status::Connecting && st != Status::Waiting) || until.passed())
+            {
+                if (expected)
+                    std::printf("  the client did not start: status %d, \"%s\"\n", static_cast<int>(st), client.message().c_str());
                 return false;
+            }
         }
+    }
+
+    // a client that starts running between a slice of the wait running out and its status being read has started (#571: on a slow Windows
+    // runner the helper read "match in progress" and said the client did not start)
+    TEST(wait_started_running_takes_a_start_between_the_slice_and_the_status)
+    {
+        struct StartsJustAfterTheSlice
+        {
+            int slices = 0;
+            bool waitStarted(int) { return ++slices, false; }   // the slice runs out while the client still waits
+            Status status() const { return slices > 0 ? Status::Running : Status::Waiting; }   // then it runs
+            std::string message() const { return "match in progress"; }
+        } c;
+        CHECK(waitStartedRunning(c, 5000, false));
+        CHECK(c.slices == 1);
     }
 
     // the first line starting with `prefix` within `ms` in all (of the time this process runs: RunDeadline), or "" (a lobby's PINGS
@@ -2731,6 +2796,27 @@ namespace
         c.name = "x";
         c.clock = m.match.count("clock") != 0u && m.match.at("clock") == "1";
         return c;
+    }
+
+    // ServerConfig::logSink gets every line the server prints with ServerConfig::log, as printed, whether it prints them or not (the test
+    // harness keeps a test's and prints them when it fails)
+    TEST(server_log_sink_gets_the_lines_it_would_print)
+    {
+        std::mutex mu;
+        std::vector<std::string> lines;
+        ServerConfig cfg = testConfig();
+        cfg.log = false;
+        cfg.logSink = [&](const std::string &line) {
+            std::lock_guard<std::mutex> lk(mu);
+            lines.push_back(line);
+        };
+        Server server(cfg);
+        std::string err;
+        CHECK(server.start(err));
+        std::lock_guard<std::mutex> lk(mu);
+        CHECK(std::any_of(lines.begin(), lines.end(), [&](const std::string &l) {
+            return l.rfind("[server] listening on port " + std::to_string(cfg.port), 0) == 0;
+        }));
     }
 
     // Wire changes are additive (docs/ONLINE.md "Wire versions"): a client says its wire level in HELLO (wire=<n>, none = 0) and the
@@ -4223,7 +4309,7 @@ namespace
         Member fake;
         fake.match["token"] = "0000000000000000";
         CHECK(bad.start(clientFor(cfg.port, fake), err));
-        CHECK(!waitStartedRunning(bad, 1500) && bad.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(bad, 1500, false) && bad.status() == Status::Rejected);
         CHECK(bad.message().find("token") != std::string::npos);
 
         MatchClient a, b;
@@ -4234,7 +4320,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(a.status() == Status::Waiting);
         CHECK(b.start(clientFor(cfg.port, *ms[1], "cfgB"), err));
-        CHECK(!waitStartedRunning(b, 1500) && b.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(b, 1500, false) && b.status() == Status::Rejected);
         CHECK(b.message().find("configuration") != std::string::npos);
 
         // the same settings with other mods: the refusal says the mods differ
@@ -4246,7 +4332,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(c.status() == Status::Waiting);
         CHECK(d.start(clientFor(cfg.port, *ms2[1], "1111:bbbb"), err));
-        CHECK(!waitStartedRunning(d, 1500) && d.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(d, 1500, false) && d.status() == Status::Rejected);
         CHECK(d.message().find("game configuration differs from the others: the mods (creations) differ") != std::string::npos);
     }
 
@@ -4266,8 +4352,8 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(a.status() == Status::Waiting);
         CHECK(b.start(clientFor(cfg.port, *ms[1], "1111:bbbb"), err));
-        CHECK(!waitStartedRunning(b, 1500) && b.status() == Status::Rejected);
-        CHECK(!waitStartedRunning(a, 3000));   // past the join timeout
+        CHECK(!waitStartedRunning(b, 1500, false) && b.status() == Status::Rejected);
+        CHECK(!waitStartedRunning(a, 3000, false));   // past the join timeout
         CHECK(a.status() == Status::Rejected);
         CHECK(a.message().find("Bia") != std::string::npos);
         CHECK(a.message().find("the mods (creations) differ") != std::string::npos);
@@ -10017,7 +10103,7 @@ namespace
         c->state.assign(50000, 0x5A);
         std::string err;
         CHECK(c->client.start(cc, err));
-        const bool started = waitStartedRunning(c->client, 5000);
+        const bool started = waitStartedRunning(c->client, 5000, config == "cfg");
         CHECK(started || config != "cfg");   // another configuration may be refused before the fight starts
         if (started)
             c->play();
@@ -12156,6 +12242,198 @@ namespace
         CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
         CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
         CHECK(!ana->failed && !bia->failed);
+    }
+
+    // ---- The server clock in a private lobby (ServerConfig::privateClock, #525) ----
+
+    ServerConfig privateClockConfig(bool privateClock)
+    {
+        ServerConfig c = testConfig();
+        c.serverClock = true;
+        c.privateClock = privateClock;
+        return c;
+    }
+
+    // a private lobby's match (formMatch: Ana hosts, the others join by code), its members at `wires` (none given: the current level),
+    // each a WorldMember that plays once started
+    std::vector<std::unique_ptr<WorldMember>> startPrivateMembers(const ServerConfig &cfg, const std::vector<std::string> &names,
+                                                                  std::vector<std::unique_ptr<Member>> &lobby, std::vector<int> wires = {})
+    {
+        std::vector<int> monsters;
+        std::vector<std::string> hellos;
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            monsters.push_back(i % 2 == 0 ? 3 : 2);
+            hellos.push_back("wire=" + std::to_string(i < wires.size() ? wires[i] : p::kWire));
+        }
+        lobby = formMatch(cfg.port, names, monsters, 1, "b1", 0, hellos);
+        std::vector<std::unique_ptr<WorldMember>> out;
+        for (auto &m : lobby)
+        {
+            out.push_back(std::make_unique<WorldMember>());
+            std::string err;
+            CHECK(out.back()->client.start(clientFor(cfg.port, *m), err));
+        }
+        for (auto &w : out)
+        {
+            CHECK(waitStartedRunning(w->client, 5000));
+            w->play();
+        }
+        return out;
+    }
+
+    // the command line's rules on the clock (Server::clockArgsError): --server-clock needs the server's copy, unless --private-clock asks
+    // for it in private matches only (which have no copy): a world (--world) on the clock always needs a copy; --private-clock needs
+    // --server-clock
+    TEST(private_clock_command_line_rules)
+    {
+        ServerConfig c;
+        CHECK(Server::clockArgsError(c).empty());
+        c.serverClock = true;
+        CHECK(Server::clockArgsError(c).find("needs --sim-exe or --copy-secret-file") != std::string::npos);
+        c.simExe = "wotm";
+        CHECK(Server::clockArgsError(c).empty());
+        c.simExe.clear(), c.privateClock = true;
+        CHECK(Server::clockArgsError(c).empty());   // the clock with no copy, for private matches only
+        c.world = true;
+        CHECK(Server::clockArgsError(c).find("needs --sim-exe or --copy-secret-file") != std::string::npos);   // a world needs its copy
+        c.copySecret = "0123456789abcdef";
+        CHECK(Server::clockArgsError(c).empty());
+        c.copySecret.clear(), c.world = false, c.serverClock = false;
+        CHECK(Server::clockArgsError(c).find("--private-clock needs --server-clock") != std::string::npos);
+    }
+
+    // without ServerConfig::privateClock a private match plays lockstep, with --server-clock on (the world's only)
+    TEST(private_clock_off_private_match_stays_lockstep)
+    {
+        ServerConfig cfg = privateClockConfig(false);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        CHECK(lobby[0]->match.count("clock") == 0u && lobby[1]->match.count("clock") == 0u);
+        CHECK(!ms[0]->failed && !ms[1]->failed);
+    }
+
+    // with it a private match whose members all know the clock runs on the server's frames (MATCH clock=1): a 2-player match at 60 Hz,
+    // both members on the same sealed inputs
+    TEST(private_clock_match_runs_on_the_servers_frames)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(lobby[0]->match.count("clock") && lobby[0]->match.at("clock") == "1");
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 48.0 && fps < 72.0);
+        const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed);
+    }
+
+    // a friend whose round trip climbs to 600 ms raises its own delay and nobody else's, and the others keep the server's pace (in
+    // lockstep both would get half of its round trip, and every frame would wait for its inputs)
+    TEST(private_clock_far_member_raises_nobody_elses_delay)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        rs.server.setTestRtt(600, bia->client.localPlayer());
+        CHECK(waitFor([&] { return bia->client.delayTarget() >= 10u; }, 8000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 24.0 && fps < 36.0);   // 3 players: 30 Hz
+        CHECK(ana->client.delayTarget() <= 4u && cy->client.delayTarget() <= 4u);   // their loopback path and at most the slack's 2
+        rs.server.setTestRtt(0);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // a friend whose game stops holds nobody back, and once it has been behind the server's frames for ServerConfig::clockLoadMs it is
+    // taken out (no bot takes a private seat: it plays neutral) while the others play on at the server's pace
+    TEST(private_clock_member_behind_is_taken_out_and_the_match_goes_on)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockBehindMs = 1000;
+        cfg.clockLoadMs = 1000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        bia->halt();
+        const double fps = framesPerSecond(*ana, 1000);
+        CHECK(fps > 24.0 && fps < 36.0);
+        CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 6000));
+        CHECK(bia->client.message().find("could not keep up") != std::string::npos);
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30 && cy->frame > at + 30; }));
+        const uint32_t f = std::min(ana->frame.load(), cy->frame.load()) - 10u;
+        CHECK(ana->inputsOf(f) == cy->inputsOf(f));
+        CHECK(ana->client.status() == MatchClient::Status::Running && cy->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !cy->failed);
+    }
+
+    // a friend whose game stops for a stage reload mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART: lockstep waited for it)
+    // keeps its seat for ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile
+    TEST(private_clock_member_reloading_keeps_its_seat_for_the_load_allowance)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockBehindMs = 1000;   // the world's rule would take it out about 2 s into the stop
+        cfg.clockLoadMs = 6000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        bia->halt();   // its game loads; its connection stays
+        std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+        CHECK(bia->client.status() == MatchClient::Status::Running);
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(1);   // loaded: it runs the frames sealed meanwhile
+        bia->play();
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
+        const uint32_t f = std::min({ana->frame.load(), bia->frame.load(), cy->frame.load()}) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == cy->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // the world keeps its rule: a member whose game stops that long is taken out after clockBehindMs (a bot takes its seat)
+    TEST(private_clock_load_allowance_is_for_private_matches_only)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.privateClock = true;
+        cfg.clockBehindMs = 1000;
+        cfg.clockLoadMs = 6000;
+        cfg.clockGraceMs = 0;
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ms[0]->frame > 60 && ms[1]->frame > 60; }, 10000));
+        ms[1]->halt();
+        CHECK(waitFor([&] { return ms[1]->client.status() == MatchClient::Status::Rejected; }, 4500));
+        CHECK(!ms[0]->failed);
+    }
+
+    // a member whose build is older than the clock (below proto::kWireClock) keeps the private match in lockstep, as in the world
+    TEST(private_clock_member_below_the_clock_wire_keeps_lockstep)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWire, p::kWireClock - 1});
+        CHECK(lobby[0]->match.count("clock") == 0u && lobby[1]->match.count("clock") == 0u);
+        CHECK(!ms[0]->failed && !ms[1]->failed);
     }
 
     // a member sending the fight's state on a slow uplink sends no proposals while the state fills it (prod, 2026-12-15: a donor 7.9 s
@@ -14791,6 +15069,74 @@ namespace
         CHECK(f.starts.count() == static_cast<size_t>(Server::kCopyRestarts) + 1u && !f.ana->failed);
     }
 
+    // a copy started again that leaves before it referees is started again too, and the thin seats wait on (their wait counts from the
+    // first copy leaving): the third copy draws for them
+    TEST(copy_restart_second_copy_lost_before_it_referees_starts_a_third)
+    {
+        ThinSeatsOnCopy f(true);
+        const uint32_t left = f.copy->frame;
+        f.copyLeaves();
+        auto second = playCopy(f.starts.wait(2), 0, "cfg", std::chrono::milliseconds(5), p::kWire, [](WorldMember &c) { c.noHashes = true; });
+        CHECK(waitFor([&] { return second->client.status() == MatchClient::Status::Running; }, 5000));
+        second->client.stop();   // it leaves with no hash: it never refereed
+        const auto env = f.starts.wait(3);
+        CHECK(!env.empty());   // a third copy started
+        CHECK(waitForDiag(f.dir, "event=sim_restart restarts=2").find("restarts=2") != std::string::npos);
+        CHECK(readDiagDir(f.dir).find("event=sim_referee") == std::string::npos && f.thinSeatsRunning());
+        if (env.empty())
+            return;
+        auto third = playCopy(env);
+        CHECK(waitForDiag(f.dir, "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        SceneSender drawing(*third, true);
+        CHECK(drawsPast(f.wes, left) && drawsPast(f.tia.client, left));
+        CHECK(f.thinSeatsRunning() && !f.ana->failed && !third->failed);
+    }
+
+    // a member that joins while the copy starts again gets the fight's state from a member (there is no copy to send it), takes its
+    // seat, and the new copy referees and draws for the thin seats after
+    TEST(copy_restart_member_joins_while_the_copy_starts_again)
+    {
+        ThinSeatsOnCopy f(true);
+        const uint32_t left = f.copy->frame;
+        f.copyLeaves();
+        const auto env = f.starts.wait(2);
+        CHECK(!env.empty());   // the copy started again
+        LineSocket b;
+        auto bia = startJoiner(f.cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(readDiagDir(f.dir).find("donors=Ana") != std::string::npos && f.thinSeatsRunning());
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(f.dir, "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        SceneSender drawing(*copy, true);
+        CHECK(drawsPast(f.wes, left) && drawsPast(f.tia.client, left));
+        CHECK(f.thinSeatsRunning() && !f.ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a member that leaves while the copy starts again changes nothing for the others: the new copy takes its state from the member
+    // left, referees, and draws for the thin seats
+    TEST(copy_restart_member_leaves_while_the_copy_starts_again)
+    {
+        ThinSeatsOnCopy f(true);
+        LineSocket b;
+        auto bia = startJoiner(f.cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const uint32_t left = f.copy->frame;
+        f.copyLeaves();
+        const auto env = f.starts.wait(2);
+        CHECK(!env.empty());   // the copy started again
+        bia->client.stop();   // Bia leaves meanwhile
+        CHECK(waitForDiag(f.dir, "event=left player=Bia").find("player=Bia") != std::string::npos);
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        CHECK(waitForDiag(f.dir, "event=sim_referee").find("event=sim_referee") != std::string::npos);
+        SceneSender drawing(*copy, true);
+        CHECK(drawsPast(f.wes, left) && drawsPast(f.tia.client, left));
+        CHECK(f.thinSeatsRunning() && !f.ana->failed && !copy->failed);
+    }
+
 #ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)
     // with the copy on a copy host, a host that went away cannot start another: no restart, and the fight goes on without a copy
     TEST(copy_restart_needs_a_copy_host)
@@ -14864,10 +15210,11 @@ namespace
         CHECK(waitProgressing([&] { return n >= 600; }, [&] { return n.load(); }, 1000, 60000));
         stop = true;
         steps.join();
-        const auto t0 = std::chrono::steady_clock::now();
-        CHECK(!waitProgressing([&] { return n > 600; }, [&] { return n.load(); }, 300, 60000));   // stuck: gives up after 300 ms
-        const auto took = std::chrono::steady_clock::now() - t0;
-        CHECK(took >= std::chrono::milliseconds(250) && took < std::chrono::milliseconds(5000));
+        // stuck: gives up after 300 ms of the time this process runs, as the helper counts it (a stall of the machine is not counted)
+        const int64_t t0 = StallClock::nowMs(), stalled0 = StallClock::get().stalledMs();
+        CHECK(!waitProgressing([&] { return n > 600; }, [&] { return n.load(); }, 300, 60000));
+        const int64_t took = StallClock::nowMs() - t0 - (StallClock::get().stalledMs() - stalled0);
+        CHECK(took >= 250 && took < 5000);
         CHECK(!waitProgressing([&] { return false; }, [&] { return static_cast<int>(StallClock::nowMs()); }, 1000, 300));   // the cap
     }
 
@@ -16946,6 +17293,7 @@ int main(int argc, char **argv)
             continue;
         const int before = g_failures;
         g_testName = t.name;
+        TestLog::get().clear();
         try
         {
             t.run();
@@ -16955,6 +17303,8 @@ int main(int argc, char **argv)
             ++g_failures;
             std::printf("  EXCEPTION %s\n", e.what());
         }
+        if (g_failures != before)
+            TestLog::get().print();
         std::printf("%s %s\n", g_failures == before ? "ok     " : "FAILED ", t.name);
     }
     std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
