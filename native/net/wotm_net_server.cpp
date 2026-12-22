@@ -1429,11 +1429,12 @@ namespace wotm_net
     uint32_t Server::watcherRelayEnd(const Match &m, const Slot &w, size_t q) const
     {
         const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
-        const uint32_t late = w.referee || w.lateCopy ? 0u : static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));
         // a seat that left has every input it will have (up to its drop frame): it is held back from the room's frontier, not from its own
         // frozen one, or the watchers would wait for its last frames forever
         const uint32_t room = m.inputs.firstMissing();
         const uint32_t from = m.inputs.dropFrame(static_cast<int>(q)) <= have && room != kNoFrame ? std::max(have, room) : have;
+        const Match::ClockState &c = m.clock;
+        const uint32_t late = w.referee || w.lateCopy ? 0u : proto::framesSpanning(cfg_.spectateDelayMs, from, m.step, c.stepFrom, c.stepBefore, c.stepTo);
         return std::min({have, from > late ? from - late : 0u, stepHold(m, w)});
     }
 
@@ -1532,7 +1533,8 @@ namespace wotm_net
         for (size_t i = 0; i < m.slots.size(); ++i)
             if (!m.slots[i].gone || m.slots[i].bot)
                 newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
-        const uint32_t late = static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));   // what the delay holds back is not lag
+        // what the delay holds back is not lag
+        const uint32_t late = proto::framesSpanning(cfg_.spectateDelayMs, newest, m.step, m.clock.stepFrom, m.clock.stepBefore, m.clock.stepTo);
         newest = newest > late ? newest - late : 0u;
         const uint32_t limit = static_cast<uint32_t>(cfg_.watchBehindMs / proto::frameMs(m.step));
         for (size_t wi = 0; wi < m.watchers.size(); ++wi)

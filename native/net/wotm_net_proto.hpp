@@ -880,6 +880,19 @@ namespace wotm_net::proto
     // device that falls short of the rate slows the game itself for everyone; at 30 Hz it does half the frames for the same time
     inline int matchStep(int players, bool halfRateMember) { return players >= 3 || halfRateMember ? 2 : 1; }
     inline double frameMs(int step) { return step * 1000.0 / 60.0; }
+    // the frames before `upTo` that span `ms` (a spectate delay), each frame by its own period: `step` fields each, or across a switch of
+    // the step (#124, Step) `before` fields each before frame `from` and `after` from it (from: 0xFFFFFFFF, none)
+    inline uint32_t framesSpanning(double ms, uint32_t upTo, int step, uint32_t from = 0xFFFFFFFFu, int before = 0, int after = 0)
+    {
+        // whole frames, rounded up (never a delay shorter than asked; the epsilon keeps 2000 / 16.67 at 120)
+        auto frames = [](double span, int fields) { return static_cast<uint32_t>(std::ceil(span / frameMs(fields) - 1e-9)); };
+        if (from == 0xFFFFFFFFu || upTo <= from)
+            return frames(ms, from == 0xFFFFFFFFu ? step : before);
+        const uint32_t past = upTo - from;   // the frames from the switch, at the new period
+        if (past * frameMs(after) >= ms)
+            return frames(ms, after);
+        return past + frames(ms - past * frameMs(after), before);
+    }
     // The address of a lobby client for the owner's removals: the TCP peer's, except behind the proxy on this machine (a loopback peer),
     // where it is what the proxy says in its headers (may be empty). Kept in memory only, and "" means unknown: the ban falls back to the name.
     inline std::string clientAddress(const std::string &peerIp, const std::string &forwarded)

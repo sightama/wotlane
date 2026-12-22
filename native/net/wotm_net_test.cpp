@@ -1932,6 +1932,17 @@ namespace
         CHECK(p::kWireStepSwitch == 16 && p::kWireStepSwitch > p::kWireSeatsPast16);
     }
 
+    // a spectate delay held across a switch of the step (#124) is as long in time: the frames from the switch count at their own 33.3 ms,
+    // the ones before it at 16.7 ms
+    TEST(proto_frames_spanning_a_delay_across_a_switch)
+    {
+        CHECK(p::framesSpanning(2000, 1000, 1) == 120u && p::framesSpanning(2000, 1000, 2) == 60u);
+        CHECK(p::framesSpanning(2000, 1000, 2, 900, 1, 2) == 60u);    // 100 frames past the switch: 3.3 s, the delay is all at 30 Hz
+        CHECK(p::framesSpanning(2000, 920, 2, 900, 1, 2) == 100u);    // 20 of them (0.67 s), then 80 at 60 Hz (1.33 s)
+        CHECK(p::framesSpanning(2000, 900, 1, 900, 1, 2) == 120u);    // up to the switch frame: all before it
+        CHECK(p::framesSpanning(2000, 850, 1, 900, 1, 2) == 120u);    // the switch decided, not reached
+    }
+
     TEST(proto_score_roundtrip_and_bounds)
     {
         const p::Score s{123, {2, 0, 0, 0, 1, 0, 0, 65535}, {0, 1, 0, 0, 0, 0, 2, 0}};
