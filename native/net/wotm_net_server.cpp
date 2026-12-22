@@ -1536,7 +1536,7 @@ namespace wotm_net
         // what the delay holds back is not lag
         const uint32_t late = proto::framesSpanning(cfg_.spectateDelayMs, newest, m.step, m.clock.stepFrom, m.clock.stepBefore, m.clock.stepTo);
         newest = newest > late ? newest - late : 0u;
-        const uint32_t limit = static_cast<uint32_t>(cfg_.watchBehindMs / proto::frameMs(m.step));
+        const uint32_t limit = proto::framesSpanning(cfg_.watchBehindMs, newest, m.step, m.clock.stepFrom, m.clock.stepBefore, m.clock.stepTo);
         for (size_t wi = 0; wi < m.watchers.size(); ++wi)
         {
             Slot &w = m.watchers[wi];
@@ -1641,7 +1641,7 @@ namespace wotm_net
         const Match::ClockState &c = m.clock;
         if (!m.clock.on || !c.moving || si >= m.slots.size())
             return false;
-        const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
+        const uint32_t limit = proto::framesSpanning(cfg_.clockBehindMs, c.sealed, m.step, c.stepFrom, c.stepBefore, c.stepTo);
         const uint32_t next = std::min(c.proposals[si].next(), watcherNeed(m, m.slots[si]));
         return c.sealed > next + limit;
     }
@@ -4886,7 +4886,7 @@ namespace wotm_net
                 }
                 dataOf(peer) = peerTag(static_cast<int>(li), kWatcherTag + static_cast<int>(wi));
                 send(peer, proto::kControl, proto::encode(proto::Welcome{proto::kWatcherSlot, static_cast<uint8_t>(m->slots.size())}), true);
-                if (m->clock.stepFrom != kNoFrame)
+                if (m->clock.stepFrom != kNoFrame && s.helloWire >= proto::kWireStepSwitch)
                     s.stepSeen = false, send(peer, proto::kControl, proto::encode(proto::Step{m->clock.stepFrom, static_cast<uint8_t>(m->clock.stepTo)}), true);
                 log("lobby %zu: %s reached the match (watching)", li, s.name.c_str());
                 if (m->started)
@@ -4944,7 +4944,7 @@ namespace wotm_net
                 }
                 dataOf(peer) = peerTag(static_cast<int>(li), static_cast<int>(si));
                 send(peer, proto::kControl, proto::encode(proto::Welcome{static_cast<uint8_t>(si), static_cast<uint8_t>(m->slots.size())}), true);
-                if (m->clock.stepFrom != kNoFrame)
+                if (m->clock.stepFrom != kNoFrame && s.helloWire >= proto::kWireStepSwitch)
                     s.stepSeen = false, send(peer, proto::kControl, proto::encode(proto::Step{m->clock.stepFrom, static_cast<uint8_t>(m->clock.stepTo)}), true);
                 log("lobby %zu: %s reached the match (player %zu)", li, s.name.c_str(), si + 1);
                 if (s.joiner && m->started)
@@ -5511,7 +5511,7 @@ namespace wotm_net
         clock::Pace &pace = m.clock.pace[i];
         const int lag = static_cast<int>(m.clock.sealed) - static_cast<int>(reach(m, i));
         pace.add(now, lag);
-        if (canSwitchStep(m))
+        if (pr.next() > before && canSwitchStep(m))   // only new proposals: a stopped game's client still sends acks and resends
         {
             clock::RateWatch &rate = m.clock.rate[i];
             rate.add(now, lag);
@@ -5539,7 +5539,7 @@ namespace wotm_net
         uint32_t ahead = 0;
         for (const Slot &s : m.slots)
             if (!s.gone)
-                ahead = std::max(ahead, s.advised + s.budget);
+                ahead = std::max(ahead, s.advised + proto::kMaxClockWindow);   // (any window it may run with: stepHold)
         c.stepBefore = m.step, c.stepTo = 2;
         c.stepFrom = c.sealed + ahead + static_cast<uint32_t>(kStepLeadMs / proto::frameMs(m.step));
         const std::vector<uint8_t> step = proto::encode(proto::Step{c.stepFrom, static_cast<uint8_t>(c.stepTo)});
@@ -5625,7 +5625,8 @@ namespace wotm_net
         // time stays: after the server's own stall every member is behind until the burst of frames reaches it. Not in the first
         // clockGraceMs after both the frames moving and the member's own first frame; a member whose game never ran its first frame is
         // taken out clockStartTimeoutMs after the start
-        const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
+        // (#124: across a switch of the step each frame counts by its own period, so the member the switch keeps in is not out at it)
+        const uint32_t limit = proto::framesSpanning(cfg_.clockBehindMs, c.sealed, m.step, c.stepFrom, c.stepBefore, c.stepTo);
         // a private match (ServerConfig::privateClock) gives a member behind clockLoadMs: a stage reloaded mid-match stops a slow device's
         // game that long, and nobody else waits for it
         const int behindFor = l.world ? cfg_.clockBehindMs : std::max(cfg_.clockBehindMs, cfg_.clockLoadMs);

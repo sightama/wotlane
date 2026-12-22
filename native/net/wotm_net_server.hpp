@@ -1028,10 +1028,11 @@ namespace wotm_net
         void switchToHalfRate(Match &m, size_t si);
         static constexpr int kStepLeadMs = 500;
         // #124: the first frame of inputs not to send to `s` while it has not said StepSeen: it could run the switch frame with none
-        // (its rollback window lets a member run that many frames past its inputs)
+        // (a rollback window lets a member run that many frames past its inputs: the most one can be, proto::kMaxClockWindow, since a
+        // window it declared may grow before the server hears of it)
         static uint32_t stepHold(const Match &m, const Slot &s)
         {
-            const uint32_t f = m.clock.stepFrom, ahead = 1u + (s.watcher ? 0u : s.budget);
+            const uint32_t f = m.clock.stepFrom, ahead = 1u + (s.watcher ? 0u : proto::kMaxClockWindow);
             return f == kNoFrame || s.stepSeen ? kNoFrame : f > ahead ? f - ahead : 0u;
         }
         // what a member is told it may stop resending (Inputs.ackOwn): its proposals received, or in lockstep its inputs received

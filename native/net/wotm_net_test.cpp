@@ -675,6 +675,12 @@ namespace
         CHECK(!stopped.fallingBehind());
         slow.restart();   // the member's delay changed: its lag reads off by the change, so the rises count again from there
         CHECK(!slow.fallingBehind());
+        // a short slow spell (4 s at 50 fps, 3 rises), a stop of 5 s with nothing proposed, then the catch-up: the rises before the stop
+        // do not carry across it (#599 review)
+        wotm_net::clock::RateWatch spell;
+        feed(spell, 4200, [](int t) { return 2 + t / 100; });
+        feed(spell, 11200, [](int t) { return std::max(2, 342 - (t - 9200) / 17); }, 9200);
+        CHECK(!spell.fallingBehind());
     }
 
     // the fall goes by the window's 1st percentile of slack, not its least: one late outlier in a window of early proposals (a phone's
@@ -1941,6 +1947,8 @@ namespace
         CHECK(p::framesSpanning(2000, 920, 2, 900, 1, 2) == 100u);    // 20 of them (0.67 s), then 80 at 60 Hz (1.33 s)
         CHECK(p::framesSpanning(2000, 900, 1, 900, 1, 2) == 120u);    // up to the switch frame: all before it
         CHECK(p::framesSpanning(2000, 850, 1, 900, 1, 2) == 120u);    // the switch decided, not reached
+        // a limit of 5 s (watchBehindMs, clockBehindMs) right at the switch frame: still 300 frames back, the ones before it at 60 Hz
+        CHECK(p::framesSpanning(5000, 1000, 2, 1000, 1, 2) == 300u && p::framesSpanning(5000, 1030, 2, 1000, 1, 2) == 270u);
     }
 
     TEST(proto_score_roundtrip_and_bounds)
@@ -12506,6 +12514,65 @@ namespace
         CHECK(ana->inputsOf(f) == bia->inputsOf(f));
         CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !bia->failed);
+    }
+
+    // a client whose game cannot switch (its wire below kWireStepSwitch) takes no Step and says no StepSeen, even when its HELLO said
+    // the level (#599 review): the server then holds it back from the switch frame rather than feed a 60 Hz game the 30 Hz frames
+    TEST(step_switch_client_below_its_wire_takes_no_step)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t i, WorldMember &w, ClientConfig &c) {
+                                          c.wire = i == 0u ? p::kWireStepSwitch : p::kWireStepSwitch - 1;
+                                          if (i == 1u)
+                                              w.pace = std::chrono::milliseconds(20);
+                                      });
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        uint8_t step = 0;
+        CHECK(waitFor([&] { return ana->client.stepFrom(step) != MatchClient::kNoFrame; }, 20000));
+        const uint32_t from = ana->client.stepFrom(step);
+        CHECK(waitFor([&] { return ana->frame > from + 30u; }, 10000));
+        CHECK(bia->client.stepFrom(step) == MatchClient::kNoFrame && bia->frame < from);
+    }
+
+    // the switch frame's guarantee (#124, the game's switch relies on it): it lies past every frame a member may have run (its newest
+    // inputs and the most a rollback window on the clock can be, proto::kMaxClockWindow, and kStepLeadMs more), and one that has not said
+    // StepSeen gets no input it could reach that frame with on any window: one it declared may grow before the server hears of it. Bia
+    // declares none and never says StepSeen: her inputs stop kMaxClockWindow + 1 frames short of it all the same
+    TEST(step_switch_frame_lies_past_every_rollback_window)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startSlowBia(cfg, lobby, {p::kWireStepSwitch, p::kWireStepSwitch}, false);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        uint8_t step = 0;
+        CHECK(waitFor([&] { return ana->client.stepFrom(step) != MatchClient::kNoFrame; }, 20000));
+        const uint32_t from = ana->client.stepFrom(step);
+        CHECK(waitFor([&] { return ana->frame > from + 30u; }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(bia->client.firstMissing() + p::kMaxClockWindow < from);   // any window she may run with stops short of it
+        CHECK(!ana->failed);
+    }
+
+    // a stopped game adds nothing to the rule, though its client keeps sending (acks, resends): Bia stopped for 9 s, no switch
+    TEST(step_switch_none_while_a_member_is_stopped)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t, WorldMember &, ClientConfig &c) { c.wire = p::kWireStepSwitch; });
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        bia->halt();
+        std::this_thread::sleep_for(std::chrono::milliseconds(9000));
+        uint8_t step = 0;
+        CHECK(ana->client.stepFrom(step) == MatchClient::kNoFrame);
+        CHECK(!ana->failed);
     }
 
     // down only, once a match: Bia fast again changes nothing, and no second Step comes
