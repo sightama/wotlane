@@ -1,5 +1,6 @@
 // ABOUTME: Reads a wotm_server log for big-map world events (whether the world left its big-map city because no fighter there could play
-// ABOUTME: it, not by its ordinary rotation) and works out the copy's CPU per thread over a measured window.
+// ABOUTME: it, not by its ordinary rotation), the page's big-map refusal and a phone view's verdict, and the copy's CPU per thread.
+import { createRequire } from 'node:module';
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -12,9 +13,29 @@ export function movedOffBigMap(log, from, to) {
   return leftAlone.test(log) || atAdmission.test(log);
 }
 
-// the page's sentence refusing it a big-map world (web/messages.js bigmap-ram: no 128 MB game, or software rendering), or null
+// The sentences the page shows refusing a big-map world: web/messages.js's own, for the server's two refusals (no 128 MB game; a 30 Hz
+// device the stream can't carry: native/net/wotm_world_stages.hpp bigMapRefusal) worded by each reason the page has (web/lobby.js
+// bigMapWording), so the check follows any change of wording
+const WORLD_REFUSALS = (() => {
+  const { friendlyError } = createRequire(import.meta.url)('../../../web/messages.js');
+  const tail = '; the world moves to another city when nobody can play it: try again later';
+  const server = [`bigmap-ram this world's city, stage 1, is a big map, which only a game with 128 MB of RAM can load (this one has 64)${tail}`,
+    `bigmap-ram this world's city, stage 1, is a big map, which a 30 Hz device plays only on the server's stream, which can't carry this one there now${tail}`];
+  const had = globalThis.wotmBigMapBlock, out = new Set();
+  try {
+    for (const block of ['', 'none', 'memory', 'gl', 'phone']) {
+      globalThis.wotmBigMapBlock = block;
+      for (const text of server) out.add(friendlyError(text));
+    }
+  } finally {
+    if (had === undefined) delete globalThis.wotmBigMapBlock; else globalThis.wotmBigMapBlock = had;
+  }
+  return [...out];
+})();
+
+// the page's line refusing it a big-map world (WORLD_REFUSALS), or null
 export function bigMapRefusal(pageText) {
-  return /[^\n]*(big map that this game can't load|big map, and this browser draws without the graphics card)[^\n]*/.exec(pageText)?.[0] ?? null;
+  return pageText.split('\n').find((line) => WORLD_REFUSALS.some((r) => line.includes(r))) ?? null;
 }
 
 // A bigmap_join.mjs result against what the view expects: 'refused' (the page's gate keeps it off the big map) or 'joined' (it draws the

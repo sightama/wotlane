@@ -149,3 +149,17 @@ test('a phone refused a big map hears that a phone can\'t play it, not that it n
     delete globalThis.wotmBigMapBlock;
   }
 });
+
+test('a 30 Hz device with the 128 MB game refused a big map hears that it can\'t play it here now, not that it needs the 128 MB version', () => {
+  // native/net/wotm_world_stages.hpp bigMapRefusal with BigMapPlay::noStream
+  const world = 'bigmap-ram this world\'s city, stage 9, is a big map, which a 30 Hz device plays only on the server\'s stream, which can\'t ' +
+    'carry this one there now; the world moves to another city when nobody can play it: try again later';
+  const lobby = 'bigmap-ram stage 4 is a big map, which a 30 Hz device plays only on the server\'s stream, which can\'t carry this one there now; ' +
+    'pick another stage';
+  for (const text of [world, lobby]) {
+    assert.match(friendlyError(text), /this device/);
+    assert.doesNotMatch(friendlyError(text), /128 MB/);
+  }
+  assert.match(friendlyError(world), /try again/i);
+  assert.match(friendlyError(lobby), /Stage 4 .*another stage/);
+});

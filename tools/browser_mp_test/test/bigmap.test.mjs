@@ -1,7 +1,8 @@
 // ABOUTME: Tests for lib/bigmap.mjs: telling, from a wotm_server log, that a world left its big-map city because no fighter there could
-// ABOUTME: play it, apart from the ordinary end-of-fight rotation that reaches the same next city; and the copy's CPU per thread. Run: node --test test/
+// ABOUTME: play it, apart from the ordinary end-of-fight rotation; the page's big-map refusals; a phone view's verdict; the copy's CPU per thread. Run: node --test test/
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { movedOffBigMap, threadMsPerFrame } from '../lib/bigmap.mjs';
 
 const ordinary = '[server] lobby WRLD: the fight on stage 1 is over; the world moves to stage 4\n';
@@ -25,12 +26,22 @@ test('the big-map line must name the stages asked about', () => {
   assert.equal(movedOffBigMap(atAdmission.replace('stage 1 is', 'stage 2 is'), '1', '4'), false);
 });
 
-test('bigMapRefusal finds the page\'s big-map refusal sentence (web/messages.js), either wording, and nothing else', async () => {
+test('bigMapRefusal finds every big-map refusal the page shows for a world (web/messages.js itself: each reason), and nothing else', async () => {
   const { bigMapRefusal } = await import('../lib/bigmap.mjs');
-  const ram = 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version). The world moves to another city when nobody can play it: try again in a few minutes.';
-  const gl = 'The world is on a big map, and this browser draws without the graphics card, which can\'t keep up with it. Turn on hardware acceleration.';
-  assert.equal(bigMapRefusal(`Global world\n${ram}\nName`), ram);
-  assert.equal(bigMapRefusal(`x\n${gl}`), gl);
+  const { friendlyError } = createRequire(import.meta.url)('../../../web/messages.js');
+  // the server's two refusals of a world (native/net/wotm_world_stages.hpp bigMapRefusal): no 128 MB game, and a 30 Hz device the stream
+  // can't carry; worded by the page's reason (web/lobby.js bigMapWording)
+  const server = ['bigmap-ram this world\'s city, stage 1, is a big map, which only a game with 128 MB of RAM can load (this one has 64); ' +
+    'the world moves to another city when nobody can play it: try again later',
+  'bigmap-ram this world\'s city, stage 1, is a big map, which a 30 Hz device plays only on the server\'s stream, which can\'t carry this ' +
+    'one there now; the world moves to another city when nobody can play it: try again later'];
+  const shown = [];
+  for (const block of ['', 'none', 'memory', 'gl', 'phone']) {
+    globalThis.wotmBigMapBlock = block;
+    try { shown.push(...server.map(friendlyError)); } finally { delete globalThis.wotmBigMapBlock; }
+  }
+  assert.ok(shown.some((t) => /phone/.test(t)) && shown.some((t) => /graphics card/.test(t)) && shown.some((t) => /this device/.test(t)));
+  for (const sentence of shown) assert.equal(bigMapRefusal(`Global world\n${sentence}\nName`), sentence);
   assert.equal(bigMapRefusal('Joining the world\nA fight is on in the world.'), null);
 });
 
