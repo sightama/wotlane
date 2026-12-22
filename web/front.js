@@ -766,6 +766,7 @@ function reloadForWorldBuild(message, watch) {
 // with the Host/Join choice back and the server's reason on the panel, when it fails
 let lastEnterError = '';   // the server's reason the last enterLobby failed (rejoinWorld decides on a retry from it)
 async function enterLobby(enter, rematch = false, joinCode = '', world = false) {
+  if (!world) note.end();   // a private lobby chosen during a world rejoin's wait: the update note is the world's only
   pings = {};
   healths = {};
   $('chatLog').replaceChildren();

@@ -2,8 +2,8 @@
 // ABOUTME: Release check for a tab left open across a deploy: a page of an older build joins or watches the world, is refused as another
 // ABOUTME: build, reloads once onto the site's current page and comes back with its name and choice; a server-first deploy does not loop.
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
@@ -35,18 +35,21 @@ const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); c
 const work = v.out ?? mkdtempSync(join(os.tmpdir(), 'world-build-reload-'));
 mkdirSync(work, { recursive: true });
 
-const version = JSON.parse(readFileSync(join(v.site, 'version.json'), 'utf8'));
+const site = resolve(v.site);   // the links' targets: a relative one would resolve from the link's own folder
+const version = JSON.parse(readFileSync(join(site, 'version.json'), 'utf8'));
 const sim = version.sim;
-if (!/^wl-[0-9a-f]{16}$/.test(sim ?? '')) { console.error(`no simulation id in ${v.site}/version.json`); process.exit(2); }
+if (!/^wl-[0-9a-f]{16}$/.test(sim ?? '')) { console.error(`no simulation id in ${site}/version.json`); process.exit(2); }
 const oldSim = sim === 'wl-0000000000000a11' ? 'wl-0000000000000a12' : 'wl-0000000000000a11';
 const oldPage = 'wl-00000000000001d0';
 
-// a folder whose entries link to the site's, but for version.json, which names `simId`; `extra(dir)` adds entries of its own
+// a folder (made anew: a second run with the same --out starts clean) whose entries link to the site's, but for version.json, which
+// names `simId`; `extra(dir)` adds entries of its own. serve_web.py serves links that lead outside its --site
 function siteCopy(dir, simId, extra = () => {}) {
+  rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  for (const e of readdirSync(v.site)) if (e !== 'version.json' && e !== 'b') symlinkSync(join(v.site, e), join(dir, e));
+  for (const e of readdirSync(site)) if (e !== 'version.json' && e !== 'b') symlinkSync(join(site, e), join(dir, e));
   writeFileSync(join(dir, 'version.json'), JSON.stringify({ ...version, sim: simId }));
-  if (existsSync(join(v.site, 'b'))) cpSync(join(v.site, 'b'), join(dir, 'b'), { recursive: true, dereference: false, verbatimSymlinks: true });
+  if (existsSync(join(site, 'b'))) cpSync(join(site, 'b'), join(dir, 'b'), { recursive: true, dereference: false, verbatimSymlinks: true });
   extra(dir);
   return dir;
 }
@@ -100,14 +103,20 @@ try {
   // 1. a player on the old page
   const ola = await openPage(browser, webNew, `/b/${oldPage}/`, 'Ola');
   await ola.page.selectOption('#monster', '3');
+  // a setting the player changed (not a default the reloaded page would write again): it must still be there after the reload
+  await ola.page.evaluate(() => localStorage.setItem('wotlane.stage', '7'));
   const settingsBefore = await settingsOf(ola.page);
   await ola.page.click('#joinWorld');
   const back = await until('Ola back in the world', () => /lobby WRLD: Ola joined \(monster 3\)/.test(serverLog()), 60000);
   check('a player on an old page is back in the world as itself after the refusal (same name, same monster)', back);
   check('one reload, onto the site\'s current page', ola.loads.length === 2 && ola.loads[1] === '/', ola.loads.join(' -> '));
-  check('the waiting card says the game was updated', await until('the update line', async () => /The game was updated\./.test(await frontMsg(ola.page)), 20000),
-    await frontMsg(ola.page));
-  check('the page\'s settings are as they were', JSON.stringify(await settingsOf(ola.page)) === JSON.stringify(settingsBefore));
+  // the waiting card itself (not the server's log line, which comes before the page shows the card), with the line alone on it
+  const card = await until('the waiting card', () => ola.page.evaluate(() => !document.getElementById('inLobby').hidden &&
+    document.getElementById('codeLabel').textContent === 'Global world').catch(() => false), 30000);
+  check('the waiting card says the game was updated', card && (await frontMsg(ola.page)).trim() === 'The game was updated.', await frontMsg(ola.page));
+  const settingsAfter = await settingsOf(ola.page);
+  check('the page\'s settings are as they were (the one set before the reload included)',
+    settingsAfter['wotlane.stage'] === '7' && JSON.stringify(settingsAfter) === JSON.stringify(settingsBefore), JSON.stringify(settingsAfter));
 
   // 2. a watcher on the old page
   const wes = await openPage(browser, webNew, `/b/${oldPage}/`, 'Wes');
