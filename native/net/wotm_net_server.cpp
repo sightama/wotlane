@@ -1028,7 +1028,7 @@ namespace wotm_net
         s.thin = thinPlayerFor(m, c, static_cast<size_t>(seat), true, bigMapFight(l)), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
         s.promote = s.thin && !c.thin && !bigMapFight(l);   // a stream-first joiner: thin until its game holds the sealed frames (onPromote); on a big map, for good
         s.sceneHeld = s.thin;
-        s.stateFloor = 0;
+        s.asksAtFight = false, s.stateFloor = 0;
         s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
         s.repairable = c.repair;
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
@@ -1052,7 +1052,7 @@ namespace wotm_net
         s.joined = false;
         s.thin = s.promote = s.streamable = s.repairable = s.repairing = s.sceneHeld = false;
         s.promotedFrom = 0;
-        s.stateFloor = 0;
+        s.asksAtFight = false, s.stateFloor = 0;
         s.demotedAt = s.promoteStateAt = s.repairedAt = s.loadBy = {};
         s.promoteStateRetries = 0;
         s.checkFrom = s.repairFrame = 0;
@@ -1341,7 +1341,7 @@ namespace wotm_net
                 return;
             if (atFight)
             {
-                s.stateFloor = from, s.stateSent = 0;
+                s.asksAtFight = true, s.stateFloor = from, s.stateSent = 0;
                 return;
             }
             if (shares)
@@ -1432,34 +1432,40 @@ namespace wotm_net
         return out;
     }
 
-    // ServerConfig::stateAtFight: a stream-first joiner waits for a state once its game is at the fight (its first sample), and only for
-    // one of a frame its inputs reach (the transfer on its way, or the kept one); everyone else as without it
-    bool Server::servesAtFight(const Match &m, const Slot &s) const
+    // ServerConfig::stateAtFight: a stream-first joiner waits for no state until it is asked for (askStateAtFight); everyone else as
+    // without it
+    bool Server::servesAtFight(const Match &, const Slot &s) const
     {
-        if (s.stateFloor == 0)
-            return true;
-        const Match::Transfer &t = m.transfer;
-        return !s.sceneHeld && (!(t.active || t.cached) || t.asked >= s.stateFloor);
+        return !s.asksAtFight;
     }
 
-    // ServerConfig::stateAtFight: a stream-first joiner at the fight with no state shares the transfer on its way when that one is of a
-    // frame it reaches, waits for one of an earlier frame to end, and otherwise starts one (a kept state of an earlier frame goes)
+    // ServerConfig::stateAtFight: a stream-first joiner whose game reached the fight (its first sample) and has no state is asked for one
+    // once (atFightAsk): it shares the transfer on its way or the kept state when that is of a frame it reaches, else it waits for the
+    // one of an earlier frame to end (or for the kept one's takers), then a new transfer is begun. Asked once, it is a waiter as any
+    // other: a transfer that finds no donor refuses it as at a join, and nothing asks again each tick
     void Server::askStateAtFight(Match &m)
     {
         Match::Transfer &t = m.transfer;
-        for (const Slot &s : m.slots)
+        for (Slot &s : m.slots)
         {
-            if (s.stateFloor == 0 || !s.peer || s.gone || s.hasState || s.sceneHeld)
+            if (!s.asksAtFight || !s.promote || !s.thin || !s.peer || s.gone || s.hasState || s.sceneHeld)
                 continue;
-            if (t.active)
+            const bool keptInUse = t.cached && !stateWaiters(m).empty();   // (this joiner is no waiter yet)
+            switch (atFightAsk({t.active, t.complete, t.cached, t.asked}, s.stateFloor, keptInUse))
             {
-                if (!t.complete && t.asked >= s.stateFloor)
-                    t.unwanted = false;
+            case AtFightAsk::Wait:
                 continue;
+            case AtFightAsk::Share:
+                t.unwanted = false;
+                s.asksAtFight = false;
+                continue;
+            case AtFightAsk::Kept:
+                s.asksAtFight = false;
+                continue;
+            case AtFightAsk::Begin:
+                s.asksAtFight = false;
+                return beginTransfer(m);
             }
-            if (t.cached && t.asked >= s.stateFloor)
-                continue;
-            return beginTransfer(m);
         }
     }
 

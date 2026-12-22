@@ -226,6 +226,25 @@ namespace wotm_net
         bool dropPromote = false;
     };
 
+    // ServerConfig::stateAtFight: what a stream-first joiner whose game reached the fight does about its state (Server::askStateAtFight),
+    // given the room's transfer, the first frame its inputs reach (`floor`: its ThinStart) and whether a kept state is still being sent
+    // to someone. Share: the transfer on its way is of a frame it reaches; Kept: the kept state is; Wait: one of an earlier frame ends
+    // first (a kept one in use is not cut off under its takers); Begin: a new transfer
+    enum class AtFightAsk { Wait, Share, Kept, Begin };
+    struct TransferView
+    {
+        bool active = false, complete = false, cached = false;
+        uint32_t asked = 0;
+    };
+    inline AtFightAsk atFightAsk(const TransferView &t, uint32_t floor, bool keptInUse)
+    {
+        if (t.active)
+            return !t.complete && t.asked >= floor ? AtFightAsk::Share : AtFightAsk::Wait;
+        if (t.cached && t.asked >= floor)
+            return AtFightAsk::Kept;
+        return t.cached && keptInUse ? AtFightAsk::Wait : AtFightAsk::Begin;
+    }
+
     class Server
     {
     public:
@@ -363,8 +382,9 @@ namespace wotm_net
             // a thin seat taken mid-fight gets none of the copy's drawing until its first sample: till then its game loads the stage and
             // cannot draw, and the frames would only share its line with that download
             bool sceneHeld = false;
-            // ServerConfig::stateAtFight: a stream-first joiner's first input frame (its ThinStart), the oldest state it can run from (0: none
-            // waited for this way)
+            // ServerConfig::stateAtFight: a stream-first joiner whose state is asked once its game is at the fight, until it is asked
+            // (askStateAtFight: once per join); stateFloor is its first input frame (its ThinStart), the oldest state it can run from
+            bool asksAtFight = false;
             uint32_t stateFloor = 0;
             std::string config;              // a watcher's config hash, checked against the fight's once that is known
             // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest

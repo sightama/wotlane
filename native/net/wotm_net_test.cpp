@@ -14490,6 +14490,24 @@ namespace
 
     // ServerConfig::stateAtFight: a stream-first joiner's state is asked once its game is at the fight (its first sample), so the state
     // does not share its line with the stage's load and is that much fresher when its game restores it; off, it is asked when it joins
+    // ServerConfig::stateAtFight: what a stream-first joiner whose game reached the fight does about its state, from the room's transfer
+    // and the first frame its inputs reach (its ThinStart, which may be 0 at a fight's very start)
+    TEST(state_at_fight_ask_shares_only_a_state_its_inputs_reach_and_spares_a_kept_one_in_use)
+    {
+        using A = wotm_net::AtFightAsk;
+        const auto ask = [](bool active, bool complete, bool cached, uint32_t asked, uint32_t floor, bool keptInUse) {
+            return wotm_net::atFightAsk({active, complete, cached, asked}, floor, keptInUse);
+        };
+        CHECK(ask(true, false, false, 600, 500, false) == A::Share);   // on its way, of a frame its inputs reach
+        CHECK(ask(true, false, false, 400, 500, false) == A::Wait);    // of an earlier frame: that one ends first
+        CHECK(ask(true, true, false, 600, 500, false) == A::Wait);     // whole, about to be kept: then it is taken from there
+        CHECK(ask(false, false, true, 600, 500, false) == A::Kept);    // kept, of a frame it reaches
+        CHECK(ask(false, false, true, 400, 500, true) == A::Wait);     // kept, older, and others still take it: not cut off under them
+        CHECK(ask(false, false, true, 400, 500, false) == A::Begin);   // kept, older, nobody on it: a new one
+        CHECK(ask(false, false, false, 0, 0, false) == A::Begin);      // none: a new one, ThinStart 0 included
+        CHECK(ask(true, false, false, 0, 0, false) == A::Share);
+    }
+
     TEST(state_at_fight_asks_a_stream_first_joiners_state_at_its_first_sample)
     {
         for (const bool atFight : {false, true})
@@ -14540,20 +14558,23 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
         auto copy = playCopy(starts.wait());
-        copy->answerDelay = std::chrono::milliseconds(5000);   // a slow upload: Bia's transfer stays open
+        copy->answerDelay = std::chrono::milliseconds(8000);   // a slow upload: Bia's transfer stays open
         CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
         auto bia = startJoiner(cfg, b, "Bia");   // its transfer asks for the state about 2 s ahead (kClockLeadMs)
-        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past that frame
+        CHECK(waitFor([&] { return copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t biaAsked = copy->client.snapshotAsked();
+        CHECK(waitProgressing([&] { return ana->frame > biaAsked + 30u; }, [&] { return ana->frame.load(); }));   // past that frame
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
               waitStartedRunning(tia.client, 5000));
         const uint32_t start = tia.client.firstMissing();
+        CHECK(start > biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's transfer, of an earlier frame, still open
         tia.play(start);
         std::vector<uint8_t> state;
         uint32_t from = 0;
-        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 25000));
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 30000));
         CHECK(from >= start && copy->answered >= 2);   // its own state, after Bia's
         PadState s;
         CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
