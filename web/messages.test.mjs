@@ -132,3 +132,20 @@ test('a fight past 16 monsters that no copy draws right now tells a page that dr
   assert.equal(friendlyError('past16 the server is not drawing this fight right now; join the next fight'),
     'The server isn\'t drawing this fight right now. Join the next fight.');
 });
+
+test('a phone refused a big map hears that a phone can\'t play it, not that it needs the 128 MB version', () => {
+  const world = 'bigmap-ram this world\'s city, stage 9, is a big map, which only a game with 128 MB of RAM can load (this one has 128); ' +
+    'the world moves to another city when nobody can play it: try again later';
+  const lobby = 'bigmap-ram stage 4 is a big map, which only a game with 128 MB of RAM can load (this one has 128); pick another stage';
+  globalThis.wotmBigMapBlock = 'phone';
+  try {
+    for (const text of [world, lobby]) {
+      assert.match(friendlyError(text), /phone/);
+      assert.doesNotMatch(friendlyError(text), /128 MB/);
+    }
+    assert.match(friendlyError(world), /try again/i);
+    assert.match(friendlyError(lobby), /Stage 4 .*another stage/);
+  } finally {
+    delete globalThis.wotmBigMapBlock;
+  }
+});

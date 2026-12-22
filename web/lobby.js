@@ -257,6 +257,12 @@ export function bigMapBlock(version, win) {
   return readSoftwareGl(win) === 1 ? 'gl' : '';
 }
 
+// the reason a big-map refusal is worded by (window.wotmBigMapBlock, messages.js): bigMapBlock's, and 'phone' for a phone that may load
+// big maps (WOTM_BIGMAP_PHONE=1) but is refused one where the server's stream can't carry it
+export function bigMapWording(version, win) {
+  return bigMapBlock(version, win) || (phoneDevice(win) ? 'phone' : '');
+}
+
 // whether a MATCH (its fields) would have this phone run its own game on a big map (bigmap=1) instead of only drawing the copy's stream
 // (thin=1 with no promote=1): a phone can't keep a big map's pace, so its page leaves with the big-map refusal instead (WOTM_BIGMAP_PHONE)
 export function phoneOwnGameOnBigMap(match, win) {

@@ -1006,3 +1006,14 @@ test('LobbyClient: a connection lost before the welcome is still reported as los
   await new Promise((r) => setTimeout(r, 0));   // the constructor's own close() after a refused ready has run
   await assert.rejects(client.list(), new RegExp(LOST_CONNECTION));
 });
+
+test('bigMapWording: a phone gets the phone wording for a big-map refusal with WOTM_BIGMAP_PHONE=1 too; another reason keeps its own', async () => {
+  const { bigMapWording } = await import('./lobby.js');
+  const v = { wasm: 'aa', big: { wasm: 'bb', ram: 128 } };
+  const phone = (search) => ({ navigator: { userAgent: 'Mozilla/5.0 (iPhone)' }, matchMedia: () => ({ matches: true }), location: { search }, wotmSoftwareGl: 0 });
+  const desktop = { navigator: { userAgent: 'Mozilla/5.0 (Macintosh)' }, matchMedia: () => ({ matches: false }), wotmSoftwareGl: 0 };
+  assert.equal(bigMapWording(v, phone('')), 'phone');
+  assert.equal(bigMapWording(v, phone('?WOTM_BIGMAP_PHONE=1')), 'phone');
+  assert.equal(bigMapWording(v, desktop), '');
+  assert.equal(bigMapWording(v, { ...desktop, wotmSoftwareGl: 1 }), 'gl');
+});
