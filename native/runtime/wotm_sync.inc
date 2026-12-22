@@ -942,6 +942,27 @@ namespace wotm_sync
         return wotm_net::confighash::compose(out, mods);
     }
 
+    // WOTM_MATCH's stage is not in this PC's mods/ and the match is online (wotm_overrides.cpp, wotm::matchstage::onlineRefusal): the
+    // line shown instead of joining, since this PC can never play that fight; "" to join. The server's check of the configuration
+    // (the mods digest) still refuses such a PC if it joins anyway
+    std::string g_matchRefusal;
+    // the match is refused here, before connecting: the line stays on screen (and on the page, with its way back) and no seat waits
+    // for this PC; the headless game ends with the status a stopped match gives (3)
+    void netRefuseSelf(const std::string &why)
+    {
+        std::fprintf(stderr, "[net] not joining: %s\n", why.c_str());
+#ifdef __EMSCRIPTEN__
+        wotmWebNetStall(-1, why.c_str());
+#endif
+        if (wotmHeadless())
+        {
+            std::fflush(nullptr);
+            std::_Exit(3);
+        }
+        wotm_netstatus::g_active = true;
+        wotm_netstatus::setMessage(why + "  (close the window)");
+    }
+
     void netInit(const char *addr)
     {
         wotm_net::ClientConfig c;
@@ -1018,7 +1039,9 @@ namespace wotm_sync
         }
         if (const char *e = std::getenv("WOTM_NET"); e && *e)
         {
-            if (g_fixedStep)
+            if (!g_matchRefusal.empty())
+                netRefuseSelf(g_matchRefusal);
+            else if (g_fixedStep)
                 netInit(e);
             else
                 std::fprintf(stderr, "[net] WOTM_NET needs WOTM_FIXEDSTEP (the launcher and tools/net_lobby.py set it): network off\n");

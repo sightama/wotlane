@@ -49,6 +49,7 @@
 #include "net/wotm_prediction.hpp"   // rollback: predictions and the window a PC can afford (wotm_rollback.inc)
 #include "wotm_matchresult.hpp"       // the kills and deaths the page reads (wotm_world.inc publishes them)
 #include "wotm_netstatus.h"          // on-screen network message and disabled debug keys (wotm_live.inc)
+#include "wotm_matchstage.hpp"       // an online match on a stage this PC's mods/ lack: refused before joining (wotm_sync.inc init)
 #include "wotm_latency.hpp"          // input latency probes for the page's diagnostics report (wotm_sync.inc, wotm_live.inc)
 #include "wotm_keylatch.hpp"         // pad presses during an online wait reach the samples (wotm_sync.inc)
 #include "wotm_rollback.hpp"         // snapshots of the game state and the synctest schedule (wotm_rollback.inc)
@@ -3263,6 +3264,10 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     {
         int v[kMatchMaxMonsters + 1], c[kMatchMaxMonsters + 1], n = 0;
         std::string matchMap;   // the stage field's map id (mods/<mod>/stages/<id>/), if any
+        // how the stage field was found in mods/ (an online PC refuses a match on one it lacks: wotm_sync::g_matchRefusal)
+        wotm::matchstage::Lookup stageLookup = wotm::matchstage::Lookup::Found;
+        std::string stageId;
+        bool stageCustom = false;
         const char *p = e;
         for (char *end; n < kMatchMaxMonsters + 1; p = end + 1)
         {
@@ -3283,7 +3288,10 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                         end = const_cast<char *>(t);
                     }
                     else if (atPrefix)
+                    {
                         std::fprintf(stderr, "[wotm] WOTM_MATCH: custom stage \"@%s\" not found in mods/\n", id.c_str());
+                        stageLookup = wotm::matchstage::Lookup::NotFound, stageId = id, stageCustom = true;
+                    }
                     else
                     {
                         const std::string mid = wotm_stagemap::lower(id);
@@ -3300,9 +3308,15 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                             matchMap = mid;   // made active once the match is accepted
                         }
                         else if (found)
+                        {
                             std::fprintf(stderr, "[wotm] WOTM_MATCH: map \"%s\": base %s is not a stage\n", id.c_str(), found->map.base.c_str());
+                            stageLookup = wotm::matchstage::Lookup::BaseNotStage, stageId = id;
+                        }
                         else
+                        {
                             std::fprintf(stderr, "[wotm] WOTM_MATCH: stage \"%s\" not found in mods/\n", id.c_str());
+                            stageLookup = wotm::matchstage::Lookup::NotFound, stageId = id;
+                        }
                     }
                 }
                 else if (!atPrefix)
@@ -3347,6 +3361,10 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                 p = end == p ? nullptr : end;
                 break;
             }
+        }
+        {
+            const char *net = std::getenv("WOTM_NET");
+            wotm_sync::g_matchRefusal = wotm::matchstage::onlineRefusal(net && *net, stageLookup, stageId, stageCustom);
         }
         if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) >= 2 && std::atoi(pl) <= 16)   // past 8: pad AIs of a big fight
         {
