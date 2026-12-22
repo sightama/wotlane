@@ -67,4 +67,12 @@ function main() {
       `${col(p.worst.latMax, 17)} ${col(p.worst.wait, 7)} ${col(p.worst.gfps === Infinity ? null : p.worst.gfps, 4)} ${col(p.worst.frameMs, 10)} | ${col(p.waitTotal, 11)}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();
+function isMain() {
+  try {
+    return Boolean(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;   // argv[1] is no file (node -e, node -): imported, not run
+  }
+}
+
+if (isMain()) main();

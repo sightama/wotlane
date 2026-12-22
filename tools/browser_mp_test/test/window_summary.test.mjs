@@ -50,13 +50,14 @@ test('CRLF lines read as LF ones, and a first window with no gfps has none (not 
   const s = windowSummary('x src=client why=periodic frame=30 delay=1 wait_ms=5 player=Bo\r\n');
   assert.deepEqual(Object.keys(s), ['Bo']);
   assert.equal(s.Bo.first.gfps, null);
+  assert.equal(s.Bo.worst.gfps, Infinity);   // no gfps seen: no worst one either
 });
 
 test('the command line: runs through a symlinked path, merges a folder in name order, and with no folder prints the usage (exit 2)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'winsum-'));
   try {
     const link = join(dir, 'tools');
-    symlinkSync(here, link);
+    symlinkSync(here, link, 'junction');   // (a junction needs no rights on Windows; the type is ignored elsewhere)
     const logs = join(dir, 'diag');
     mkdirSync(logs);
     writeFileSync(join(logs, 'b.log'), 'x src=client player=Ana why=periodic frame=440 delay=3 wait_ms=120 wait_tot_ms=130 gfps=55\n');
