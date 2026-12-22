@@ -56,9 +56,9 @@
 #include "wotm_dropin.hpp"           // the state a late joiner gets, as what changed since the fight's first frame (wotm_dropin.inc)
 #include "wotm_promote.hpp"          // stream-first join promotion gate (wotm_dropin.inc)
 #include "wotm_repair.hpp"           // mid-fight desync repair watch and compressed first frame (wotm_dropin.inc)
-#include "wotm_seats.hpp"            // a world fight's seats 5 to 16 between the AI and a player (wotm_multi.inc)
-#include "wotm_padports.hpp"         // seats 9 to 16 borrow the input library's port 7 (wotm_multi.inc)
-#include "wotm_chasecam.hpp"         // seats 5 to 16 in the chase view (emitChaseHud)
+#include "wotm_seats.hpp"            // a world fight's seats 5 to 30 between the AI and a player (wotm_multi.inc)
+#include "wotm_padports.hpp"         // seats 9 to 30 borrow the input library's port 7 (wotm_multi.inc)
+#include "wotm_chasecam.hpp"         // seats 5 to 30 in the chase view (emitChaseHud)
 #ifdef __EMSCRIPTEN__
 #include "wotm_web.h"                 // browser: the tab is hidden (Away), a long network wait for the page to offer leaving (wotm_sync.inc)
 #endif
@@ -1310,7 +1310,7 @@ namespace
     }
 
 
-    void emitChaseHud(uint8_t *rdram);   // HUD for players 5..16 in the chase view, further below (next to the bars)
+    void emitChaseHud(uint8_t *rdram);   // HUD for players 5..30 in the chase view, further below (next to the bars)
     // 3 and 4 players at 60: the game turns on a "30 Hz mode" with 3+ players (Shell::Use30HzMode: m_numPlayers >= 3), and
     // Shell::BootInitGame calls timerInit(30), which sets the updateRate ceiling (D_006F8DD8) to 30: timerWaitForMinUpdateRate waits
     // one extra vsync on every frame that fit in 1 field. Here timerInit at that call site gets 60; the rest of the mode (the VRAM layout
@@ -2741,7 +2741,7 @@ namespace
             const int seat = wotm_multi::padSeat(k);
             if (seat != local && !((followed >> seat) & 1u))
                 continue;
-            if (const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * (4 + k)))
+            if (const uint32_t m = FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, 4u + uint32_t(k))))   // past slot 15 on the past-16 table
             {
                 wotmBarView(4 + k);
                 emitBars(rdram, m, box, kScale);
@@ -3347,10 +3347,15 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                 break;
             }
         }
-        if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) >= 2 && std::atoi(pl) <= 16)   // past 8: pad AIs of a big fight
+        // past 16 seats only on the past-16 tables: without them the game holds 12 AIs, and seats past them would have no monster
+        if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) > wotm::seats::maxSeats(wotm_bigfight::past16Requested()) &&
+                                                         std::atoi(pl) <= wotm_sync::kControllers)
+            std::fprintf(stderr, "[wotm] WOTM_PLAYERS=%d ignored: past 16 seats needs WOTM_PAST16=1 (128 MB)\n", std::atoi(pl));
+        if (const char *pl = std::getenv("WOTM_PLAYERS");
+            pl && std::atoi(pl) >= 2 && std::atoi(pl) <= std::min(wotm_sync::kControllers, wotm::seats::maxSeats(wotm_bigfight::past16Requested())))   // past 8: pad AIs
         {
             // a parked world fight's game has its starters as players (WOTM_NETPARK=<n>), the seats after them on the AIs' pads
-            g_matchPlayers = wotm::seats::envGamePlayers();   // at most the seats, at least the seats past the game's 12 AIs
+            g_matchPlayers = wotm::seats::envGamePlayers();   // at most the seats, at least the seats past the game's AIs (gameAiSeats)
             g_padAIs = std::atoi(pl) - g_matchPlayers;
         }
         if (const char *md = std::getenv("WOTM_MODE"))   // "<mode>[:<continues>]" (wotm_modes4.inc)

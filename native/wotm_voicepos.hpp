@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "wotm_bigfight.hpp"
 #include "wotm_interp.hpp"
 #include "wotm_matchresult.hpp"
 
@@ -16,7 +17,7 @@
 
 namespace wotm::voicepos
 {
-constexpr int kSlots = matchresult::kMaxSeats;   // monster slots, in MATCH seat order (players first): every seat of a world of 16
+constexpr int kSlots = matchresult::kMaxSeats;   // monster slots, in MATCH seat order (players first): every seat of a world
 constexpr uint32_t kCs = 0xC, kCsPos = 0x10;          // Monster: its _cs pointer; _cs: the world position (x, y, z)
 constexpr uint32_t kBodyHeight = 0xB4, kHeightAboveCog = 0xB8;   // Monster: its height is their sum (Monster::getHeight, ungrown)
 
@@ -77,7 +78,8 @@ template <class R> Frame read(const R &ram, const GameCamera &cam, int players =
     f.count = int(n < uint32_t(kSlots) ? n : uint32_t(kSlots));
     for (int i = 0; i < f.count; ++i)
     {
-        const uint32_t m = ram.u32(matchresult::kMonsters + 4 * uint32_t(seats::slotOfSeat(i, players))) & 0x1FFFFFFFu;
+        const uint32_t slot = uint32_t(seats::slotOfSeat(i, players));   // past slot 15 on the past-16 table (a big-map world)
+        const uint32_t m = ram.u32(bigfight::monsterEntryAddr(matchresult::kGame, slot)) & 0x1FFFFFFFu;
         if (!m || !ram.ok(m + kCs))
             continue;
         if (ram.ok(m + kHeightAboveCog))
