@@ -47,3 +47,18 @@ test('judgeJoin: a view that must be refused passes only on the refusal; one tha
   assert.deepEqual(judgeJoin('joined', { ...joined, consoleErrors: { count: 2, first: ['TypeError: x (http://h/a.js)'] } }),
     { ok: false, why: 'first frame 6.2 s, thin 59.8 fps (min 57); 2 console error(s), first: TypeError: x (http://h/a.js)' });
 });
+
+test('judgeJoin: a joined phone fails once it ran its own game (promoted, or a game frame rate), desynced or was taken out', async () => {
+  const { judgeJoin } = await import('../lib/bigmap.mjs');
+  const joined = { firstFrameS: 6.2, seatFps: { thin: 30, thinMin: 28.5, game: null }, consoleErrors: { count: 0, first: [] },
+    events: { promoted: 0, demoted: 0, desync: 0, repaired: 0, takenOut: 0 } };
+  assert.equal(judgeJoin('joined', joined).ok, true);
+  assert.deepEqual(judgeJoin('joined', { ...joined, events: { ...joined.events, promoted: 1 } }),
+    { ok: false, why: 'first frame 6.2 s, thin 30 fps (min 28.5), but it left the stream for its own game (promoted 1, game 0 fps)' });
+  assert.deepEqual(judgeJoin('joined', { ...joined, seatFps: { ...joined.seatFps, game: 29.7 } }),
+    { ok: false, why: 'first frame 6.2 s, thin 30 fps (min 28.5), but it left the stream for its own game (promoted 0, game 29.7 fps)' });
+  assert.deepEqual(judgeJoin('joined', { ...joined, events: { ...joined.events, desync: 2 } }),
+    { ok: false, why: 'first frame 6.2 s, thin 30 fps (min 28.5), but the server saw 2 desync(s)' });
+  assert.deepEqual(judgeJoin('joined', { ...joined, events: { ...joined.events, takenOut: 1 } }),
+    { ok: false, why: 'first frame 6.2 s, thin 30 fps (min 28.5), but the server took it out' });
+});
