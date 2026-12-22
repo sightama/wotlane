@@ -253,8 +253,10 @@ window.wotmWorldNewerPage = (text) => {
 // the reloaded page of a player the rotation moved: the same name and monster in the world again (a watcher as a watcher); the world is
 // still emptying for a moment, so a refusal is tried again a few times
 let rejoinAttempt = 0;   // a click of the player's own (byHand) moves it on: the automatic rejoin of an earlier number stops
-// a Join or Watch click of the player's own: the automatic rejoin tries no more, and the click's lines carry no update note
-const byHand = (choose) => () => { rejoinAttempt++; note.end(); return choose(); };
+// a choice of the player's own (a Join or Watch click, a typed WRLD code, a private lobby): the automatic rejoin tries no more, even
+// when the choice fails, and the choice's lines carry no update note
+function endRejoin() { rejoinAttempt++; note.end(); }
+const byHand = (choose) => () => { endRejoin(); return choose(); };
 async function rejoinWorld(who) {
   const attempt = ++rejoinAttempt;
   for (let tries = 1; ; tries++) {
@@ -661,7 +663,7 @@ async function hostOrJoin(join) {
   myMonster = monster;
   remember('monster', monster);
   const code = $('joinCode').value.trim().toUpperCase();
-  if (join && code === WORLD_CODE) return joinWorld();
+  if (join && code === WORLD_CODE) return byHand(joinWorld)();
   if (join && !/^[A-Z2-9]{4}$/.test(code)) return say('The code has 4 characters (letters and digits).');
   say(join ? 'Joining' : 'Creating a lobby');
   const saved = join ? peekRejoin(tabStorage(), Date.now()) : null;
@@ -770,7 +772,7 @@ function reloadForWorldBuild(message, watch) {
 // with the Host/Join choice back and the server's reason on the panel, when it fails
 let lastEnterError = '';   // the server's reason the last enterLobby failed (rejoinWorld decides on a retry from it)
 async function enterLobby(enter, rematch = false, joinCode = '', world = false) {
-  if (!world) note.end();   // a private lobby chosen during a world rejoin's wait: the update note is the world's only
+  if (!world) endRejoin();   // a private lobby chosen during a world rejoin's wait
   pings = {};
   healths = {};
   $('chatLog').replaceChildren();

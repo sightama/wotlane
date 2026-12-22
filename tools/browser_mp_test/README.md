@@ -128,17 +128,20 @@ whole set from the script instead, and reports the storage quota and what `persi
 
 ## A tab left open across a deploy (a web dist before a release)
 
-`node tools/browser_mp_test/world_build_reload.mjs --site <web_dist> --data <runtime>/web_data [--browser firefox]` serves the dist twice:
-- once with a copy under `b/<old page>/` whose `version.json` names another simulation id (a tab left open on the last release);
-- once with that id at the root (the server moved, the site's page not yet).
+`node tools/browser_mp_test/world_build_reload.mjs --site <web_dist> --data <runtime>/web_data [--browser firefox]` lays the dist out as
+the live site is (`deploy_web.sh`): its `entry.html` at `/`, sending the browser on to the build under `b/<page id>/`. Two sites:
+- the new one, whose `/` goes to the dist's build, plus a copy at `b/<old page>/` whose `version.json` names another simulation id
+  (a tab left open on the last release);
+- a stale one, whose `/` goes to that old build (the server moved, the site's page not yet).
 
 A local `wotm_server --world` is pinned to the dist's id. The run checks the page's own reload for the world's build refusal (`web/builds.js` `worldBuildReload`):
-- a player and a watcher on the old page come back after one reload onto the root page, with the same name and choice;
+- a player and a watcher on the old page come back after one reload, onto `/` and on to the new build, with the same name and choice;
 - the waiting card says "The game was updated.";
 - the page's settings are untouched;
 - on the stale site the page reloads once, then the refusal's own sentence stays.
 
-Headless and muted; run it under heavy-run.
+It fails at once when its server or a web server does not come up, and stops them on Ctrl-C or SIGTERM. Headless and muted; run it
+under heavy-run.
 
 ## Fight screenshot (a web dist before a deploy)
 

@@ -107,15 +107,18 @@ test('a reloaded page leads its join, its waiting card and its fight start with 
   assert.match(front, /say\(note\.joining\('Joining the world as a watcher'\)\);/);
   assert.match(front, /if \(note\.on && !front\.hidden\) say\(note\.shown\(''\)\);/);
   assert.match(front, /leaveFront\(note\.shown\(watch \? 'Watching the fight\.\.\.' : 'Starting match\.\.\.'\)\);/);
-  assert.equal((front.match(/note\.end\(\);/g) ?? []).length, 4);   // both of rejoinWorld's ways out without the world, a private lobby, a hand click
+  assert.equal((front.match(/note\.end\(\);/g) ?? []).length, 3);   // both of rejoinWorld's ways out without the world, and endRejoin
   // a private lobby chosen during a retry's wait (host, join, its rejoin) ends the note before it connects: its lines are plain
   const enterLobbyText = front.slice(front.indexOf('async function enterLobby('), front.indexOf('function tabStorage('));
-  assert.ok(enterLobbyText.indexOf('if (!world) note.end();') >= 0 &&
-    enterLobbyText.indexOf('if (!world) note.end();') < enterLobbyText.indexOf('await enter(lobby)'));
+  assert.ok(enterLobbyText.indexOf('if (!world) endRejoin();') >= 0 &&
+    enterLobbyText.indexOf('if (!world) endRejoin();') < enterLobbyText.indexOf('await enter(lobby)'));
+  // ...and so does a typed WRLD code: every choice of the player's own stops the automatic rejoin (no try after a failed choice)
+  assert.match(front, /if \(join && code === WORLD_CODE\) return byHand\(joinWorld\)\(\);/);
+  assert.match(front, /function endRejoin\(\) \{ rejoinAttempt\+\+; note\.end\(\); \}/);
   // a Join or Watch click of the player's own during a retry's wait ends the automatic rejoin: no further try writes over its
   // result, and its lines carry no update note
   assert.match(front, /\$\('joinWorld'\)\.addEventListener\('click', byHand\(joinWorld\)\);/);
-  assert.match(front, /const byHand = \(choose\) => \(\) => \{ rejoinAttempt\+\+; note\.end\(\); return choose\(\); \};/);
+  assert.match(front, /const byHand = \(choose\) => \(\) => \{ endRejoin\(\); return choose\(\); \};/);
   assert.match(front, /const attempt = \+\+rejoinAttempt;/);
   assert.match(front, /if \(attempt !== rejoinAttempt \|\| front\.hidden \|\| lobby \|\| entering\) return note\.end\(\);/);
   // a refusal with no retry ends the note at once, not after the retry's wait (a click meanwhile would show it again)
@@ -163,7 +166,7 @@ test('the world is never remembered as a lobby to come back to', () => {
 });
 
 test('a typed or listed WRLD code takes the world path, not the plain lobby view', () => {
-  assert.match(front, /if \(join && code === WORLD_CODE\) return joinWorld\(\);/);
+  assert.match(front, /if \(join && code === WORLD_CODE\) return byHand\(joinWorld\)\(\);/);
 });
 
 test('the first WORLD line after the join is kept for the card, which shows it as soon as it opens', () => {

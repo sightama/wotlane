@@ -2,7 +2,8 @@
 // ABOUTME: Release check for a tab left open across a deploy: a page of an older build joins or watches the world, is refused as another
 // ABOUTME: build, reloads once onto the site's current page and comes back with its name and choice; a server-first deploy does not loop.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
@@ -11,12 +12,14 @@ import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from '.
 const USAGE = `Usage: node tools/browser_mp_test/world_build_reload.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
   --browser chromium|firefox   the pages' browser (default chromium)
   --out <dir>                  logs and results.json (default: a temporary folder)
-What runs: a local wotm_server --world pinned to the site's simulation id, waiting (no fight starts), and two copies of the site:
-  "new": the site at its root, plus b/<old page>/ whose version.json names another simulation id (a tab left open on the last release);
-  "stale": the site whose root page names that other id too (the server moved, the site's page not yet).
+What runs: a local wotm_server --world pinned to the site's simulation id, waiting (no fight starts), and two sites laid out as the
+live one is (deploy_web.sh): the dist's entry.html at /, which sends the browser on to b/<page id>/, the build:
+  "new": / goes to the dist's build at b/<its page id>/; b/<old page>/ is the same build whose version.json names another simulation
+         id (a tab left open on the last release);
+  "stale": / goes to b/<old page>/ (the server moved, the site's page not yet).
 Checks, headless and muted:
-  1. a player on the old page clicks Join global world: one reload onto the root page, back in the world with the same name and monster,
-     the line "The game was updated." on the waiting card, and the page's settings (localStorage) as they were;
+  1. a player on the old page clicks Join global world: one reload onto /, which goes on to the new build, back in the world with the
+     same name and monster, the line "The game was updated." on the waiting card, and the page's settings (localStorage) as they were;
   2. a watcher on the old page clicks Watch: the same, back as a watcher;
   3. on the stale site, Join global world: one reload only, then the refusal's own sentence stays on screen.
 Exit code 0 when every check passed. Run it under heavy-run.`;
@@ -37,24 +40,31 @@ mkdirSync(work, { recursive: true });
 
 const site = resolve(v.site);   // the links' targets: a relative one would resolve from the link's own folder
 const version = JSON.parse(readFileSync(join(site, 'version.json'), 'utf8'));
-const sim = version.sim;
-if (!/^wl-[0-9a-f]{16}$/.test(sim ?? '')) { console.error(`no simulation id in ${site}/version.json`); process.exit(2); }
+const { sim, page } = version;
+if (!/^wl-[0-9a-f]{16}$/.test(sim ?? '') || !/^wl-[0-9a-f]{16}$/.test(page ?? '')) { console.error(`no simulation or page id in ${site}/version.json`); process.exit(2); }
+const entry = join(site, 'entry.html');
+if (!existsSync(entry)) { console.error(`no ${entry}: the site's entry page (sh tools/build_web.sh writes it)`); process.exit(2); }
 const oldSim = sim === 'wl-0000000000000a11' ? 'wl-0000000000000a12' : 'wl-0000000000000a11';
 const oldPage = 'wl-00000000000001d0';
 
-// a folder (made anew: a second run with the same --out starts clean) whose entries link to the site's, but for version.json, which
-// names `simId`, and b/ (the site's kept builds, which the check never reads); `extra(dir)` adds entries of its own. serve_web.py
-// serves links that lead outside its --site
-function siteCopy(dir, simId, extra = () => {}) {
+// a build folder: its entries link to the dist's (serve_web.py serves links that lead outside its --site), but for version.json, which
+// names `simId` and `pageId`; not the dist's entry page or kept builds (b/)
+function buildAt(dir, simId, pageId) {
+  mkdirSync(dir, { recursive: true });
+  for (const e of readdirSync(site)) if (!['version.json', 'entry.html', 'b'].includes(e)) symlinkSync(join(site, e), join(dir, e));
+  writeFileSync(join(dir, 'version.json'), JSON.stringify({ ...version, sim: simId, page: pageId }));
+}
+// a site as deploy_web.sh lays it out (made anew: a second run with the same --out starts clean): the entry page at /, sending the
+// browser on to b/`current`/, and the builds `builds` ({page: sim}) under b/
+function siteAt(dir, current, builds) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  for (const e of readdirSync(site)) if (e !== 'version.json' && e !== 'b') symlinkSync(join(site, e), join(dir, e));
-  writeFileSync(join(dir, 'version.json'), JSON.stringify({ ...version, sim: simId }));
-  extra(dir);
+  writeFileSync(join(dir, 'index.html'), readFileSync(entry, 'utf8').replaceAll(`b/${page}/`, `b/${current}/`));
+  for (const [p, s] of Object.entries(builds)) buildAt(join(dir, 'b', p), s, p);
   return dir;
 }
-const newSite = siteCopy(join(work, 'site-new'), sim, (dir) => siteCopy(join(dir, 'b', oldPage), oldSim));
-const staleSite = siteCopy(join(work, 'site-stale'), oldSim);
+const newSite = siteAt(join(work, 'site-new'), page, { [page]: sim, [oldPage]: oldSim });
+const staleSite = siteAt(join(work, 'site-stale'), oldPage, { [oldPage]: oldSim });
 
 const [tcp, ws, webNew, webStale] = [await freePort(), await freePort(), await freePort(), await freePort()];
 const serverLogPath = join(work, 'servers.log');
@@ -67,7 +77,14 @@ const children = [
 ];
 const stop = () => children.forEach((c) => c.kill());
 process.on('exit', stop);
+for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.on(sig, () => { stop(); process.exit(code); });   // no orphans
 const serverLog = () => readFileSync(serverLogPath, 'utf8');
+// up within 20 s, or the run fails saying which: a web server answering `url`, or wotm_server alive and listening on its WebSocket port
+async function upOrFail(what, probe) {
+  for (let i = 0; i < 100; i++) { if (await probe().catch(() => false)) return; await sleep(200); }
+  throw new Error(`${what} did not come up (log: ${serverLogPath})`);
+}
+const listening = (port) => new Promise((res) => { const c = connect(port, '127.0.0.1', () => { c.end(); res(true); }); c.on('error', () => res(false)); });
 
 // a page at `path` of the site on `web`, with the server's address; its main-frame loads are counted (the first one included)
 async function openPage(browser, web, path, name) {
@@ -94,8 +111,9 @@ async function until(what, fn, ms) {
 
 const browsers = [];
 try {
-  for (const web of [webNew, webStale])
-    for (let i = 0; i < 100; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/version.json`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
+  await upOrFail('wotm_server', async () => children[0].exitCode === null && await listening(ws));
+  await upOrFail('the new site\'s web server', async () => (await fetch(`http://127.0.0.1:${webNew}/b/${page}/version.json`)).ok);
+  await upOrFail('the stale site\'s web server', async () => (await fetch(`http://127.0.0.1:${webStale}/b/${oldPage}/version.json`)).ok);
   const pw = await loadPlaywright();
   const browser = v.browser === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: 'chromium', unlockFrames: true }))[0];
   browsers.push(browser);
@@ -109,7 +127,8 @@ try {
   await ola.page.click('#joinWorld');
   const back = await until('Ola back in the world', () => /lobby WRLD: Ola joined \(monster 3\)/.test(serverLog()), 60000);
   check('a player on an old page is back in the world as itself after the refusal (same name, same monster)', back);
-  check('one reload, onto the site\'s current page', ola.loads.length === 2 && ola.loads[1] === '/', ola.loads.join(' -> '));
+  const ontoNew = (loads) => loads.length === 3 && loads[1] === '/' && loads[2] === `/b/${page}/`;   // the old page, /, the new build
+  check('one reload, onto / and on to the new build', ontoNew(ola.loads), ola.loads.join(' -> '));
   // the waiting card itself (not the server's log line, which comes before the page shows the card), with the line alone on it
   const card = await until('the waiting card with the update line', () => ola.page.evaluate(() => !document.getElementById('inLobby').hidden &&
     document.getElementById('codeLabel').textContent === 'Global world' &&
@@ -124,14 +143,16 @@ try {
   await wes.page.locator('#watchWorld:not([hidden])').waitFor({ timeout: 30000 });
   await wes.page.click('#watchWorld');
   const watching = await until('Wes back as a watcher', () => /lobby WRLD: Wes joined \(watching\)/.test(serverLog()), 60000);
-  check('a watcher on an old page comes back as a watcher', watching && wes.loads.length === 2 && wes.loads[1] === '/', wes.loads.join(' -> '));
+  check('a watcher on an old page comes back as a watcher', watching && ontoNew(wes.loads), wes.loads.join(' -> '));
 
   // 3. the server moved, the site's page not yet: one reload, then the refusal stays
   const sam = await openPage(browser, webStale, '/', 'Sam');
   await sam.page.click('#joinWorld');
-  await until('the refusal after the reload', async () => sam.loads.length >= 2 && /different version of the game/.test(await frontMsg(sam.page)), 60000);
+  // /, the old build, then the one reload: / and the old build again
+  const once = (loads) => loads.length === 4 && loads[0] === '/' && loads[2] === '/' && loads[1] === `/b/${oldPage}/` && loads[3] === `/b/${oldPage}/`;
+  await until('the refusal after the reload', async () => sam.loads.length >= 4 && /different version of the game/.test(await frontMsg(sam.page)), 60000);
   await sleep(5000);   // time for a second reload, which must not come
-  check('a server-first deploy: one reload, then the refusal\'s own sentence stays', sam.loads.length === 2 &&
+  check('a server-first deploy: one reload, then the refusal\'s own sentence stays', once(sam.loads) &&
     /The world runs a different version of the game\. Reload the page and try again\./.test(await frontMsg(sam.page)) &&
     !/lobby WRLD: Sam joined/.test(serverLog()), `${sam.loads.join(' -> ')}: ${await frontMsg(sam.page)}`);
 
