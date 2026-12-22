@@ -115,3 +115,9 @@ test('--fill: the load bots leave places for N1, C1 and F1, start the fight in t
   for (const bad of [-5, 2.5, Number.NaN])
     assert.match(plan(bad, { bigSeats: 20 }).error, /whole number/);
 });
+
+test('no per-thread numbers without a positive frame count or with a time ps could not read', () => {
+  for (const frames of [0, -30, NaN, Infinity]) assert.equal(threadMsPerFrame([10, 2], [10.6, 2.3], frames), null);
+  assert.equal(threadMsPerFrame([10, NaN], [10.6, 2.3], 30), null);
+  assert.equal(threadMsPerFrame([10, 2], [10.6, NaN], 30), null);
+});

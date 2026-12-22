@@ -65,9 +65,11 @@ export function past16FightMonsters(seats, asked) {
 
 // Each thread's CPU over a window, in ms per frame of `frames`, busiest first, from two lists of its threads' CPU times in seconds as
 // ps -M gives them (by position: no thread ids). null when the threads changed in the window: a different count, or a time that went
-// down (one thread ended and another started), since then positions no longer name the same threads
+// down (one thread ended and another started), since then positions no longer name the same threads; also null with no positive
+// frame count or a time that is not a number (a ps line it could not read)
 export function threadMsPerFrame(before, after, frames) {
-  if (!after.length || before.length !== after.length || after.some((t, i) => t < before[i])) return null;
+  if (!(Number.isFinite(frames) && frames > 0) || !after.length || before.length !== after.length ||
+    after.some((t, i) => !Number.isFinite(t) || !Number.isFinite(before[i]) || t < before[i])) return null;
   return after.map((t, i) => Math.round(((t - before[i]) * 1000 / frames) * 100) / 100).sort((a, b) => b - a);
 }
 
