@@ -2051,6 +2051,10 @@ namespace
         CHECK(st::maxSeats(false) == 16 && st::maxSeats(true) == 30);
         CHECK(st::maxSeats(false) - st::fightGamePlayers(st::maxSeats(false), 4) <= st::gameAiSeats(st::maxSeats(false)));
         CHECK(st::maxSeats(true) - st::fightGamePlayers(st::maxSeats(true), 4) <= st::gameAiSeats(st::maxSeats(true)));
+        // the game players from the environment: WOTM_PLAYERS past 16 counts only on the past-16 tables (else the game ignores it, as the
+        // runtime does: wotm_overrides.cpp), so the slots every reader of the seats computes match the game's
+        CHECK(st::gamePlayersOf("30", "1", true) == 4 && st::gamePlayersOf("30", "1", false) == 1);
+        CHECK(st::gamePlayersOf("20", "2", true) == 2 && st::gamePlayersOf("16", "1", false) == 4 && st::gamePlayersOf(nullptr, "2", false) == 2);
     }
 
     // a spectator never follows a parked seat (it would see the place far below the stage): one it picks or follows that parks moves
@@ -14855,6 +14859,7 @@ TEST(hudedge_bar_view_reaches_seats_9_to_30)
     CHECK(wotm::hudedge::barView(30) == 29);
     CHECK(wotm::hudedge::barView(4 + wotm::chasecam::kSeats - 1) == 4 + wotm::chasecam::kSeats - 1);
     CHECK(wotm::hudedge::barView(wotm_netstatus::localViewOf("16")) == wotm_netstatus::localViewOf("16"));
+    CHECK(wotm::hudedge::barView(wotm_netstatus::localViewOf("30")) == wotm_netstatus::localViewOf("30"));
 }
 
 // a line clears only while it is still the one the caller set: another's (a stream-first "catching up") stays
@@ -14869,7 +14874,7 @@ TEST(netstatus_clears_a_message_only_while_it_is_that_one)
     wotm_netstatus::setMessage("");
 }
 
-TEST(netstatus_local_view_reaches_seats_9_to_16)
+TEST(netstatus_local_view_reaches_seats_9_to_30)
 {
     CHECK(wotm_netstatus::localViewOf(nullptr) == -1);
     CHECK(wotm_netstatus::localViewOf("0") == -1);
@@ -14877,7 +14882,9 @@ TEST(netstatus_local_view_reaches_seats_9_to_16)
     CHECK(wotm_netstatus::localViewOf("8") == 7);
     CHECK(wotm_netstatus::localViewOf("9") == 8);     // seat 9: the chase camera on m_monsters[8]
     CHECK(wotm_netstatus::localViewOf("16") == 15);
-    CHECK(wotm_netstatus::localViewOf("17") == -1);
+    CHECK(wotm_netstatus::localViewOf("17") == 16);   // a big-map world's seats past 16 (WOTM_LOCALPLAYER from its MATCH)
+    CHECK(wotm_netstatus::localViewOf("30") == 29);
+    CHECK(wotm_netstatus::localViewOf("31") == -1);
 }
 
 TEST(padports_seats_and_ports)
