@@ -157,7 +157,7 @@ inline bool seatHud(int view)
     const int seat = wotm::seats::seatOfSlot(view, wotm::seats::envGamePlayers());
     return view >= 1 && view < 4 && seat >= 0 && ((g_seats >> seat) & 1u) && wotm_live::localView() >= 0;
 }
-// The pad seats (AI k 0 to 11, the game's slot 4 + k) have no game view: a followed one's frame is the chase camera's, which the capture
+// The pad seats (AI k 0 to 25, the game's slot 4 + k) have no game view: a followed one's frame is the chase camera's, which the capture
 // draws for it into g_chase
 inline bool chaseWanted(int k)
 {
@@ -389,7 +389,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     mark(Sections::kShadows, s.shadows.size());
     // the fades, and the enemy bars of the copy's own view: its game builds bars for each of its views, and a thin spectator draws
     // one (in a frame of a shared view, as the present picks them)
-    // (a chase seat's HUD block, bars 4 to 15, only in that seat's own frame)
+    // (a chase seat's HUD block, bars 4 to 29, only in that seat's own frame)
     auto drawn = [&](const wotm::ScreenRect &r) {
         return r.barView < 0 || r.barView == view || (r.barView < 4 && (view < 0 || !s.vctx.shared()));
     };
@@ -1154,7 +1154,7 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
 
 // WOTM_THIN=1 (MATCH thin=1): this game only draws the server copy's frames. It loads the fight's level as a spectator does, then at
 // the fight's first frame boundary (wotm_overrides.cpp) stops its game here and publishes each frame that arrives, until the match ends
-// the seats a thin spectator follows on this copy (wotm_overrides.cpp: the chase HUD of seats 5 to 16)
+// the seats a thin spectator follows on this copy (wotm_overrides.cpp: the chase HUD of seats 5 to 30)
 uint32_t wotmThinSeats() { return wotm_thin::g_seats; }
 
 // the copy's match stops (wotm_sync.inc netFail, before the process ends without its statics): the frames handed to the recording

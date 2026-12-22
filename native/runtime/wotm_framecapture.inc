@@ -668,7 +668,7 @@ static wotm::Scene &captureScene(int view = 0)
     static wotm::Scene cap[kMaxViews];   // collection only (RAM -> items); textures and meshes stay with the present's Scene
     return cap[std::clamp(view, 0, kMaxViews - 1)];
 }
-// Players 5..16 on their own PC (localView 4..15): the game has 4 cameras and they are simulation state, so their view is a native
+// Players 5..30 on their own PC (localView 4..29): the game has 4 cameras and they are simulation state, so their view is a native
 // chase camera, drawing only: behind the monster (forward = row 1 of the _cs matrix, on the ground plane) and well above it, looking at
 // 60 above it (~55 degrees down; the game's camera follows at 300..450). The game's cameras are not queried (a guest call during capture
 // would risk determinism); the eye stays out of buildings by reading their collision volumes from RAM, the same BSPs the game tests
@@ -679,7 +679,7 @@ static wotm::Scene &captureScene(int view = 0)
 // screen, plus what is within reach of its eye around the monster (the buildings the next frame's pull-in tests).
 constexpr float kChaseBack = 260.f, kChaseUp = 380.f, kChaseMargin = 25.f, kChaseWallMargin = 5.f, kChaseMinDist = 150.f;
 constexpr float kChaseCullFovy = 1.2f, kChaseCullAspect = 2.4f, kChaseReachMargin = 200.f;
-// A chase camera's state, one per seat 5 to 16 (k 0 to 11): where it is and looks, the stage its buildings were met in, how far from the
+// A chase camera's state, one per seat 5 to 30 (k 0 to 25): where it is and looks, the stage its buildings were met in, how far from the
 // monster its eye may look for buildings (the eye's and the wanted eye's distance plus a margin for a frame's moves), and since the last
 // [chase] line the frames its eye was pulled in and its time in the building queries (sum and worst). A seat no longer drawn starts over
 struct ChaseCam
@@ -691,13 +691,13 @@ struct ChaseCam
     double avoidUs = 0, avoidWorstUs = 0;
 };
 static ChaseCam g_chaseCam[wotm::chasecam::kSeats];
-// one per seat 5 to 16 (k 0 to 11): a local player's, or a seat thin spectators follow on the server's copy (wotm_thin.inc)
+// one per seat 5 to 30 (k 0 to 25): a local player's, or a seat thin spectators follow on the server's copy (wotm_thin.inc)
 static wotm::Scene &chaseScene(int k)
 {
     static wotm::Scene s[wotm::chasecam::kSeats];   // collection only, like captureScene
     return s[std::clamp(k, 0, wotm::chasecam::kSeats - 1)];
 }
-// The threads that collect the chase seats thin spectators follow, beside the game's thread (WOTM_CHASE_THREADS, 0 to 11; default
+// The threads that collect the chase seats thin spectators follow, beside the game's thread (WOTM_CHASE_THREADS, 0 to 25; default
 // wotm::ParallelFor::defaultThreads: on the headless server's copy with more than 2 cores, one fewer than the cores, at most 4; elsewhere
 // none, every seat on the game's thread). The chase scenes are made first, so they outlive the pool's threads at exit
 static wotm::ParallelFor &chasePool()
@@ -952,9 +952,9 @@ static void wotmCollectFrame(const uint8_t *rdram)
     // running (snapshot count with live data = the packet terminator read as a particle; 09_magmo_impacto.md)
     // split screen and quadrants: each view's matrix in the previous particleDraw (viewPrevMat already has this frame's; the earlier one
     // is kept here)
-    // players 5..16: the whole scene (without the game views' culling) with the chase camera; its particles go into the shadow copy
+    // players 5..30: the whole scene (without the game views' culling) with the chase camera; its particles go into the shadow copy
     // and project with view 0's matrix swapped for the chase camera's (Snapshot::fxCam, Scene::aimFxRam)
-    // (a local player's of seat 5 to 16, and on the server's copy every such seat a thin spectator follows: wotm_thin::g_chase)
+    // (a local player's of seat 5 to 30, and on the server's copy every such seat a thin spectator follows: wotm_thin::g_chase)
     // Each chase seat's camera, collection and snapshot read guest RAM and touch only that seat's scene and camera, so the seats thin
     // spectators follow are collected on the chase pool's threads (WOTM_CHASE_THREADS) while this thread waits: the game does not run
     // meanwhile. The local player's seat stays on this thread (its snapshot publishes the page's result and voice cells, which only
@@ -964,7 +964,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
     ChaseOut chaseOut[wotm::chasecam::kSeats];
     const auto collectChase = [&](int k) {
         const auto chaseAt = std::chrono::steady_clock::now();   // a followed seat's costs the copy this (wotm_thin::chaseDrawn)
-        const uint32_t m = ram.u32(wotm::bigfight::monsterEntryAddr(wotm::sym::shellGame, uint32_t(4 + k)));   // TheGame::m_monsters[4 + k]
+        const uint32_t m = wotm_thin::seatMonster(ram, 4 + k);   // TheGame::m_monsters[4 + k], past slot 15 on the past-16 table
         if (ram.ok(m, 0x100))
         {
             wotm::Scene &cc = wotm_live::chaseScene(k);
@@ -1019,7 +1019,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
             continue;
         if (std::shared_ptr<wotm::Snapshot> &ch = chaseOut[k].ch)
         {
-            const uint32_t m = ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(4 + k));
+            const uint32_t m = wotm_thin::seatMonster(ram, 4 + k);
             wotm::Scene &cc = wotm_live::chaseScene(k);
             if (!multi)
                 fxAll = sn.fx;

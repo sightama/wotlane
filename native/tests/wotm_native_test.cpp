@@ -2043,6 +2043,16 @@ namespace
         CHECK(inRange && wotm::chasecam::kSeats == 26);
     }
 
+    // seats past 16 need the past-16 tables (WOTM_PAST16=1, 128 MB): without them the game holds 12 AIs, so WOTM_PLAYERS past 16 is
+    // refused rather than putting pad seats on AI slots the fight has not formed
+    TEST(seat_players_past_16_only_with_the_past_16_tables)
+    {
+        namespace st = wotm::seats;
+        CHECK(st::maxSeats(false) == 16 && st::maxSeats(true) == 30);
+        CHECK(st::maxSeats(false) - st::fightGamePlayers(st::maxSeats(false), 4) <= st::gameAiSeats(st::maxSeats(false)));
+        CHECK(st::maxSeats(true) - st::fightGamePlayers(st::maxSeats(true), 4) <= st::gameAiSeats(st::maxSeats(true)));
+    }
+
     // a spectator never follows a parked seat (it would see the place far below the stage): one it picks or follows that parks moves
     // to the first seat not parked, and Tab skips the parked ones
     TEST(seat_a_spectator_follows_only_seats_not_parked)
@@ -14832,14 +14842,18 @@ TEST(padports_two_seats_keep_their_own_latch_through_port_7)
     CHECK(rd32v(ram, pp::kLatch + 4 * pp::kPort) == 7u);
 }
 
-// seats 9 to 16 on their own PC: their chase view's bars carry views 8 to 15, the local view they are drawn for (Scene's mine())
-TEST(hudedge_bar_view_reaches_seats_9_to_16)
+// seats 9 to 30 on their own PC, or followed on the server's copy: their chase view's bars carry views 8 to 29, the view they are
+// drawn for (Scene's mine(), and the thin frame that takes a seat's bars by barView == its slot)
+TEST(hudedge_bar_view_reaches_seats_9_to_30)
 {
     CHECK(wotm::hudedge::barView(-3) == 0);
     CHECK(wotm::hudedge::barView(7) == 7);
     CHECK(wotm::hudedge::barView(8) == 8);
     CHECK(wotm::hudedge::barView(15) == 15);
-    CHECK(wotm::hudedge::barView(16) == 15);
+    CHECK(wotm::hudedge::barView(16) == 16);   // seat 17: its own, not seat 16's
+    CHECK(wotm::hudedge::barView(29) == 29);   // seat 30
+    CHECK(wotm::hudedge::barView(30) == 29);
+    CHECK(wotm::hudedge::barView(4 + wotm::chasecam::kSeats - 1) == 4 + wotm::chasecam::kSeats - 1);
     CHECK(wotm::hudedge::barView(wotm_netstatus::localViewOf("16")) == wotm_netstatus::localViewOf("16"));
 }
 

@@ -107,7 +107,7 @@ inline void publish(const Result &r)
 }
 
 // Kills and deaths of the first kMaxSeats monster slots (`n` slots in the arrays; the global world's fight book): cell kKdTracked is the
-// number of slots the fight counts (1 to kMaxSeats; more than the score's fighters when players 5 to 16 are pad-driven AIs), the deaths
+// number of slots the fight counts (1 to kMaxSeats; more than the score's fighters when players 5 to 30 are pad-driven AIs), the deaths
 // follow from kKdDeaths and the kills from kKdKills. Not counting: 0 everywhere. Written by the game's thread when a death is counted (not
 // by the drawing: the numbers are the fight's, the same on every PC).
 inline void publishKillsAndDeaths(bool tracked, const int *kills, const int *deaths, int n)

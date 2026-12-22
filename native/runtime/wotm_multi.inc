@@ -63,7 +63,7 @@ namespace wotm_multi
     uint32_t g_padInitMonster = 0;   // aiInit in progress for a player AI: Monster::init stores the special weapon it gave
     uint8_t g_padInitSpecial = 0;
 
-    // the seat (from 0) whose pad drives player AI k: the seats after the game's players (seats 5 to 16, or a parked fight's from its
+    // the seat (from 0) whose pad drives player AI k: the seats after the game's players (seats 5 to 30, or a parked fight's from its
     // starters on: wotm::seats::slotOfSeat)
     int padSeat(int k) { return g_matchPlayers + k; }
 
@@ -76,7 +76,7 @@ namespace wotm_multi
         return k < static_cast<uint32_t>(g_padAIs) && FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, 4 + k)) == m ? static_cast<int>(k) : -1;
     }
 
-    // A world fight (WOTM_NETBOTS, wotm_dropin.inc): the pad seats (5 to 16, or a parked fight's: padSeat) change hands between the game's AI and a player at a frame. Each
+    // A world fight (WOTM_NETBOTS, wotm_dropin.inc): the pad seats (5 to 30, or a parked fight's: padSeat) change hands between the game's AI and a player at a frame. Each
     // frame, a seat's Ai::updateInputs follows the bot mark of the seat's input for that frame (the server's bot inputs carry it, a
     // player's never do): the AI's own updateInputs while it does, the pad's otherwise, and the AI-only damage factor goes with it
     // (native/wotm_seats.hpp). Every PC reads the same inputs, so every PC switches the seat at the same frame. The seats are host
@@ -105,7 +105,7 @@ namespace wotm_multi
 
     wotm::rollback::Piece seatsPiece() { return wotm::rollback::memoryPiece("seats 5 to 30: AI or player", g_seats, sizeof g_seats); }
 
-    // Proof that the pad reaches the monster (tools/net_check.ps1): from the first non-neutral input of each player 5..16, how far the
+    // Proof that the pad reaches the monster (tools/net_check.ps1): from the first non-neutral input of each player 5..30, how far the
     // monster moved 2 s of game time (g_frame) later
     struct PadMove
     {
@@ -147,7 +147,7 @@ namespace wotm_multi
                      std::sqrt(dx * dx + dy * dy + dz * dz), g - pm.startFrame, padSeat(k) + 1);
     }
 
-    // ---- Seats 9 to 16: the input library has 8 ports (native/wotm_padports.hpp). Their loadPadInputs borrows port 7: the seat's own
+    // ---- Seats 9 to 30: the input library has 8 ports (native/wotm_padports.hpp). Their loadPadInputs borrows port 7: the seat's own
     // words in, the seat's pad data written by the runtime's scePadRead stub for port 7's controller with the seat's input as the
     // override, loadPadInputs(pad, 7) run to its end, the seat's words kept and port 7's put back. Every PC does it at the same point
     // of the frame. The seats' words are host state in the rollback snapshot (padPortsPiece).
@@ -172,7 +172,7 @@ namespace wotm_multi
 
     wotm::rollback::Piece padPortsPiece()
     {
-        return wotm::rollback::memoryPiece("seats 9 to 16: input library words", g_padPorts, sizeof g_padPorts);
+        return wotm::rollback::memoryPiece("seats 9 to 30: input library words", g_padPorts, sizeof g_padPorts);
     }
 
     // the runtime's own scePadRead stub (not the hook in front of it, which answers port 7 with controller 7's input) writes the

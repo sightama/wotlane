@@ -30,6 +30,8 @@ inline int gamePlayers(const char *park)
 // The AIs the game holds for a fight of `seats` seats: 12 (TheGame::m_monsters[4..15]), and past 16 seats the past-16 tables' 26
 // (m_monsters[4..29], wotm_bigfight.hpp: a big-map world fight seats them, every game of it on those tables)
 inline int gameAiSeats(int seats) { return seats > 16 ? 26 : 12; }
+// The most seats (WOTM_PLAYERS) a game can play: 16, or 30 on the past-16 tables (WOTM_PAST16=1, 128 MB), the only ones past 12 AIs
+inline int maxSeats(bool past16) { return past16 ? 30 : 16; }
 // The game's players in a fight of `seats` seats that asks for `wanted`: no more than the seats, and at least the seats past the AIs
 // the game holds (gameAiSeats), so no seat lands past its pad seats whatever WOTM_NETPARK says
 inline int fightGamePlayers(int seats, int wanted) { return std::max(std::min(seats, wanted), seats - gameAiSeats(seats)); }
