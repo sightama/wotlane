@@ -108,6 +108,10 @@ test('a reloaded page leads its join, its waiting card and its fight start with 
   assert.match(front, /if \(note\.on && !front\.hidden\) say\(note\.shown\(''\)\);/);
   assert.match(front, /leaveFront\(note\.shown\(watch \? 'Watching the fight\.\.\.' : 'Starting match\.\.\.'\)\);/);
   assert.equal((front.match(/note\.end\(\);/g) ?? []).length, 2);   // both of rejoinWorld's ways out without the world
+  // a refusal with no retry ends the note at once, not after the retry's wait (a click meanwhile would show it again)
+  const rejoin = front.slice(front.indexOf('async function rejoinWorld('), front.indexOf('function resetWorldCard('));
+  assert.ok(rejoin.indexOf('return note.end();   // no retry') >= 0 &&
+    rejoin.indexOf('return note.end();   // no retry') < rejoin.indexOf('setTimeout(r, 1500)'));
   assert.match(front, /settleWorldBuildReload\(tabStorage\(\), pageSim\);/);
 });
 

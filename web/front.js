@@ -264,8 +264,8 @@ async function rejoinWorld(who) {
       if (note.on && !front.hidden) say(note.shown(''));   // the waiting card shows it, unless a fight took the player first
       return;
     }
-    await new Promise((r) => setTimeout(r, 1500));
-    if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return note.end();
+    if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return note.end();   // no retry
+    await new Promise((r) => setTimeout(r, 1500));   // a choice made meanwhile ends it at the loop's top
   }
 }
 
