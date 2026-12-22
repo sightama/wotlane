@@ -23,6 +23,8 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder
   --big-seats the fight's seats past 16 (wotm_server --world-bigmap-seats, 17 to 30, at most --monsters): its AIs past the world's
              seats are bots the thin players' wire level 15 lets them take (MATCH players=<n>)
   --no-native no N1 (C1 starts the fight): N1 is a windowed game, which cannot open its window while the Mac's screen is locked
+  --fill     N thin load bots (native/net/build/wotm_net_load --thin) take seats before C1 and F1: up to 16 start the fight, the rest
+             drop into seats past 16 (with --big-seats), so C1 and F1 drop in past them: every seat followed (at most --big-seats - 2)
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, bots, the server clock and the thin stream, its copy the 128 MB
 native build (runtime/build_server) with the repo's mods and --mods; the pages' sites get the same mods (tools/web_mods.py). In order:
   1. N1, a native 128 MB thin player (tools/net_lobby.py --thin --ram 128; the same build, hidden and muted), starts the fight;
@@ -34,7 +36,7 @@ native build (runtime/build_server) with the repo's mods and --mods; the pages' 
 Exit 0 when every check passes. Run it under heavy-run.`;
 
 function args() {
-  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8, copyEnv: [], monsters: 0, bigSeats: 0, native: true };
+  const o = { site: '', mods: '', seconds: 60, out: '', json: '', chrome: 'chromium', seats: 8, copyEnv: [], monsters: 0, bigSeats: 0, fill: 0, native: true };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -49,11 +51,13 @@ function args() {
     else if (k === '--copy-env') o.copyEnv.push(v());
     else if (k === '--monsters') o.monsters = Number(v());
     else if (k === '--big-seats') o.bigSeats = Number(v());
+    else if (k === '--fill') o.fill = Number(v());
     else if (k === '--no-native') o.native = false;
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
   if (!o.mods || !['chromium', 'chrome'].includes(o.chrome) || o.copyEnv.some((e) => !/^[A-Z0-9_]+=/.test(e)) ||
-    !(o.monsters === 0 || (o.monsters >= 17 && o.monsters <= 30)) || !(o.bigSeats === 0 || (o.bigSeats >= 17 && o.bigSeats <= o.monsters))) {
+    !(o.monsters === 0 || (o.monsters >= 17 && o.monsters <= 30)) || !(o.bigSeats === 0 || (o.bigSeats >= 17 && o.bigSeats <= o.monsters)) ||
+    !(o.fill === 0 || (o.fill >= 1 && o.fill <= 16) || (o.bigSeats && o.fill <= o.bigSeats - 2))) {
     console.error(USAGE);
     process.exit(2);
   }
@@ -128,6 +132,8 @@ const summary = (lines) => ({ n: lines.length, fpsMedian: median(lines.map((l) =
 
 // N1: the native 128 MB thin player (its lobby connection stays open while it plays)
 const n1 = { env: join(out, 'n1.env'), lobbyLog: join(out, 'n1.lobby.log'), log: join(out, 'n1.err.log'), procs: [] };
+// --fill's load bots and the file that gives them the fight's game configuration
+const fill = { procs: [], config: join(out, 'fill.config') };
 function startNative() {
   const build = readFileSync(join(rt, 'build_server/ps2xRuntime/wotm.buildid'), 'utf8').trim();
   n1.procs.push(spawn('python3', [join(REPO, 'tools/net_lobby.py'), '--server', `127.0.0.1:${local.tcpPort}`, '--build', build, '--code', 'WRLD',
@@ -177,6 +183,24 @@ try {
   firefox = await launchFirefox(pw, {});
   const base = `http://127.0.0.1:${local.webPort}`, base64 = `http://127.0.0.1:${web64}`;
 
+  // --fill: thin load bots (wotm_net_load --thin) seat the fight first: up to 16 start it, the rest drop in, so C1 and F1 drop into seats
+  // past them. Their game configuration is the copy's (its "[net] connecting ... config <hash>" line), which the fight takes
+  if (o.fill) {
+    const loadBin = join(REPO, 'native/net/build/wotm_net_load');
+    const sim = JSON.parse(readFileSync(join(site, 'version.json'), 'utf8')).sim;
+    const load = (bots, prefix, dropIn) => spawn(loadBin, [`127.0.0.1:${local.tcpPort}`, '--world', '--thin', '--ram', '128', '--bots', String(bots),
+      '--seconds', String(o.seconds + 600), '--build', sim, '--prefix', prefix, '--config-file', fill.config, '--wait', '120', ...(dropIn ? ['--drop-in'] : [])],
+      { stdio: ['ignore', openSync(join(out, `fill-${prefix}.log`), 'w'), openSync(join(out, `fill-${prefix}.err.log`), 'w')] });
+    fill.procs.push(load(Math.min(16, o.fill), 'A', false));
+    const configOf = () => /\[net\] connecting to \S+ as server \(build \S+, config (\S+)\)/.exec(existsSync(join(out, 'copy-WRLD.log')) ? readFileSync(join(out, 'copy-WRLD.log'), 'utf8') : '')?.[1];
+    check(await until('the copy says its configuration', async () => !!configOf(), 120000), 'the copy says its game configuration');
+    writeFileSync(fill.config, `${configOf()}\n`);
+    if (o.fill > 16) {
+      fill.procs.push(load(o.fill - 16, 'B', true));
+      const seated = async () => (local.serverLog().match(/B0r0n\d+ joins the fight in seat \d+/g) ?? []).length >= o.fill - 16;
+      check(await until('the load bots past 16 seated', seated, 120000), `${o.fill - 16} load bots drop into seats past 16`);
+    }
+  }
   // 1-2. N1 starts the fight (C1 with --no-native); C1 and F1 join it
   if (o.native) {
     startNative();
@@ -200,6 +224,11 @@ try {
     result.monsters = o.monsters;
     if (o.bigSeats) check(new RegExp(`match with ${o.bigSeats} player\\(s\\) \\([^)]*\\), stage 1,`).test(serverLog), `the fight seats ${o.bigSeats} (seats past 16)`);
     result.bigSeats = o.bigSeats;
+    if (o.fill > 16) {   // seats 1 to o.fill held by load bots: the pages hold seats past 16, and draw them (the checks below)
+      const seatOf = (n) => Number(new RegExp(`${n} joins the fight in seat (\\d+)`).exec(serverLog)?.[1] ?? 0);
+      check(seatOf('C1') > 16 && seatOf('F1') > 16, `C1 and F1 hold seats past 16 (${seatOf('C1')}, ${seatOf('F1')})`);
+      result.pageSeats = { C1: seatOf('C1'), F1: seatOf('F1') };
+    }
   }
 
   // 3. S1 (64 MB) is refused
@@ -246,7 +275,7 @@ try {
 
   // 5. every 128 MB player leaves; the world moves off the big map and S1 gets in (with --no-native the world is empty by then: it
   // moves off at S1's admission)
-  for (const p of n1.procs) p.kill('SIGTERM');
+  for (const p of [...n1.procs, ...fill.procs]) p.kill('SIGTERM');
   await c1.context.close();
   await f1.context.close();
   const moved = o.native && await until('the world off the big map', async () =>
@@ -261,7 +290,7 @@ try {
   if (!o.native) check(movedOffBigMap(serverLog, '1', '4'), 'with no 128 MB fighter left, the world moves off the big map to stage 4');
   writeFileSync(join(out, 's1.log'), await s1b.log());
 } finally {
-  for (const p of n1.procs) p.kill('SIGTERM');
+  for (const p of [...n1.procs, ...fill.procs]) p.kill('SIGTERM');
   await chromium?.close().catch(() => {});
   await firefox?.close().catch(() => {});
   for (const c of children) c.kill('SIGTERM');
