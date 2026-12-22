@@ -387,6 +387,34 @@ namespace wotm_sync
 
     int g_fixedStep = 0;
     uint32_t g_virtualTics = 0;   // the game's clock in fixed step (timer 1 ticks: 9619 per field), advanced in frame()
+    // A private match that drops to 30 Hz (#124: the server's Step, when a member's game cannot hold 60): from frame g_stepFrom every
+    // frame is g_stepTo fields, before it g_stepBase. g_fixedStep follows the index of each frame as it ends (stepFor), so a rollback
+    // that runs frames from before the switch again runs them with their own step. A stage loaded again after the switch (REBUILD LEVEL)
+    // stays at the new step. WOTM_STEP_AT=<frame> (test, offline: synctest, determinism_check): the same switch at that frame, to 2
+    constexpr uint32_t kNoStepSwitch = 0xFFFFFFFFu;
+    uint32_t g_stepFrom = kNoStepSwitch;
+    int g_stepBase = 0, g_stepTo = 0;
+    constexpr const char *kStepSwitchMessage = "A player's device could not keep up: the match runs at 30 frames a second from here";
+    constexpr uint32_t kStepSwitchMessageFrames = 150;   // 5 s at 30 Hz
+
+    void switchStep(uint32_t from, int to)
+    {
+        g_stepBase = g_fixedStep, g_stepFrom = from, g_stepTo = to;
+        std::fprintf(stderr, "[net] the match runs at %d Hz from frame %u\n", 60 / to, from);
+    }
+
+    // the step of the frame `index` (called as it ends); in a network match the server's Step is taken first
+    void stepFor(uint32_t index)
+    {
+        if (g_stepFrom == kNoStepSwitch && g_net)
+        {
+            uint8_t to = 0;
+            if (const uint32_t from = g_net->stepFrom(to); from != wotm_net::MatchClient::kNoFrame)
+                switchStep(from, to);
+        }
+        if (g_stepFrom != kNoStepSwitch)
+            g_fixedStep = index >= g_stepFrom ? g_stepTo : g_stepBase;
+    }
     uint32_t g_ticCalls = 0;      // the game's timerGetCurTics calls in this frame
     // timerGetCurTics in fixed step: the frame's virtual clock plus one quantum per call (64 ticks, ~0.1 ms). That way the loops that
     // wait for the clock to move (fadeOutMusicBlocking: 101 ms) finish, and the time the game measures depends only on the frame and
@@ -1038,6 +1066,8 @@ namespace wotm_sync
             callTraceInit(e);
         if (const char *e = std::getenv("WOTM_PADLOG"); e && (g_padLogFrames = static_cast<uint32_t>(std::atol(e))) > 0)
             padLogInstall(runtime, std::make_integer_sequence<int, 4>{});
+        if (const char *e = std::getenv("WOTM_STEP_AT"); e && *e && g_fixedStep == 1)
+            switchStep(static_cast<uint32_t>(std::atol(e)), 2);
         if (g_fixedStep || g_hashFile || !g_dumpAt.empty())
             std::fprintf(stderr, "[sync] fixed step %d field(s), hash %s, %zu frame(s) to dump\n", g_fixedStep, g_hashFile ? "on" : "off",
                          g_dumpAt.size());
@@ -1050,6 +1080,8 @@ namespace wotm_sync
         if (g_net && g_levelLoaded)
             std::fprintf(stderr, "[net] WARNING: second level load in the network match (the frame index restarts; it will desync)\n");
         wotm_rollback::barrier("stage load");
+        if (g_levelLoaded && g_stepFrom != kNoStepSwitch && g_index >= g_stepFrom)
+            g_stepFrom = 0;   // a stage loaded again after the switch: the new step from its first frame
         g_index = 0;
         g_levelLoaded = true;
         if (!g_fixedStep)
@@ -1158,6 +1190,14 @@ namespace wotm_sync
         const bool redo = wotm_rollback::resimulating();   // a frame run again by a rollback: its output and input already happened
         if (g_fixedStep)
         {
+            stepFor(g_index);
+            if (!redo && g_levelLoaded && g_stepFrom != kNoStepSwitch && g_stepFrom > 0u)   // the players are told, for 5 s
+            {
+                if (g_index == g_stepFrom)
+                    wotm_netstatus::setMessage(kStepSwitchMessage);
+                else if (g_index == g_stepFrom + kStepSwitchMessageFrames)
+                    wotm_netstatus::clearMessage(kStepSwitchMessage);
+            }
             const uint32_t step = static_cast<uint32_t>(wotm::modifiers::fieldsPerFrame(g_fixedStep, g_mods));
             Ps2FastWrite32(rdram, fieldCounter, Ps2FastRead32(rdram, fieldCounterAtStart) + step);
             Ps2FastWrite32(rdram, fieldsForAverage, Ps2FastRead32(rdram, fieldsForAverage) + step);

@@ -221,6 +221,9 @@ namespace wotm_net
         int rollbackDefer = 1;
         // tests only (--test-drop-promote): ignore Promote so stream-first clients exercise the PromoteRetry -> stayThin fallback
         bool dropPromote = false;
+        // tests only (--test-step-at <frame>): a private match on the clock that can switch (#124) drops to 30 Hz once its sealed frames
+        // reach this one, whatever its members' rate (the native determinism check of the switch); 0: never
+        uint32_t testStepAt = 0;
     };
 
     class Server

@@ -5618,6 +5618,8 @@ namespace wotm_net
                 all ? "" : ", not every member's game was there yet");
             diagEvent(l, "event=clock_start frame=" + std::to_string(c.sealed) + " ms=" + std::to_string(waited) + " all=" + (all ? "1" : "0"));
         }
+        if (cfg_.testStepAt > 0u && c.sealed >= cfg_.testStepAt && canSwitchStep(m))
+            switchToHalfRate(m, 0);
         for (int n = 0; n < kClockSealsPerTick && now >= clockDeadline(m, c.sealed); ++n)
             sealFrame(m);
         // A member whose inputs trail the sealed frames by more than clockBehindMs, and still do clockBehindMs later: its game fell behind

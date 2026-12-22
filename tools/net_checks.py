@@ -180,6 +180,12 @@ CHECKS = {
     'rollback_mispredict': dict(rtt=60, wins=1, extra_env='WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;WOTM_ROLLBACK_MISPREDICT=1;'
                                 'WOTM_CHEATS=vencer=8', player_env='1:PS2X_PAD=34:0.3:cross|||2:PS2X_PAD=12:0.3:square', secs=60,
                                 expect=r'\[dialog\] 5 opened|||round 2 ended|||[1-9]\d* rollbacks|||*:through the unwind'),
+    # a private match on the server clock dropped to 30 Hz at about frame 600 (wotm_server --test-step-at, #124) while every prediction
+    # is wrong (WOTM_ROLLBACK_MISPREDICT): rollbacks go back across the switch frame, each frame runs with its own step, and the states
+    # match on every frame on both PCs
+    'step_switch': dict(rtt=60, extra_env='WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;WOTM_ROLLBACK_MISPREDICT=1', secs=60,
+                        server_arg=['--server-clock', '--private-clock', '--test-step-at', '600'],
+                        expect=r'\[net\] the match runs at 30 Hz from frame|||[1-9]\d* rollbacks'),
     # every prediction wrong, and at frame 300 each PC loads one more sound bank and unloads it 3 frames later (WOTM_SND_BANKCHURN): the
     # restores that go back past the load or the unload bring the banks back, and the final frames match
     'rollback_bank_change': dict(rtt=60, extra_env='WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;WOTM_ROLLBACK_MISPREDICT=1;WOTM_SND_BANKCHURN=300;WOTM_BACKGROUND=2',
@@ -217,6 +223,9 @@ def args_for(check):
     out = []
     for key, value in check.items():
         if key in ('setup', 'after'):
+            continue
+        if isinstance(value, list):   # a repeatable flag (server_arg): one each, written flag=value so a value that is a flag reads
+            out += [f'--{key.replace("_", "-")}={v}' for v in value]
             continue
         out += ['--' + key.replace('_', '-'), str(value)]
     return out

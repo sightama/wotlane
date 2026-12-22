@@ -12508,6 +12508,21 @@ namespace
         CHECK(!ana->failed && !bia->failed);
     }
 
+    // ServerConfig::testStepAt: the switch with no slow member, once the sealed frames reach it (the native determinism check's)
+    TEST(step_switch_test_flag_forces_it_at_a_frame)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.testStepAt = 300;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t, WorldMember &, ClientConfig &c) { c.wire = p::kWireStepSwitch; });
+        uint8_t step = 0;
+        CHECK(waitFor([&] { return ms[0]->client.stepFrom(step) != MatchClient::kNoFrame; }, 15000));
+        CHECK(ms[0]->client.stepFrom(step) > 300u && step == 2u);
+        CHECK(!ms[0]->failed && !ms[1]->failed);
+    }
+
     // down only, once a match: Bia fast again changes nothing, and no second Step comes
     TEST(step_switch_never_goes_back_up)
     {
