@@ -72,4 +72,5 @@ test('visitEnd: a visit stays on after its promotion, after a cold world\'s own 
   assert.equal(visitEnd('[net] start: player 1 of 1, delay 2 frames', { cold: true }), 'ownStart');
   assert.equal(visitEnd('[boot] 0.03 s starting the runtime', { untilRuntime: true }), 'runtime');
   assert.equal(visitEnd('[boot] 0.03 s starting the runtime', {}), null);
+  assert.equal(visitEnd('[dropin] stream-first: promoted at frame 900'), 'promoted');   // no options: none of them
 });
