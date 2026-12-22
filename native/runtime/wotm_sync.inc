@@ -387,33 +387,27 @@ namespace wotm_sync
 
     int g_fixedStep = 0;
     uint32_t g_virtualTics = 0;   // the game's clock in fixed step (timer 1 ticks: 9619 per field), advanced in frame()
-    // A private match that drops to 30 Hz (#124: the server's Step, when a member's game cannot hold 60): from frame g_stepFrom every
-    // frame is g_stepTo fields, before it g_stepBase. g_fixedStep follows the index of each frame as it ends (stepFor), so a rollback
-    // that runs frames from before the switch again runs them with their own step. A stage loaded again after the switch (REBUILD LEVEL)
+    // A private match that drops to 30 Hz (#124: the server's Step, when a member's game cannot hold 60): from fight frame g_stepFrom
+    // every frame is g_stepTo fields, before it (and before the fight's stage loads) g_stepBase. g_fixedStep is always the step of the
+    // frame that runs, stepAt(g_index): set whenever the index moves (frame(), levelLoad) and kept by a rollback with the index (its
+    // piece), so a frame run again has its own step from its first instruction. A stage loaded again after the switch (REBUILD LEVEL)
     // stays at the new step. WOTM_STEP_AT=<frame> (test, offline: synctest, determinism_check): the same switch at that frame, to 2
     constexpr uint32_t kNoStepSwitch = 0xFFFFFFFFu;
     uint32_t g_stepFrom = kNoStepSwitch;
     int g_stepBase = 0, g_stepTo = 0;
+    uint32_t g_indexTop = 0;   // the newest fight frame this game has run (rollbacks run some again): a Step must come before it
     constexpr const char *kStepSwitchMessage = "A player's device could not keep up: the match runs at 30 frames a second from here";
     constexpr uint32_t kStepSwitchMessageFrames = 150;   // 5 s at 30 Hz
 
-    void switchStep(uint32_t from, int to)
+    int stepAt(uint32_t index)
     {
-        g_stepBase = g_fixedStep, g_stepFrom = from, g_stepTo = to;
-        std::fprintf(stderr, "[net] the match runs at %d Hz from frame %u\n", 60 / to, from);
+        return g_levelLoaded && g_stepFrom != kNoStepSwitch && index >= g_stepFrom ? g_stepTo : g_stepBase;
     }
 
-    // the step of the frame `index` (called as it ends); in a network match the server's Step is taken first
-    void stepFor(uint32_t index)
+    void switchStep(uint32_t from, int to)
     {
-        if (g_stepFrom == kNoStepSwitch && g_net)
-        {
-            uint8_t to = 0;
-            if (const uint32_t from = g_net->stepFrom(to); from != wotm_net::MatchClient::kNoFrame)
-                switchStep(from, to);
-        }
-        if (g_stepFrom != kNoStepSwitch)
-            g_fixedStep = index >= g_stepFrom ? g_stepTo : g_stepBase;
+        g_stepFrom = from, g_stepTo = to;
+        std::fprintf(stderr, "[net] the match runs at %d Hz from frame %u\n", 60 / to, from);
     }
     uint32_t g_ticCalls = 0;      // the game's timerGetCurTics calls in this frame
     // timerGetCurTics in fixed step: the frame's virtual clock plus one quantum per call (64 ticks, ~0.1 ms). That way the loops that
@@ -1066,8 +1060,15 @@ namespace wotm_sync
             callTraceInit(e);
         if (const char *e = std::getenv("WOTM_PADLOG"); e && (g_padLogFrames = static_cast<uint32_t>(std::atol(e))) > 0)
             padLogInstall(runtime, std::make_integer_sequence<int, 4>{});
+        g_stepBase = g_fixedStep;
         if (const char *e = std::getenv("WOTM_STEP_AT"); e && *e && g_fixedStep == 1)
-            switchStep(static_cast<uint32_t>(std::atol(e)), 2);
+        {
+            const long at = std::atol(e);
+            if (const char *net = std::getenv("WOTM_NET"); net && *net)   // a network match switches at the server's Step only
+                std::fprintf(stderr, "[sync] WOTM_STEP_AT is for offline runs: ignored in a network match\n");
+            else if (at > 0 && at < static_cast<long>(kNoStepSwitch))
+                switchStep(static_cast<uint32_t>(at), 2);
+        }
         if (g_fixedStep || g_hashFile || !g_dumpAt.empty())
             std::fprintf(stderr, "[sync] fixed step %d field(s), hash %s, %zu frame(s) to dump\n", g_fixedStep, g_hashFile ? "on" : "off",
                          g_dumpAt.size());
@@ -1082,10 +1083,12 @@ namespace wotm_sync
         wotm_rollback::barrier("stage load");
         if (g_levelLoaded && g_stepFrom != kNoStepSwitch && g_index >= g_stepFrom)
             g_stepFrom = 0;   // a stage loaded again after the switch: the new step from its first frame
-        g_index = 0;
+        wotm_netstatus::clearMessage(kStepSwitchMessage);   // (a load within the 5 s of the line leaves none behind)
+        g_index = g_indexTop = 0;
         g_levelLoaded = true;
         if (!g_fixedStep)
             return;
+        g_fixedStep = stepAt(0);
         if (g_net)
         {
             netStart();
@@ -1184,13 +1187,29 @@ namespace wotm_sync
         cpuAt = cpu;
     }
 
+    // A network match: the server's Step, taken once. The server picks its frame past every member's delay and rollback window and holds
+    // back the inputs of that frame until the member said StepSeen (Server::switchToHalfRate, stepHold), so no game has run it yet; one
+    // that did anyway would run its frames on another step than the others: the match stops here, rather than desync
+    void takeStep()
+    {
+        if (g_stepFrom != kNoStepSwitch || !g_net)
+            return;
+        uint8_t to = 0;
+        const uint32_t from = g_net->stepFrom(to);
+        if (from == wotm_net::MatchClient::kNoFrame || (to != 1u && to != 2u))
+            return;
+        if (g_levelLoaded && from <= g_indexTop)
+            return netFail("the match's switch to 30 Hz came after this game ran its frame (" + std::to_string(from) + "): it cannot go on");
+        switchStep(from, to);
+    }
+
     // fieldCounterAtStart/fieldCounter: D_006F8DC0/D_006F8DBC; fieldsForAverage: D_006F8DE4 (fields since timerSetFrameStart)
     void frame(uint8_t *rdram, uint32_t fieldCounter, uint32_t fieldCounterAtStart, uint32_t fieldsForAverage)
     {
         const bool redo = wotm_rollback::resimulating();   // a frame run again by a rollback: its output and input already happened
         if (g_fixedStep)
         {
-            stepFor(g_index);
+            takeStep();
             if (!redo && g_levelLoaded && g_stepFrom != kNoStepSwitch && g_stepFrom > 0u)   // the players are told, for 5 s
             {
                 if (g_index == g_stepFrom)
@@ -1214,6 +1233,10 @@ namespace wotm_sync
                 sampleInputs(g_index + 1u);
         }
         const uint32_t index = g_index++;
+        if (g_fixedStep)   // the next frame's step, before a rollback saves or restores anything
+            g_fixedStep = stepAt(g_index);
+        if (g_levelLoaded)
+            g_indexTop = std::max(g_indexTop, index);
         if (redo)
         {
             if (g_net && wotm_rollback::on())
