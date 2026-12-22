@@ -12501,6 +12501,26 @@ namespace
         CHECK(!ana->failed && !bia->failed && !cy->failed);
     }
 
+    // the same in a 2-player match, at 60 Hz: the delay is in frames of 16.7 ms (clock::adviseDelay), so the far friend's is higher still
+    // (at most clock::kMaxDelayFrames, 250 ms here) and the other's stays at its loopback path
+    TEST(private_clock_far_member_at_60_hz_raises_nobody_elses_delay)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        rs.server.setTestRtt(600, bia->client.localPlayer());
+        CHECK(waitFor([&] { return bia->client.delayTarget() >= 14u; }, 8000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 48.0 && fps < 72.0);   // 2 players: 60 Hz
+        CHECK(ana->client.delayTarget() <= 4u);
+        rs.server.setTestRtt(0);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed);
+    }
+
     // a friend whose game stops holds nobody back, and once it has been behind the server's frames for ServerConfig::clockLoadMs it is
     // taken out (no bot takes a private seat: it plays neutral) while the others play on at the server's pace
     TEST(private_clock_member_behind_is_taken_out_and_the_match_goes_on)
@@ -12514,7 +12534,10 @@ namespace
         auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
         WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
         CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        // stopped on a frame whose input presses something (a member presses frame & 0xFF; 0 would be neutral, like the drop's)
+        CHECK(waitFor([&] { const uint32_t b = bia->frame & 0xFFu; return b > 20u && b < 200u; }, 10000));
         bia->halt();
+        const uint32_t biaLast = bia->frame;
         const double fps = framesPerSecond(*ana, 1000);
         CHECK(fps > 24.0 && fps < 36.0);
         CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 6000));
@@ -12523,12 +12546,16 @@ namespace
         CHECK(waitFor([&] { return ana->frame > at + 30 && cy->frame > at + 30; }));
         const uint32_t f = std::min(ana->frame.load(), cy->frame.load()) - 10u;
         CHECK(ana->inputsOf(f) == cy->inputsOf(f));
+        const auto seats = ana->inputsOf(f), stopped = ana->inputsOf(biaLast + 20u);
+        const size_t biaSeat = static_cast<size_t>(bia->client.localPlayer());
+        CHECK(biaSeat < stopped.size() && stopped[biaSeat] != PadState{});   // while stopped its seat repeats its last input
+        CHECK(biaSeat < seats.size() && seats[biaSeat] == PadState{});   // taken out: its seat plays neutral, not that input or a bot's
         CHECK(ana->client.status() == MatchClient::Status::Running && cy->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !cy->failed);
     }
 
-    // a friend whose game stops for a stage reload mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART: lockstep waited for it)
-    // keeps its seat for ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile
+    // a friend whose game stops for a stage reload mid-match (REBUILD LEVEL: lockstep waited for it) keeps its seat for
+    // ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile; the others play on
     TEST(private_clock_member_reloading_keeps_its_seat_for_the_load_allowance)
     {
         ServerConfig cfg = privateClockConfig(true);
@@ -12541,8 +12568,10 @@ namespace
         WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
         CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
         bia->halt();   // its game loads; its connection stays
+        const uint32_t anaAt = ana->frame, cyAt = cy->frame;
         std::this_thread::sleep_for(std::chrono::milliseconds(3500));
         CHECK(bia->client.status() == MatchClient::Status::Running);
+        CHECK(ana->frame > anaAt + 50u && cy->frame > cyAt + 50u);   // nobody waited for Bia (3.5 s is about 105 frames at 30 Hz)
         bia->stop = false;
         bia->pace = std::chrono::milliseconds(1);   // loaded: it runs the frames sealed meanwhile
         bia->play();
@@ -12552,6 +12581,34 @@ namespace
         const uint32_t f = std::min({ana->frame.load(), bia->frame.load(), cy->frame.load()}) - 10u;
         CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == cy->inputsOf(f));
         CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // with the allowances the server runs with (clockBehindMs 5 s, clockLoadMs 20 s: out about 25 s into a stop), a friend in a 2-player
+    // match (60 Hz) whose game stops for 18 s keeps its seat and catches up on the 1,000 frames or so sealed meanwhile (the server keeps
+    // every input it has not acked); the other plays on
+    TEST(private_clock_member_at_60_hz_stopped_18_s_catches_up)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        bia->halt();
+        const uint32_t anaAt = ana->frame;
+        std::this_thread::sleep_for(std::chrono::milliseconds(18000));
+        CHECK(ana->frame > anaAt + 500u);   // nobody waited for Bia (18 s is 1,080 frames at 60 Hz; a loaded machine runs fewer)
+        CHECK(bia->client.status() == MatchClient::Status::Running);
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(0);   // as fast as the frames come (a 1 ms sleep is a timer tick on Windows)
+        bia->play();
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 20000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
+        const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed);
     }
 
     // the world keeps its rule: a member whose game stops that long is taken out after clockBehindMs (a bot takes its seat)
@@ -13965,12 +14022,15 @@ namespace
         LineSocket t;
         CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
         CHECK(worldMatch(t).count("past16"));
-        LineSocket old;
-        CHECK(joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128").rfind("ERROR past16 ", 0) == 0);
+        LineSocket old;   // a page that draws but does not know past16: reloading gets it the level, joining as thin would not
+        const std::string oldWhy = joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128");
+        CHECK(oldWhy.rfind("ERROR past16 ", 0) == 0 && oldWhy.find("reload") != std::string::npos && oldWhy.find("thin player") == std::string::npos);
         LineSocket w;
         hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWirePast16 - 1) + " thin=1 ram=128");
         w.sendLine("WATCH WRLD Wes");
-        CHECK(readUntil(w, "").rfind("ERROR watch-unsupported ", 0) == 0);
+        const std::string wesWhy = readUntil(w, "");
+        CHECK(wesWhy.rfind("ERROR watch-unsupported ", 0) == 0 && wesWhy.find("reload") != std::string::npos &&
+              wesWhy.find("thin spectator") == std::string::npos);
 
         CopyStarts gone;   // with --copy-restart, between a copy leaving and the next one drawing, the thin seats wait and nobody draws
         ServerConfig gc = past16Config(gone, 30);
@@ -13997,6 +14057,32 @@ namespace
         LineSocket late;
         const std::string why = joinWorldAt(late, gc.port, "Cy", 5, p::kWirePast16, "thin=1 ram=128");
         CHECK(why.rfind("ERROR past16 ", 0) == 0 && why.find("thin player") == std::string::npos && why.find("drawing") != std::string::npos);
+        LineSocket lw;   // a thin spectator that knows past16, too
+        hello(lw, gc.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        lw.sendLine("WATCH WRLD Lu");
+        const std::string luWhy = readUntil(lw, "");
+        CHECK(luWhy.rfind("ERROR watch-unsupported ", 0) == 0 && luWhy.find("drawing") != std::string::npos &&
+              luWhy.find("thin spectator") == std::string::npos);
+    }
+
+    // a fight past 16 whose thin spectator places are all taken tells the next thin spectator it is full, not to watch as a thin one
+    TEST(bigmap_world_past_16_full_of_thin_spectators_says_full)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.thinSpectators = 1;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).count("past16"));
+        LineSocket v;
+        hello(v, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        v.sendLine("WATCH WRLD Val");
+        CHECK(p::keyValues(p::words(readUntil(v, "MATCH"))).count("past16"));
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR watch-full ", 0) == 0);
     }
 
     // a page from another build that asks to watch a fight past 16 is told to reload for the world's build first: that is what it
@@ -14040,6 +14126,12 @@ namespace
               std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 30, c.worldBigMapMonsters = 24; }).find("at least as many") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 24; }).empty());   // seats within the monsters: it starts
+        CHECK(starts([](ServerConfig &c) { c.world = false; }).find("needs --world (") != std::string::npos);
+        // a count set straight in ServerConfig, not through the flag's parse: the same range holds
+        for (const int bad : {10, 16, 31, 40})
+            CHECK(starts([bad](ServerConfig &c) { c.worldBigMapMonsters = bad, c.worldBigMapSeats = 0; }).find("17 to 30") != std::string::npos);
+        for (const int bad : {10, 16, 31})
+            CHECK(starts([bad](ServerConfig &c) { c.worldBigMapSeats = bad; }).find("--world-bigmap-seats takes") != std::string::npos);
     }
 
     // ---- seats 17 to 30 for thin players (--world-bigmap-seats; docs/investigacoes/2026-12-16/supermap-30, H2) ----
@@ -14059,6 +14151,21 @@ namespace
         CHECK(splitList(match.at("names")).size() == 30u && splitList(match.at("bots")).size() == 29u);
         const auto env = starts.wait();
         CHECK(env.at("WOTM_PLAYERS") == "30" && env.at("WOTM_NETBOTS") == match.at("bots"));
+    }
+
+    // a world of 2 seats (--players 2) seats past 16 up to the setting, and so do its monsters: their cap is the fight's seats, which
+    // hold the game's 4 players, not the world's 2 (that cap would stop at 28)
+    TEST(bigmap_world_of_two_seats_seats_past_16_up_to_the_setting)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 30;
+        cfg.maxPlayers = 2;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        const auto tm = worldMatch(t);
+        CHECK(tm.count("past16") && tm.at("players") == "30" && splitList(tm.at("monsters")).size() == 30u);
     }
 
     // a member whose client does not know seats past 16, off by default, and without H1's monsters past 16: the seats stay the world's

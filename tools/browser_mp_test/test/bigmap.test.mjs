@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { movedOffBigMap, threadMsPerFrame } from '../lib/bigmap.mjs';
+import { movedOffBigMap, past16FightMonsters, threadMsPerFrame } from '../lib/bigmap.mjs';
 
 const ordinary = '[server] lobby WRLD: the fight on stage 1 is over; the world moves to stage 4\n';
 const leftAlone = '[server] lobby WRLD: no fighter left can play the big map on stage 1: the world rotates now\n' + ordinary;
@@ -72,6 +72,15 @@ test('judgeJoin: a joined phone fails once it ran its own game (promoted, or a g
     { ok: false, why: 'first frame 6.2 s, thin 30 fps (min 28.5), but the server saw 2 desync(s)' });
   assert.deepEqual(judgeJoin('joined', { ...joined, events: { ...joined.events, takenOut: 1 } }),
     { ok: false, why: 'first frame 6.2 s, thin 30 fps (min 28.5), but the server took it out' });
+});
+
+test('a past-16 fight holds the setting, at most 26 AIs past the game\'s players, never fewer than its seats', () => {
+  // wotm_net_server.hpp Server::bigMapFightMonsters
+  assert.equal(past16FightMonsters(8, 30), 30);
+  assert.equal(past16FightMonsters(2, 30), 28);
+  assert.equal(past16FightMonsters(3, 30), 29);
+  assert.equal(past16FightMonsters(16, 20), 20);
+  assert.equal(past16FightMonsters(2, 17), 17);
 });
 
 test("each thread's CPU per frame, busiest first, every thread kept", () => {

@@ -75,7 +75,7 @@ $checks = [ordered]@{
     # ends the same on both. The dialog loop runs in lockstep (without that the frame index stalled and the menu did not move)
     'wins_target'   = @{ Wins = 1; ExtraEnv = 'WOTM_CHEATS=vencer=8'; PlayerEnv = '1:PS2X_PAD=34:0.3:cross|||2:PS2X_PAD=12:0.3:square'; Secs = 60
                          Expect = '\[dialog\] 5 opened|||round 2 ended' }
-    # REBUILD LEVEL in dialog 5 (down, X): ResetLevel rebuilds the stage without reloading; round 2 plays and ends the same on both
+    # REBUILD LEVEL in dialog 5 (down, X): the stage loads again (Shell::LoadLevelFiles); round 2 plays and ends the same on both
     'rebuild_level' = @{ Wins = 1; ExtraEnv = 'WOTM_CHEATS=vencer=8'; PlayerEnv = '1:PS2X_PAD=34:0.2:down;35:0.3:cross|||2:PS2X_PAD=12:0.3:square'; Secs = 60
                          Expect = '\[dialog\] 5 opened|||round 2 ended' }
     # QUIT in dialog 5 (down, down, X; ARE YOU SURE has NO selected: up, X): off the network the game returns to userintMain and the

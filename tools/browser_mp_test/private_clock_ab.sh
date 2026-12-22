@@ -53,7 +53,8 @@ while [ "$r" -le "$rounds" ]; do
             echo "private_clock_ab: the $mode run of round $r failed; full log: $run.log" >&2
             exit 1
         fi
-        node "$here/window_summary.mjs" "$run/diag" | tee "$out/$mode$r.txt"
+        node "$here/window_summary.mjs" "$run/diag" >"$out/$mode$r.txt" || { echo "private_clock_ab: no summary of $run/diag" >&2; exit 1; }
+        cat "$out/$mode$r.txt"
     done
     r=$((r + 1))
 done
