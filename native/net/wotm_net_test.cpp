@@ -13965,12 +13965,15 @@ namespace
         LineSocket t;
         CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
         CHECK(worldMatch(t).count("past16"));
-        LineSocket old;
-        CHECK(joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128").rfind("ERROR past16 ", 0) == 0);
+        LineSocket old;   // a page that draws but does not know past16: reloading gets it the level, joining as thin would not
+        const std::string oldWhy = joinWorldAt(old, cfg.port, "Old", 4, p::kWirePast16 - 1, "thin=1 ram=128");
+        CHECK(oldWhy.rfind("ERROR past16 ", 0) == 0 && oldWhy.find("reload") != std::string::npos && oldWhy.find("thin player") == std::string::npos);
         LineSocket w;
         hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWirePast16 - 1) + " thin=1 ram=128");
         w.sendLine("WATCH WRLD Wes");
-        CHECK(readUntil(w, "").rfind("ERROR watch-unsupported ", 0) == 0);
+        const std::string wesWhy = readUntil(w, "");
+        CHECK(wesWhy.rfind("ERROR watch-unsupported ", 0) == 0 && wesWhy.find("reload") != std::string::npos &&
+              wesWhy.find("thin spectator") == std::string::npos);
 
         CopyStarts gone;   // with --copy-restart, between a copy leaving and the next one drawing, the thin seats wait and nobody draws
         ServerConfig gc = past16Config(gone, 30);
@@ -13997,6 +14000,32 @@ namespace
         LineSocket late;
         const std::string why = joinWorldAt(late, gc.port, "Cy", 5, p::kWirePast16, "thin=1 ram=128");
         CHECK(why.rfind("ERROR past16 ", 0) == 0 && why.find("thin player") == std::string::npos && why.find("drawing") != std::string::npos);
+        LineSocket lw;   // a thin spectator that knows past16, too
+        hello(lw, gc.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        lw.sendLine("WATCH WRLD Lu");
+        const std::string luWhy = readUntil(lw, "");
+        CHECK(luWhy.rfind("ERROR watch-unsupported ", 0) == 0 && luWhy.find("drawing") != std::string::npos &&
+              luWhy.find("thin spectator") == std::string::npos);
+    }
+
+    // a fight past 16 whose thin spectator places are all taken tells the next thin spectator it is full, not to watch as a thin one
+    TEST(bigmap_world_past_16_full_of_thin_spectators_says_full)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.thinSpectators = 1;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWirePast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(t).count("past16"));
+        LineSocket v;
+        hello(v, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        v.sendLine("WATCH WRLD Val");
+        CHECK(p::keyValues(p::words(readUntil(v, "MATCH"))).count("past16"));
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR watch-full ", 0) == 0);
     }
 
     // a page from another build that asks to watch a fight past 16 is told to reload for the world's build first: that is what it
@@ -14040,6 +14069,12 @@ namespace
               std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 30, c.worldBigMapMonsters = 24; }).find("at least as many") != std::string::npos);
         CHECK(starts([](ServerConfig &c) { c.worldBigMapSeats = 24; }).empty());   // seats within the monsters: it starts
+        CHECK(starts([](ServerConfig &c) { c.world = false; }).find("needs --world (") != std::string::npos);
+        // a count set straight in ServerConfig, not through the flag's parse: the same range holds
+        for (const int bad : {10, 16, 31, 40})
+            CHECK(starts([bad](ServerConfig &c) { c.worldBigMapMonsters = bad, c.worldBigMapSeats = 0; }).find("17 to 30") != std::string::npos);
+        for (const int bad : {10, 16, 31})
+            CHECK(starts([bad](ServerConfig &c) { c.worldBigMapSeats = bad; }).find("--world-bigmap-seats takes") != std::string::npos);
     }
 
     // ---- seats 17 to 30 for thin players (--world-bigmap-seats; docs/investigacoes/2026-12-16/supermap-30, H2) ----
@@ -14059,6 +14094,21 @@ namespace
         CHECK(splitList(match.at("names")).size() == 30u && splitList(match.at("bots")).size() == 29u);
         const auto env = starts.wait();
         CHECK(env.at("WOTM_PLAYERS") == "30" && env.at("WOTM_NETBOTS") == match.at("bots"));
+    }
+
+    // a world of 2 seats (--players 2) seats past 16 up to the setting, and so do its monsters: their cap is the fight's seats, which
+    // hold the game's 4 players, not the world's 2 (that cap would stop at 28)
+    TEST(bigmap_world_of_two_seats_seats_past_16_up_to_the_setting)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 30;
+        cfg.maxPlayers = 2;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        const auto tm = worldMatch(t);
+        CHECK(tm.count("past16") && tm.at("players") == "30" && splitList(tm.at("monsters")).size() == 30u);
     }
 
     // a member whose client does not know seats past 16, off by default, and without H1's monsters past 16: the seats stay the world's
