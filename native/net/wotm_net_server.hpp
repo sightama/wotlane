@@ -209,8 +209,8 @@ namespace wotm_net
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
         bool privateClock = false;
         // on the private clock, how long a member may stay behind the server's frames before it is taken out, in place of clockBehindMs:
-        // a stage reloaded mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART) stops a slow device's game that long, and lockstep
-        // waited for it; a private seat has no bot to take it, so the member behind slows nobody else
+        // a stage reloaded mid-match (REBUILD LEVEL) stops a slow device's game that long, and lockstep waited for it; a private seat has
+        // no bot to take it, so the member behind slows nobody else (its seat repeats its last input until then)
         int clockLoadMs = 20000;
         // --clock-own-start: on the clock each member starts at its own delay (clock::adviseDelay of its own round trip) instead of the
         // farthest member's, and its delay advice waits for its own first second only, not every member's (Server::pace): a far or slow

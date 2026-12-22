@@ -1,7 +1,8 @@
 // ABOUTME: Reads a match's diagnostics files (a latency.mjs run's diag folder) and prints, per player, its first diag window of the fight
 // ABOUTME: and its worst: delay, input latency, the game's waits for the network, its frame rate and its longest frame. Usage below.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const USAGE = `usage: node tools/browser_mp_test/window_summary.mjs <diag folder> [--json]
   Reads every *.log in the folder and below (wotm_server --diag-dir files): the pages' periodic reports (src=client why=periodic) of the
@@ -21,14 +22,14 @@ function fields(line) {
   return out;
 }
 
-// `text`: a diag file's lines. Returns {name: {windows, first: {delay, lat, wait, gfps}, worst: {latMax, wait, gfps, frameMs}, waitTotal}}
-export function windowSummary(text) {
-  const players = {};
-  for (const line of text.split('\n')) {
+// `text`: a diag file's lines. Returns {name: {windows, first: {delay, lat, wait, gfps}, worst: {latMax, wait, gfps, frameMs}, waitTotal}},
+// added to `players` (the earlier files' summary, to read a folder of them in order)
+export function windowSummary(text, players = {}) {
+  for (const line of text.split(/\r?\n/)) {
     const f = fields(line);
     if (f.src !== 'client' || f.why !== 'periodic' || !f.player || !(Number(f.frame ?? 0) > 0)) continue;
     const p = (players[f.player] ??= { windows: 0, first: null, worst: { latMax: 0, wait: 0, gfps: Infinity, frameMs: 0 }, waitTotal: 0 });
-    const lat = f.lat_ms !== undefined ? Number(f.lat_ms) : null, wait = Number(f.wait_ms ?? 0), gfps = Number(f.gfps ?? 0);
+    const lat = f.lat_ms !== undefined ? Number(f.lat_ms) : null, wait = Number(f.wait_ms ?? 0), gfps = f.gfps !== undefined ? Number(f.gfps) : null;
     ++p.windows;
     if (!p.first) p.first = { delay: Number(f.delay ?? 0), lat, wait, gfps };
     p.worst.latMax = Math.max(p.worst.latMax, Number(f.lat_max_ms ?? 0));
@@ -47,13 +48,17 @@ function main() {
     process.exit(args.length ? 0 : 2);
   }
   const dir = args.find((a) => !a.startsWith('--'));
-  const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.log'));
+  if (!dir) {
+    console.log(USAGE);
+    process.exit(2);
+  }
+  const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.log')).sort();
   if (!files.length) {
     console.error(`window_summary: no .log files in ${dir}`);
     process.exit(1);
   }
   const all = {};
-  for (const f of files) Object.assign(all, windowSummary(readFileSync(join(dir, f), 'utf8')));
+  for (const f of files) windowSummary(readFileSync(join(dir, f), 'utf8'), all);
   if (args.includes('--json')) return console.log(JSON.stringify(all, null, 2));
   const col = (v, w) => String(v ?? '-').padStart(w);
   console.log('player   windows | first: delay lat_ms wait_ms gfps | worst: lat_max_ms wait_ms gfps raf_max_ms | wait_tot_ms');
@@ -62,4 +67,4 @@ function main() {
       `${col(p.worst.latMax, 17)} ${col(p.worst.wait, 7)} ${col(p.worst.gfps === Infinity ? null : p.worst.gfps, 4)} ${col(p.worst.frameMs, 10)} | ${col(p.waitTotal, 11)}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();
