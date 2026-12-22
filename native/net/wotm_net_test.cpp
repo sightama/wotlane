@@ -8758,11 +8758,21 @@ namespace
         j.ready(from);   // still at the state's frame, 200 behind
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(j.takeoverFrame() == MatchClient::kNoFrame);
-        // close to the room, and its state checked there (a hash of a frame the room agreed on): seated
-        const uint32_t checked = (ana->frame / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
-        j.sendHash(checked, ana->hashOf(checked));
-        j.ready(ana->frame);
-        CHECK(waitFor([&] { return j.takeoverFrame() != MatchClient::kNoFrame; }));
+        // close to the room, and its state checked there (a hash of a frame the room agreed on): seated. As the game does, it says so
+        // again (with a newer hash) every 15 of the room's frames until it is: the room may have run past kReadyLag before one arrives
+        uint32_t saidAt = MatchClient::kNoFrame;
+        CHECK(waitFor([&] {
+            if (j.takeoverFrame() != MatchClient::kNoFrame)
+                return true;
+            if (const uint32_t now = ana->frame; saidAt == MatchClient::kNoFrame || now >= saidAt + 15u)
+            {
+                const uint32_t checked = (now / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
+                j.sendHash(checked, ana->hashOf(checked));
+                j.ready(now);
+                saidAt = now;
+            }
+            return false;
+        }));
         CHECK(!ana->failed);
     }
 
