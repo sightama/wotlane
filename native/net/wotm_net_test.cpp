@@ -14661,6 +14661,48 @@ namespace
         owner.sendLine("SET stage=4");
         CHECK(readUntil(owner, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
     }
+    // a fight on a big map already running with no copy drawing it (its copy could not start, though copies can): a phone that comes
+    // now would run its own game there, as a fighter or a watcher, so it is refused
+    TEST(phone_is_refused_a_running_big_map_fight_no_copy_draws)
+    {
+        CopyStarts starts;
+        starts.startable = false;   // the fight's copy fails to start
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket keeper, a, w;
+        CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(keeper).at("stage") == "1");
+        const std::string joined = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128");
+        CHECK(joined.rfind("ERROR bigmap-ram ", 0) == 0);
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+#ifndef _WIN32
+    // a phone joined a waiting big-map city while a copy host was there, and the host left before the fight: the world moves to a city
+    // that is none rather than start the phone's own game on the big map
+    TEST(phone_whose_copy_host_left_before_the_fight_moves_the_world_off_the_big_map)
+    {
+        const fs::path dir = tempDir("bigmaphostleft");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = cfg.thinStream = true;
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        HandMadeHost host;
+        CHECK(proveCopyHost(host, cfg.copyPort));
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS").find("stage=1 ") != std::string::npos);   // on the stream it plays the big map
+        host.s.close();
+        CHECK(worldMatch(a).at("stage") == "4");
+    }
+#endif
 
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
     // being sealed when it came: its inputs then start at the state's frame, so its game can run from there

@@ -867,6 +867,7 @@ namespace wotm_net
         // the copy while it referees: started and not out of the fight (until its game reaches the match the judging waits for it, which
         // ServerConfig::copyBehindMs bounds); it donates once its connection is there. Null otherwise
         Slot *refereeOf(Match &m);
+        const Slot *refereeOf(const Match &m) const;
         // a spectator from this connection only draws (ServerConfig::thinStream): it asked, its build knows it, and the fight has its
         // copy live, no spectate delay and room for one more
         bool thinFor(const Lobby &l, Match &m, const Conn &c);
