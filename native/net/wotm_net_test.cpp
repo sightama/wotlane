@@ -8,6 +8,7 @@
 #include "wotm_net_clock.hpp"
 #include "wotm_net_scenezip.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_judging.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
 #include "wotm_net_pacewatch.hpp"
@@ -833,6 +834,58 @@ namespace
         CHECK(wotm_net::Holdback::latencyFrames(160, 20, 1000.0 / 60) == 2u);   // 70 ms at 16.7 ms is 4, capped at 2 (a round trip is the client's to inflate)
         CHECK(wotm_net::Holdback::latencyFrames(20, 20, 1000.0 / 60) == 0u);
         CHECK(wotm_net::Holdback::latencyFrames(10, 20, 1000.0 / 60) == 0u);
+    }
+
+    // a joiner still catching up plays no seat yet (its seat is the bot's): its reach is not the lead the members trail, its missing input
+    // is not the match's frame, and it is judged by neither the Holdback nor the pace watch. Here its path runs 3 frames past the member's,
+    // as a joiner's does when its delay is cut by the member's rollback window: counted, the member would trail it by 3
+    TEST(judged_seats_leave_out_a_joiner_catching_up_from_the_lead)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 3, 0},    // Ana, the member
+            {false, true, true, false, 103, 90, 300, 300, 9, 0},    // the joiner catching up: ahead of Ana, an input missing far back
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 101u);
+        CHECK(j.holdback.size() == 2u && j.pace.size() == 2u);
+        CHECK(j.holdback[0].active && j.holdback[0].behind == 0u && j.pace[0].behind == 0u);
+        CHECK(!j.holdback[1].active && !j.pace[1].active && j.holdback[1].behind == 0u && j.pace[1].behind == 0u);
+    }
+
+    // nor does a joiner's round trip or delay change what the members' longer paths explain: a near joiner on a long delay would otherwise
+    // excuse a member's trail by the difference between its delay and the joiner's, so a member that holds the match back would go unnamed
+    TEST(judged_seats_leave_out_a_joiner_catching_up_from_the_paths)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 4, 0},    // Ana, at the lead
+            {false, true, false, false, 96, 97, 20, 20, 4, 0},      // Bia, 4 frames behind on the same path and delay
+            {false, true, true, false, 60, 500, 0, 0, 10, 0},       // the joiner catching up: nearer the server, on a longer delay
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 97u);
+        CHECK(j.holdback[1].behind == 4u && j.pace[1].behind == 4u);
+        CHECK(j.holdback[0].behind == 0u && j.pace[0].behind == 0u);
+        CHECK(!j.holdback[2].active && !j.pace[2].active);
+    }
+
+    // the path the members' trails are measured against: the longer one-way time and the shorter delay of each, against the nearest member
+    // and the longest delay among the members (a gone seat and one with no connection count for neither)
+    TEST(judged_seats_excuse_a_longer_path_and_a_shorter_delay)
+    {
+        using wotm_net::JudgedSeat;
+        const std::vector<JudgedSeat> seats = {
+            {false, true, false, false, 100, 101, 20, 20, 6, 0},    // Ana, near, at the lead, the longest delay
+            {false, true, false, false, 94, 95, 220, 220, 3, 7},    // Bia, 100 ms further one way (3 frames), a delay 3 shorter
+            {true, true, false, false, 200, 50, 0, 0, 15, 0},       // gone
+            {false, false, false, false, 100, 101, 0, 0, 15, 0},    // no connection
+        };
+        const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
+        CHECK(j.frame == 95u);   // what the match waits on: Bia's next input (a gone seat's holds nothing back)
+        CHECK(j.holdback[1].behind == 4u);   // 6 behind, less the path (3 frames, capped at 2)
+        CHECK(j.pace[1].behind == 0u && j.pace[1].spreadMs == 7u);   // 6 behind, less 3 for the path and 3 for the shorter delay
+        CHECK(!j.holdback[2].active && !j.holdback[3].active && j.holdback[0].active);
     }
 
     // away for 2 s, back, away for 2 s again: never over 3 s in one go, so nobody; and a member that left is never named
