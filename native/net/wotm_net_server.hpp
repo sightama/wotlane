@@ -187,6 +187,9 @@ namespace wotm_net
         // joiner, a demoted member) stay and run it once they say so, and only the seats that have no game (thin players) go with it
         bool copyStallKeepsSeats = false;
         int copyLostMs = 20000;
+        // --state-at-fight: a stream-first joiner's state is asked once its game is at the fight (its first sample), not when it joins:
+        // the state does not share the joiner's line with the stage's load, and its game catches up from a fresher frame
+        bool stateAtFight = false;
         // --copy-restart: when the copy leaves a world fight and another can start (a copy host connected, or a local copy), the server
         // starts one at once from a member's state (Server::kCopyRestarts times a fight at most), and the thin seats (spectators and
         // players) wait for its drawing for copyLostMs from the first copy leaving; past that they go
@@ -209,8 +212,8 @@ namespace wotm_net
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
         bool privateClock = false;
         // on the private clock, how long a member may stay behind the server's frames before it is taken out, in place of clockBehindMs:
-        // a stage reloaded mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART) stops a slow device's game that long, and lockstep
-        // waited for it; a private seat has no bot to take it, so the member behind slows nobody else
+        // a stage reloaded mid-match (REBUILD LEVEL) stops a slow device's game that long, and lockstep waited for it; a private seat has
+        // no bot to take it, so the member behind slows nobody else (its seat repeats its last input until then)
         int clockLoadMs = 20000;
         // --clock-own-start: on the clock each member starts at its own delay (clock::adviseDelay of its own round trip) instead of the
         // farthest member's, and its delay advice waits for its own first second only, not every member's (Server::pace): a far or slow
@@ -222,6 +225,28 @@ namespace wotm_net
         // tests only (--test-drop-promote): ignore Promote so stream-first clients exercise the PromoteRetry -> stayThin fallback
         bool dropPromote = false;
     };
+
+    // ServerConfig::stateAtFight: what a stream-first joiner whose game reached the fight does about its state (Server::askStateAtFight),
+    // given the room's transfer, the first frame its inputs reach (`floor`: its ThinStart) and whether a kept state is still being sent
+    // to someone. Share: the transfer on its way is of a frame it reaches; Kept: the kept state is; Wait: one of an earlier frame ends
+    // first (a kept one in use is not cut off under its takers); Begin: a new transfer, also in place of one on its way that nobody
+    // waits for any more (Transfer::unwanted), which a stream-first join does not share either (Server::attachJoiner)
+    enum class AtFightAsk { Wait, Share, Kept, Begin };
+    struct TransferView
+    {
+        bool active = false, complete = false, cached = false, unwanted = false;
+        uint32_t asked = 0;
+    };
+    inline AtFightAsk atFightAsk(const TransferView &t, uint32_t floor, bool keptInUse)
+    {
+        if (t.active && t.unwanted && !t.complete)
+            return AtFightAsk::Begin;
+        if (t.active)
+            return !t.complete && t.asked >= floor ? AtFightAsk::Share : AtFightAsk::Wait;
+        if (t.cached && t.asked >= floor)
+            return AtFightAsk::Kept;
+        return t.cached && keptInUse ? AtFightAsk::Wait : AtFightAsk::Begin;
+    }
 
     class Server
     {
@@ -360,6 +385,10 @@ namespace wotm_net
             // a thin seat taken mid-fight gets none of the copy's drawing until its first sample: till then its game loads the stage and
             // cannot draw, and the frames would only share its line with that download
             bool sceneHeld = false;
+            // ServerConfig::stateAtFight: a stream-first joiner whose state is asked once its game is at the fight, until it is asked
+            // (askStateAtFight: once per join); stateFloor is its first input frame (its ThinStart), the oldest state it can run from
+            bool asksAtFight = false;
+            uint32_t stateFloor = 0;
             std::string config;              // a watcher's config hash, checked against the fight's once that is known
             // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest
             bool bot = false;
@@ -838,6 +867,8 @@ namespace wotm_net
         std::chrono::milliseconds stateCacheLife() const;   // stateCacheMs, cut to half the watcher lag limit
         // the slots and watchers still waiting for the room's state (Transfer), joiners first
         std::vector<Slot *> stateWaiters(Match &m);
+        bool servesAtFight(const Match &m, const Slot &s) const;
+        void askStateAtFight(Match &m);
         // a watcher more than watchBehindMs of frames behind the newest input (its acks) is dropped; the cache expires
         void tickWatchers(Match &m);
         // out of the match (Reject with `why` when its connection is up, or Desync when `desyncFrame` is given) and, in the world, out of

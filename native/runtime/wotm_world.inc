@@ -83,7 +83,7 @@ namespace wotm_world
     // moved far below and away from the stage, and its Monster::update and Monster::takeDamage skipped. A player's takeover clears the mark:
     // Monster::aiInit respawns it at a start point at full health, shown, and its pad drives it (wotm_multi). Every PC reads the same
     // inputs, so every PC parks and unparks a seat on the same frame; the flags are a rollback snapshot piece (wotm_rollback.inc).
-    constexpr int kParkSeats = 16;
+    constexpr int kParkSeats = 16;   // a parked fight never seats past 16 (the server seats past 16 only a fight not parked: startMatch)
     constexpr float kParkXZ = 50000.f, kParkY = -50000.f;
     bool g_parkFight = false;               // WOTM_NETPARK set (install)
     uint8_t g_parked[kParkSeats] = {};      // 1 while the seat is parked

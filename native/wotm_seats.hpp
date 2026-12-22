@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 namespace wotm::seats
 {
@@ -27,17 +28,29 @@ inline int gamePlayers(const char *park)
     const int n = park ? std::atoi(park) : 0;
     return n >= 1 && n <= 4 ? n : 4;
 }
-// The game's players in a fight of `seats` seats that asks for `wanted`: no more than the seats, and at least the seats past the 12 AIs
-// the game holds (TheGame::m_monsters[4..15]), so no seat lands past the 12 pad seats whatever WOTM_NETPARK says
-inline int fightGamePlayers(int seats, int wanted) { return std::max(std::min(seats, wanted), seats - 12); }
-// This process's game players (its WOTM_NETPARK and WOTM_PLAYERS, read once): every PC of a fight and its copy get the same from the
-// MATCH line
+// The AIs the game holds for a fight of `seats` seats: 12 (TheGame::m_monsters[4..15]), and past 16 seats the past-16 tables' 26
+// (m_monsters[4..29], wotm_bigfight.hpp: a big-map world fight seats them, every game of it on those tables)
+inline int gameAiSeats(int seats) { return seats > 16 ? 26 : 12; }
+// The most seats (WOTM_PLAYERS) a game can play: 16, or 30 on the past-16 tables (WOTM_PAST16=1, 128 MB), the only ones past 12 AIs
+inline int maxSeats(bool past16) { return past16 ? 30 : 16; }
+// The game's players in a fight of `seats` seats that asks for `wanted`: no more than the seats, and at least the seats past the AIs
+// the game holds (gameAiSeats), so no seat lands past its pad seats whatever WOTM_NETPARK says
+inline int fightGamePlayers(int seats, int wanted) { return std::max(std::min(seats, wanted), seats - gameAiSeats(seats)); }
+// The game players from WOTM_PLAYERS (`players`) and WOTM_NETPARK (`park`): seats past maxSeats(past16) are ignored, as the runtime
+// ignores them (wotm_overrides.cpp), so every reader of the seats computes the game's own slots
+inline int gamePlayersOf(const char *players, const char *park, bool past16)
+{
+    const int seats = players ? std::atoi(players) : 0;
+    const int wanted = gamePlayers(park);
+    return seats >= 1 && seats <= maxSeats(past16) ? fightGamePlayers(seats, wanted) : wanted;
+}
+// This process's game players (its WOTM_NETPARK, WOTM_PLAYERS and WOTM_PAST16, read once): every PC of a fight and its copy get the
+// same from the MATCH line
 inline int envGamePlayers()
 {
     static const int n = [] {
-        const int seats = std::atoi(std::getenv("WOTM_PLAYERS") ? std::getenv("WOTM_PLAYERS") : "0");
-        const int wanted = gamePlayers(std::getenv("WOTM_NETPARK"));
-        return seats >= 1 ? fightGamePlayers(seats, wanted) : wanted;
+        const char *past16 = std::getenv("WOTM_PAST16");
+        return gamePlayersOf(std::getenv("WOTM_PLAYERS"), std::getenv("WOTM_NETPARK"), past16 && std::strcmp(past16, "1") == 0);
     }();
     return n;
 }

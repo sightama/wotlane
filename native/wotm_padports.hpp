@@ -1,4 +1,4 @@
-// ABOUTME: Seats 9 to 16 read their pad through the game's input library by borrowing its port 7 around one loadPadInputs call:
+// ABOUTME: Seats 9 to 30 read their pad through the game's input library by borrowing its port 7 around one loadPadInputs call:
 // ABOUTME: the per-port words the read path keeps, saved and put back. Pure (guest RAM in, guest RAM out); tested in native/tests.
 #pragma once
 
