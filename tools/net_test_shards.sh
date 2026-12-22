@@ -29,7 +29,8 @@ expected=$(grep -c . "$dir/tests.list")
 pids=
 k=1
 while [ "$k" -le "$n" ]; do
-    "$exe" --shard "$k/$n" ${only:+"$only"} >"$dir/test.$k.log" 2>&1 &
+    # its status and the second it ended, kept for the report (each shard's own time: the slowest says how even the split is)
+    (status=0; "$exe" --shard "$k/$n" ${only:+"$only"} >"$dir/test.$k.log" 2>&1 || status=$?; date +%s >"$dir/test.$k.end"; exit "$status") &
     pids="$pids $!"
     k=$((k + 1))
 done
@@ -39,6 +40,7 @@ for pid in $pids; do
     status=0
     wait "$pid" || status=$?
     log=$dir/test.$k.log
+    echo "shard $k/$n took $(($(cat "$dir/test.$k.end" 2>/dev/null || date +%s) - start)) s"
     grep -v '^ok ' "$log" | sed "s|^|[shard $k/$n] |"
     ran=$(sed -n 's/^\([0-9][0-9]*\) test(s) run$/\1/p' "$log")
     if [ -z "$ran" ]; then

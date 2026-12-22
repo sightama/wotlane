@@ -69,6 +69,8 @@ class NetTestShards(unittest.TestCase):
                          if line.startswith('ok '))
             self.assertEqual(ran, ['t1', 't2', 't3', 't4', 't5', 't6', 't7'])
             self.assertIn(f'7 tests in {n} shards', out)
+            for k in range(1, n + 1):   # each shard's own time: the slowest one says how even the split is
+                self.assertRegex(out, rf'shard {k}/{n} took \d+ s')
 
     def test_a_name_filter_goes_to_every_shard(self):
         status, out, _ = self.run_shards(2, only='t2')
