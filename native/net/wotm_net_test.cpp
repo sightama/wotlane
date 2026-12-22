@@ -15193,6 +15193,8 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
         CHECK(waitFor([&] { return fs::exists(dir / "env1.txt"); }, 10000));
+        if (!fs::exists(dir / "env1.txt"))   // (no first copy: nothing to rename, and the checks above failed already)
+            return;
         fs::rename(dir / "env1.txt", dir / "env.txt");
         auto copy = playCopy(hostedCopyEnv(dir));
         CHECK(waitFor([&] { return copy->frame > 30; }, 10000));

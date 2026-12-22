@@ -311,7 +311,7 @@ if [ -n "$kill_copy_at" ]; then
     check "the new copy referees" "$(yes_if 'it referees from frame' "$out/server.log")"
     if [ -n "$stay_thin" ]; then
         check "Cy kept its seat through the restart" "$(no_if '^\[net\] stopped' "$out/Cy.err.log")"
-        tail -n "+$cy_from" "$out/Cy.err.log" >"$out/Cy.after-kill.log"
+        tail -n "+$cy_from" "$out/Cy.err.log" 2>/dev/null >"$out/Cy.after-kill.log" || :   # (no log: Cy never ran, the check below fails)
         check "Cy drew again after the kill" "$(yes_if '^\[thin\] a frame after [0-9]+ ms with none' "$out/Cy.after-kill.log")"
     fi
 fi
