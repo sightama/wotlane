@@ -198,7 +198,7 @@ async function runView(pw, o, base, world, view, check) {
 async function main() {
   const o = args();
   const children = [];
-  let base = o.url, world = null;
+  let base = o.url, world = null, rows = [];
   if (!o.url) {
     const port = await freePort();
     children.push(spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', o.site, '--data', o.data], { stdio: 'ignore' }));

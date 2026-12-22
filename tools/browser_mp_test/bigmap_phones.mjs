@@ -1,6 +1,6 @@
 // ABOUTME: The phone release check for big maps: bigmap_join.mjs once per phone view (an iPhone in WebKit, an Android phone in Chromium,
 // ABOUTME: and each phone's screen without phone signals), one local big-map world each, judged and printed as one table.
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
@@ -54,6 +54,7 @@ const rows = [];
 for (const view of VIEWS.filter((v) => o.only.includes(v.name))) {
   const dir = join(o.out, view.name), json = join(dir, 'result.json');
   mkdirSync(dir, { recursive: true });
+  rmSync(json, { force: true }); // a run that dies before writing its result must not be judged on an earlier run's
   console.log(`${view.name}: ${view.what} ...`);
   const run = spawnSync('node', [join(REPO, 'tools/browser_mp_test/bigmap_join.mjs'), '--mods', o.mods, '--join', 'stream', ...view.args,
     '--seconds', String(o.seconds), '--out', dir, '--json', json, ...(o.site ? ['--site', o.site] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
