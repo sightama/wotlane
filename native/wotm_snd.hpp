@@ -671,6 +671,7 @@ public:
         }
         StreamData sd;
         sd.channels = hd.nch; sd.rate = hd.rate; sd.vol = hd.vol; sd.pan = hd.pan;
+        sd.name = {lsn, load->start, load->perCh, load->inter, load->nch};
         for (u32 c = 0; c < hd.nch; ++c) sd.data[c] = load->bytes[c];
         return startStream(sd, vol, pan, group);
     }
@@ -863,10 +864,16 @@ private:
     struct BankSlot { u32 handle = 0; u32 lsn = 0; std::shared_ptr<Bank> bank; bool game = false; };   // game: a mod bank (loadModBank)
     struct Retired { u32 handle; u32 lsn; u32 frame; std::shared_ptr<Bank> bank; };
     // A stream as the file lays it out: each channel's samples (shared; a snapshot keeps the same blob) and the header's volumes and rate
+    // Where a stream's samples are on the disc, as its header sector says (StreamHeader): what a load of them needs, so another PC can
+    // load them from this alone (a drop-in's joiner: the state names a stream instead of carrying its samples). lsn 0: none
+    struct StreamName {
+        u32 lsn = 0, start = 0, perCh = 0, inter = 0, nch = 0;
+    };
     struct StreamData {
         std::array<rollback::Blob, 2> data;
         std::array<s32, 2> vol{{127, 127}}, pan{{0, 0}};
         u32 channels = 0, rate = 0;
+        StreamName name;
     };
     // What a stream's header sector says: `perCh` bytes of samples per channel, from byte `start` of the file, the channels taking turns
     // every `inter` bytes
@@ -892,6 +899,7 @@ private:
     // with the stage's own. Frame locked (online) that is kMusicLoadFrames game frames after it starts; not frame locked (single player, no
     // frame is counted) a delay from its start that the stage's last loads fit in. A desktop build reads at once, as does a voice, a short stream or music whose first read came at once (cached)
     static constexpr size_t kMusicBytes = 2u << 20;
+    static constexpr u32 kMaxStreamBytes = 64u << 20;   // the most a channel of a named stream may ask for (a state from another PC)
     static constexpr int kAtOnceMs = 100;   // a stream's first read faster than this was not a download
     static constexpr u32 kFadeSamples = 2400;   // 50 ms: the fade-in of music whose samples came late
     static constexpr u32 kMusicLoadFrames = 30;
@@ -1050,7 +1058,7 @@ private:
         for (int i = 0; i < ss.nChildren; ++i) destroySound(ss.child[size_t(i)]);
         const int nv = ss.kind == 2 ? ss.nch : ss.nVoices;
         for (int i = 0; i < nv; ++i) freeVoice(ss.voice[size_t(i)]);
-        if (ss.kind == 2) streamData_[size_t(2 * s)] = streamData_[size_t(2 * s + 1)] = nullptr;
+        if (ss.kind == 2) streamData_[size_t(2 * s)] = streamData_[size_t(2 * s + 1)] = nullptr, streamName_[size_t(s)] = StreamName{};
         ss = SoundState{};
     }
     // Destroys the sounds of a list of roots (the game's or the port's) that `gone` says, keeping the order of the rest
@@ -1449,6 +1457,7 @@ private:
         ss.vol = vol;
         ss.pan = pan;
         ss.nch = u8(sd.channels);
+        streamName_[size_t(s)] = sd.name;
         for (u32 c = 0; c < sd.channels; ++c) {
             const int vi = allocVoice();
             if (vi < 0) {
@@ -1528,9 +1537,13 @@ private:
             if (v.used && v.srcKind == 2) { v.src.h1 = v.src.h2 = 0; v.fifo.fill(0); }
         }
         w.bytes(saveBuf_.get(), sizeof st_);
+        // each stream: where it is on the disc, then its channels' samples, which a load of that place makes again (Writer::blob's remade)
         for (int s = 0; s < kMaxSounds; ++s)
-            if (st_.sounds[size_t(s)].kind == 2)
-                for (int c = 0; c < st_.sounds[size_t(s)].nch; ++c) w.blob(streamData_[size_t(2 * s + c)]);
+            if (st_.sounds[size_t(s)].kind == 2) {
+                const StreamName &n = streamName_[size_t(s)];
+                w.pod(n);
+                for (int c = 0; c < st_.sounds[size_t(s)].nch; ++c) w.blob(streamData_[size_t(2 * s + c)], n.lsn != 0);
+            }
     }
     void loadState(rollback::Reader &r);
     // A restored stream voice's decoder history and fifo (zeros in a snapshot): decoded again from the ring's history before the blocks
@@ -1574,6 +1587,7 @@ private:
     std::array<BankSlot, kBankSlots> slots_{};
     std::vector<Retired> retired_;
     std::array<rollback::Blob, 2 * kMaxSounds> streamData_{};   // the samples of stream sound s's channel c at 2 * s + c (a snapshot shares them)
+    std::array<StreamName, kMaxSounds> streamName_{};            // where stream sound s's samples are on the disc (a snapshot saves it)
     std::array<const u8 *, kMaxVoices> voiceData_{};            // where each used voice's samples are (found again after a restore)
     std::array<u16, kMaxVoices> fadeLeft_{};                    // a stream whose samples came late: output samples of fade-in still to run (not state: only what is heard)
     std::array<bool, kMaxVoices> noSamples_{};                  // a stream voice that has run past its samples' mark, silent: its first block to come fades in
@@ -1908,10 +1922,36 @@ inline void Engine::loadState(rollback::Reader &r) {
     EngineState *want = restoreBuf_.get();
     r.bytes(want, sizeof *want);
     std::array<rollback::Blob, 2 * kMaxSounds> blobs{};
+    std::array<StreamName, kMaxSounds> names{};
     for (int s = 0; s < kMaxSounds && r.ok; ++s)
-        if (want->sounds[size_t(s)].kind == 2 && want->sounds[size_t(s)].nch <= 2)
+        if (want->sounds[size_t(s)].kind == 2 && want->sounds[size_t(s)].nch <= 2) {
+            names[size_t(s)] = r.pod<StreamName>();
             for (int c = 0; c < want->sounds[size_t(s)].nch; ++c) blobs[size_t(2 * s + c)] = r.blob();
+        }
     if (!r.ok) return;
+    // a stream that came without its samples (a drop-in state names it): this PC's own load of that place, the one it has (a second
+    // restore, a rollback while it loads) or a new one, queued once the state is known good. Its values come with the state: nothing
+    // is read here, on the game's thread
+    std::vector<std::shared_ptr<StreamLoad>> newLoads;
+    for (int s = 0; s < kMaxSounds; ++s) {
+        const SoundState &ss = want->sounds[size_t(s)];
+        if (ss.kind != 2 || ss.nch == 0 || ss.nch > 2 || blobs[size_t(2 * s)]) continue;
+        const StreamName &n = names[size_t(s)];
+        if (n.lsn == 0 || n.nch != ss.nch || n.perCh == 0 || n.perCh > kMaxStreamBytes || n.inter == 0) { r.ok = false; return; }
+        std::shared_ptr<StreamLoad> load;
+        for (const auto &l : loads_)
+            if (l->lsn == n.lsn && l->start == n.start && l->perCh == n.perCh && l->inter == n.inter && l->nch == n.nch) load = l;
+        for (const auto &l : newLoads)
+            if (l->lsn == n.lsn && l->start == n.start && l->perCh == n.perCh && l->inter == n.inter && l->nch == n.nch) load = l;
+        if (!load) {
+            load = std::make_shared<StreamLoad>();
+            load->lsn = n.lsn; load->start = n.start; load->perCh = n.perCh; load->inter = n.inter; load->nch = n.nch;
+            load->read = reader_;
+            for (u32 c = 0; c < n.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(n.perCh, u8(0));
+            newLoads.push_back(load);
+        }
+        for (u32 c = 0; c < ss.nch; ++c) blobs[size_t(2 * s + int(c))] = load->bytes[c];
+    }
     // the banks the snapshot had loaded: the ones loaded now, or the ones the game unloaded since
     std::array<std::shared_ptr<Bank>, kBankSlots> bankAt;
     std::array<u32, kBankSlots> handleAt{};
@@ -1950,6 +1990,17 @@ inline void Engine::loadState(rollback::Reader &r) {
     for (int s = 0; s < kMaxSounds; ++s) {
         streamData_[size_t(2 * s)] = std::move(blobs[size_t(2 * s)]);
         streamData_[size_t(2 * s + 1)] = std::move(blobs[size_t(2 * s + 1)]);
+        streamName_[size_t(s)] = names[size_t(s)];
+    }
+    for (auto &load : newLoads) {
+        while (loads_.size() >= kStreamLoads && loads_.back()->done) loads_.pop_back();   // the oldest finished ones make room
+        loads_.insert(loads_.begin(), load);
+        {
+            std::lock_guard<std::mutex> lg(loadM_);
+            loadQueue_.push_back(std::move(load));
+            if (!loadThread_.joinable()) loadThread_ = std::thread([this] { loaderMain(); });
+        }
+        loadCv_.notify_all();
     }
     for (int i = 0; i < kMaxVoices - kHostVoices; ++i) {   // the port's own voices keep their samples
         const VoiceState &v = st_.voices[size_t(i)];

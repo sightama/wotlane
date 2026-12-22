@@ -1394,6 +1394,19 @@ namespace
         CHECK(st.compare(shared, apart).equal);
     }
 
+    // a blob its piece can make again on its own (a stream it reads from the disc) is marked so in the snapshot's table
+    TEST(rollback_blob_its_piece_can_make_again_is_marked)
+    {
+        const rb::Blob kept = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(10, 1)), read = kept;
+        rb::State st;
+        st.add({"streams", [&](rb::Writer &w) { w.blob(kept); w.blob(read, true); }, [&](rb::Reader &r) { r.blob(); r.blob(); }});
+        rb::Snapshot s;
+        st.save(s, 0);
+        CHECK(s.blobs.size() == 2u && s.remade == std::vector<uint8_t>({0, 1}));
+        st.save(s, 0);   // a save starts the table again
+        CHECK(s.remade.size() == 2u);
+    }
+
     // A snapshot from code that saved more or less than it loads is refused
     TEST(rollback_load_refuses_a_snapshot_of_another_shape)
     {
@@ -1832,6 +1845,52 @@ namespace
                 CHECK(b->get() == joinerBase.blobs[0].get() || b->get() == joinerBase.blobs[1].get() || b->get() == joinerBase.blobs[2].get());
         }
         CHECK(sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
+    }
+
+    // a stream its piece reads from the disc itself (rb::Writer::blob's `remade`) travels as neither samples nor a place: the joiner's
+    // piece makes it again from its own state. So a donor whose read of it failed partway, or whose download is not done, sends the same
+    // bytes as one that has it all, and a stream started since the first frame sends none of its samples
+    TEST(dropin_state_names_a_stream_its_piece_reads_itself_and_sends_none_of_its_samples)
+    {
+        struct Pc
+        {
+            rb::Blob held, started;   // a stream of the first frame, and one started since
+            uint32_t place = 0;       // where they are on the disc, in the piece's own bytes
+            rb::State st;
+            Pc()
+            {
+                st.add({"streams", [this](rb::Writer &w) { w.pod(place); w.blob(held, true); w.blob(started, true); },
+                        [this](rb::Reader &r) { place = r.pod<uint32_t>(); held = r.blob(); started = r.blob(); }});
+            }
+        };
+        const auto samples = [](size_t in) {   // 5000 bytes of 9, of which only the first `in` arrived (the rest is zeros)
+            std::vector<uint8_t> v(5000, 0);
+            std::fill(v.begin(), v.begin() + ptrdiff_t(in), 9);
+            return std::make_shared<const std::vector<uint8_t>>(std::move(v));
+        };
+        std::vector<std::vector<uint8_t>> sent;
+        for (const size_t in : {size_t(5000), size_t(1200)})   // a donor with all of it, one whose read failed after 1200 bytes
+        {
+            Pc donor, joiner;
+            donor.held = samples(in);
+            joiner.held = samples(5000);
+            rb::Snapshot donorBase, joinerBase, now;
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            donor.place = 77;
+            donor.started = samples(in);
+            donor.st.save(now, 900);
+            sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            CHECK(sent.back().size() < 600u);   // no samples travel, not even the new stream's
+            rb::Snapshot got;
+            std::string why;
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(why.empty() && got.blobs.size() == 2u && got.remade == std::vector<uint8_t>({1, 1}));
+            CHECK(!got.blobs[0] && !got.blobs[1]);   // for the joiner's piece to make again
+            CHECK(joiner.st.load(got) && joiner.place == 77u && !joiner.held && !joiner.started);
+        }
+        CHECK(sent[0] == sent[1]);   // the failed read changes nothing the donor sends
     }
 
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
@@ -3078,6 +3137,156 @@ namespace
         CHECK(both.blobs.size() == 2 && both.blobs[0] && both.blobs[0] == both.blobs[1]);
         gate = true;
         e.waitStreams();
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // a snapshot as a drop-in's joiner decodes it: the streams its engine reads itself come with no samples (wotm::dropin::decode)
+    rb::Snapshot withoutRemadeBlobs(rb::Snapshot s)
+    {
+        for (size_t i = 0; i < s.blobs.size() && i < s.remade.size(); ++i)
+            if (s.remade[i])
+                s.blobs[i] = nullptr;
+        return s;
+    }
+
+    // the engine's loads of streams it no longer plays make room for these (kStreamLoads of them, each loaded), as on a joiner that never
+    // read the stream of the state it restores
+    void loadOtherStreams(wotm::snd::Engine &e, uint32_t firstLsn)
+    {
+        for (uint32_t lsn = firstLsn; lsn < firstLsn + 4; ++lsn)
+        {
+            e.playStream(lsn, 0x400, 0, 1);
+            e.waitStreams();
+        }
+        e.stopAll();
+    }
+
+    // a drop-in state names a stream by its place on the disc (its samples never travel): the joiner's engine starts its own load of it
+    // from the values the state carries (no header read on the game's thread, which in a browser may wait on a download), plays it
+    // silent and in step with the donor's until the samples are in, and keeps that one load through its rollbacks and a second restore
+    TEST(sound_engine_restores_a_named_stream_from_its_own_load)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream(6);
+        std::atomic<bool> gate{true};
+        std::atomic<int> headers{0}, loadsOf520{0};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 520 || lsn > 524 || sectors * 2048u > file.size())
+                return false;
+            if (sectors == 1)
+                ++headers;
+            else
+            {
+                while (!gate.load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (lsn == 520)
+                    ++loadsOf520;
+            }
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        auto frames = [&](int n, std::vector<int16_t> &out) {
+            for (int f = 0; f < n; ++f)
+            {
+                e.advanceFrame(1);
+                std::vector<int16_t> buf(2 * 800);
+                e.mix(buf.data(), 800);
+                out.insert(out.end(), buf.begin(), buf.end());
+            }
+        };
+        auto loud = [](const std::vector<int16_t> &v) { return std::any_of(v.begin(), v.end(), [](int16_t s) { return s != 0; }); };
+        const uint32_t music = e.playStream(520, 0x400, 0, 1);
+        CHECK(music != 0);
+        e.waitStreams();
+        std::vector<int16_t> warm;
+        frames(2, warm);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot donor;
+        st.save(donor, 0);
+        CHECK(donor.blobs.size() == 1u && donor.remade == std::vector<uint8_t>({1}));
+        loadOtherStreams(e, 521);
+        const rb::Snapshot named = withoutRemadeBlobs(donor);
+        gate = false;   // the joiner's download of it does not come yet
+        const int headersBefore = headers, loadsBefore = loadsOf520;
+        CHECK(st.load(named) && e.playing(music));
+        CHECK(headers == headersBefore);   // nothing read on this thread
+        std::vector<int16_t> quiet;
+        frames(4, quiet);
+        CHECK(!loud(quiet));
+        rb::Snapshot joiner, early;
+        st.save(joiner, 0);
+        CHECK(joiner.blobs.size() == 1u && joiner.blobs[0]);   // its own load's buffer
+        const rb::Blob own = joiner.blobs[0];
+        // a rollback, and the named state restored again, while the load waits: the same load
+        CHECK(st.load(named));
+        st.save(early, 0);
+        CHECK(early.blobs[0] == own);
+        frames(2, quiet);
+        CHECK(st.load(joiner));
+        st.save(early, 0);
+        CHECK(early.blobs[0] == own);
+        gate = true;
+        e.waitStreams();
+        CHECK(loadsOf520 == loadsBefore + 1);   // one load of it in all
+        // in step: the joiner's 4 silent frames left the state the donor's 4 heard frames leave
+        CHECK(st.load(donor));
+        std::vector<int16_t> heard;
+        frames(4, heard);
+        rb::Snapshot donorAfter;
+        st.save(donorAfter, 0);
+        CHECK(loud(heard) && st.compare(joiner, donorAfter).equal);
+        // and once in, it is heard
+        CHECK(st.load(named));
+        std::vector<int16_t> late;
+        frames(2, late);
+        CHECK(loud(late));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // a joiner whose read of a named stream fails (a disc chunk that never comes) plays it silent to the same end as the donor's
+    TEST(sound_engine_named_stream_whose_read_fails_ends_as_the_donors_does)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream(6);
+        std::atomic<bool> fail{false};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 530 || lsn > 534 || sectors * 2048u > file.size() || (fail && lsn == 530 && sectors > 1))
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const auto framesToEnd = [&](uint32_t h) {
+            int n = 0;
+            std::vector<int16_t> drop(2 * 800);
+            while (e.playing(h) && n < 1000)
+            {
+                e.advanceFrame(1);
+                e.mix(drop.data(), 800);
+                ++n;
+            }
+            return n;
+        };
+        const uint32_t music = e.playStream(530, 0x400, 0, 1);
+        CHECK(music != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot donor;
+        st.save(donor, 0);
+        const int donorEnd = framesToEnd(music);
+        CHECK(donorEnd > 0 && donorEnd < 1000);
+        loadOtherStreams(e, 531);
+        fail = true;
+        CHECK(st.load(withoutRemadeBlobs(donor)) && e.playing(music));
+        e.waitStreams();   // the load gives up
+        CHECK(framesToEnd(music) == donorEnd);
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
