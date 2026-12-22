@@ -34,8 +34,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      # the netcode tests in WOTM_NET_TEST_SHARDS processes side by side (tools/net_test_shards.sh): every test once, in one of them
       - name: netcode (wotm_server, wotm_net_test)
         run: sh tools/test_net.sh
+        env:
+          WOTM_NET_TEST_SHARDS: 2
       - name: native layer unit tests
         run: sh tools/test_native.sh
       # after the netcode: test_net_lobby.py starts the wotm_server just built
@@ -89,9 +92,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - name: netcode (wotm_server, wotm_net_test)
+      - name: netcode build (wotm_server, wotm_net_test)
         shell: cmd
-        run: tools\build_net.bat
+        run: tools\build_net.bat notest
+      - name: netcode tests
+        shell: bash
+        run: sh tools/net_test_shards.sh native/net/build/wotm_net_test.exe native/net/build
+        env:
+          WOTM_NET_TEST_SHARDS: 2
       - name: native layer unit tests
         shell: cmd
         run: tools\test_native.bat
