@@ -503,11 +503,14 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   (`navigator.deviceMemory`) or a browser that draws without the graphics card (software rendering: it can't keep a big map's pace).
   Those keep to the 64 MB build, so big maps are refused to them, and the refusal's sentence says why (`web/lobby.js` `bigMapBlock`).
   A phone's page opened with `?WOTM_BIGMAP_PHONE=1` (off by default, until a real phone shows it holds up) says `ram=128` too, to
-  draw the copy's stream only. The server lets a 30 Hz device (`hz=30` or a phone's User-Agent) onto a big map only when it can seat it
-  on the stream: in the world (a lobby of its own has no copy), with the thin stream and the server clock on, a copy that can start, and
-  the client asking for the stream (`promote=1`, or `thin=1` to watch). Otherwise it refuses it with `bigmap-ram` (`playsBigMap`,
-  `bigMapRefused`), and such a client counts as nobody who plays the big map when the world picks its city (the rotation, the vote, a
-  fight left without one, the list's `bigmap=1`). This holds for a computer measured slow (`hz=30`, `ram=128`) as well, with or without
+  draw the copy's stream only. The server lets a 30 Hz device (`hz=30` or a phone's User-Agent) onto a big map only where the copy's
+  stream draws it: before a fight, in the world (a lobby of its own has no copy) with the thin stream on, no spectate delay, the server
+  clock for a seat, a copy that can start, and the client asking for the stream (`promote=1`, or `thin=1` to watch); in a fight, where
+  the fight seats it thin (`thinPlayerFor`, `thinFor`) and a copy draws it (live, or restarting). One rule decides it everywhere
+  (`wotm::worldstages::bigMapPlay`, its facts from `Server::bigMapFacts`): joining, watching, a lobby's stage, the world's city (the
+  rotation, the vote, a fight left without one, the list's `bigmap=1`) and a fight being made, which moves to a city that is no big map
+  when it would not draw such a fighter (a copy host that left, the clock off). A refused client gets `bigmap-ram`, which names the
+  stream instead of the RAM when it has the 128 MB game. This holds for a computer measured slow (`hz=30`, `ram=128`) as well, with or without
   the phone flag. A MATCH that would still have the phone run its own
   game (no `thin=1`, or `promote=1`) sends the page back to the choice with the same refusal (`phoneOwnGameOnBigMap`).
   `node tools/browser_mp_test/bigmap_phones.mjs --mods <folder>` checks both ways in an iPhone (WebKit) and an Android phone (Chrome).

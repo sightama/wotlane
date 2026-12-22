@@ -14703,6 +14703,99 @@ namespace
         CHECK(worldMatch(a).at("stage") == "4");
     }
 #endif
+    // the one rule every big-map check asks (admission, watching, the world's city, a fight being made, a lobby's stage): a game that
+    // loads big maps, and a 30 Hz device only where the copy's stream draws it
+    TEST(phone_big_map_rule_table)
+    {
+        namespace ws = wotm::worldstages;
+        using P = ws::BigMapPlay;
+        using F = ws::BigMapFight;
+        struct Row
+        {
+            const char *what;
+            ws::BigMapFacts f;
+            P want;
+        };
+        const auto facts = [](int ram, bool half, F fight, bool asks, bool streams, bool canStart, bool thin, bool copy) {
+            ws::BigMapFacts f;
+            f.ramMb = ram, f.halfRate = half, f.fight = fight, f.asksStream = asks, f.worldStreams = streams, f.copyCanStart = canStart;
+            f.thin = thin, f.copyDraws = copy;
+            return f;
+        };
+        const Row rows[] = {
+            {"64 MB, before a fight", facts(64, false, F::none, true, true, true, false, false), P::noRam},
+            {"64 MB, in a fight, thin", facts(64, true, F::running, true, true, true, true, true), P::noRam},
+            {"128 MB at 60 Hz, nothing streams", facts(128, false, F::none, false, false, false, false, false), P::plays},
+            {"128 MB at 60 Hz, in a fight", facts(128, false, F::running, false, false, false, false, false), P::plays},
+            {"30 Hz, before: asks, streams, a copy can start", facts(128, true, F::none, true, true, true, false, false), P::plays},
+            {"30 Hz, before: asks no stream", facts(128, true, F::none, false, true, true, false, false), P::noStream},
+            {"30 Hz, before: the world does not stream (a lobby, a delay, no clock)", facts(128, true, F::none, true, false, true, false, false), P::noStream},
+            {"30 Hz, before: no copy can start", facts(128, true, F::none, true, true, false, false, false), P::noStream},
+            {"30 Hz, being made: thin seat, a copy can start", facts(128, true, F::making, false, false, false, true, true), P::plays},
+            {"30 Hz, being made: its seat not thin", facts(128, true, F::making, true, true, true, false, true), P::noStream},
+            {"30 Hz, being made: no copy can start", facts(128, true, F::making, true, true, true, true, false), P::noStream},
+            {"30 Hz, running: thin, the copy draws", facts(128, true, F::running, false, false, false, true, true), P::plays},
+            {"30 Hz, running: thin, no copy", facts(128, true, F::running, true, true, true, true, false), P::noStream},
+            {"30 Hz, running: not thin", facts(128, true, F::running, true, true, true, false, true), P::noStream},
+        };
+        for (const Row &r : rows)
+            if (ws::bigMapPlay(r.f) != r.want)
+            {
+                std::fprintf(stderr, "  rule row: %s\n", r.what);
+                CHECK(ws::bigMapPlay(r.f) == r.want);
+            }
+        // the refusal says why: a game without the RAM, or a 30 Hz device the stream can't carry there (not "this one has 128")
+        CHECK(ws::bigMapRefusal("1", true, 64).find("this one has 64") != std::string::npos);
+        const std::string stream = ws::bigMapRefusal("1", true, 128, P::noStream);
+        CHECK(stream.rfind("bigmap-ram this world's city, stage 1, is a big map", 0) == 0);
+        CHECK(stream.find("server's stream") != std::string::npos && stream.find("128") == std::string::npos);
+    }
+    // a fight on a big-map city about to start with a 30 Hz fighter it would not draw (the clock is off: a member's build does not know
+    // it, so no seat is thin) moves to a city that is none; the refusal a 30 Hz device with 128 MB gets names the stream, not the RAM
+    TEST(phone_whose_fight_would_not_draw_it_moves_the_world_off_the_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket old, a;
+        hello(old, cfg.port, "b1", "wire=" + std::to_string(p::kWireClock - 1) + " ram=128");
+        old.sendLine("JOIN WRLD Kai 2");
+        CHECK(readUntil(old, "") == "JOINED WRLD");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "4");
+
+        ServerConfig plain = rotatingWorldConfig();   // no stream at all: starts on 9, a big map, which a 128 MB computer holds
+        plain.port = static_cast<uint16_t>(cfg.port + 1);
+        plain.worldRotateMs = 60000;
+        plain.bigMapStages = "9";
+        RunningServer rp(plain);
+        LineSocket k, b;
+        CHECK(joinWorld(k, plain.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        const std::string refused = joinWorld(b, plain.port, "Bia", 4, "b1", "hz=30 ram=128");
+        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("server's stream") != std::string::npos &&
+              refused.find("this one has") == std::string::npos);
+    }
+    // with a spectate delay nobody watches on the stream: a 30 Hz device that asks to watch a big-map city is refused before the fight
+    TEST(phone_watcher_is_refused_a_big_map_where_spectators_see_the_past)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 60000;
+        cfg.spectateDelayMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket k, w;
+        CHECK(joinWorld(k, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
 
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
     // being sealed when it came: its inputs then start at the state's frame, so its game can run from there

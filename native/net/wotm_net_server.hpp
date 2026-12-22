@@ -641,7 +641,7 @@ namespace wotm_net
         void rejoinLobby(int c, const std::vector<std::string> &w);
         // the ERROR line that keeps `name` out of lobby `l` (the owner's removals, a match on, a full lobby, another build), or "";
         // `seats`: the places taken (a JOIN counts the ghosts, whose players are coming back; their REJOIN counts only members)
-        std::string admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats);
+        std::string admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats, int monster = -1);
         // the ERROR line for a name or address the owner removed from lobby `l` (the ban still running), or ""
         std::string banError(Lobby &l, const Conn &c, const std::string &name);
         // drops expired ghosts: an owner's passes the lobby on; a lobby with nobody left closes
@@ -677,8 +677,12 @@ namespace wotm_net
         void resetWorld(Lobby &l);
         std::vector<std::string> worldList_;   // cfg_.worldStages, parsed in start()
         std::vector<std::string> bigMapList_;  // cfg_.bigMapStages, parsed in start()
+        // every big-map check's facts about client `c` in lobby `l` (wotm::worldstages::bigMapPlay), as a watcher or for a seat: `seat`, the
+        // seat it would take in a running fight (-1: its own, if it has one); `making`, the fight startMatch is making, `seat` its seat there
+        wotm::worldstages::BigMapFacts bigMapFacts(const Conn &c, const Lobby &l, bool watcher, int seat = -1, const Match *making = nullptr) const;
         bool playsBigMap(const Conn &c, const Lobby &l, bool watcher = false) const;   // this client plays a big map in this lobby
-        bool bigMapRefused(const Conn &c, const Lobby &l, const std::string &stage, bool watcher = false) const;   // a big-map stage it can't play there
+        // "" when `stage` is no big map or this client plays it in this lobby, else the ERROR line that refuses it
+        std::string bigMapError(const Conn &c, const Lobby &l, const std::string &stage, bool watcher = false, int seat = -1) const;
         bool anyPlaysBigMaps(const Lobby &l) const;                          // someone in the lobby plays big maps there
         // the city the world plays instead (big maps), never `leaving` (the city a rotation moves off) when there is another
         std::string worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving = "") const;
@@ -870,13 +874,13 @@ namespace wotm_net
         const Slot *refereeOf(const Match &m) const;
         // a spectator from this connection only draws (ServerConfig::thinStream): it asked, its build knows it, and the fight has its
         // copy live, no spectate delay and room for one more
-        bool thinFor(const Lobby &l, Match &m, const Conn &c);
+        bool thinFor(const Lobby &l, const Match &m, const Conn &c) const;
         // a member from this connection is a thin player (docs/ONLINE.md "Thin players"): it runs no game and holds its seat by its samples
         // alone, so it sends no hashes and takes no state. It asked to only draw (or, on a big-map stage, `bigMap`, to join on the stream
         // first: its own game could not keep a big map's pace, so it stays on the stream), its build knows thin players, and the fight runs on the
         // server clock with the copy drawing (live, for a fight in progress: `midFight`) and no spectate delay, in a seat the copy draws
         // (proto::kSceneSeats)
-        bool thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight, bool bigMap);
+        bool thinPlayerFor(const Match &m, const Conn &c, size_t seat, bool midFight, bool bigMap) const;
         bool bigMapFight(const Lobby &l) const;   // the lobby's stage is one of --bigmap-stages
         bool copyCanStart() const;   // a copy of a fight can start now: in a process here (--sim-exe, or a test's simStart) or on a connected copy host
         // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too

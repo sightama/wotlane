@@ -139,6 +139,33 @@ inline int ramOf(const std::string &v)
 }
 inline bool playsBigMaps(int ramMb) { return ramMb >= kBigMapRamMb; }
 
+// Whether a client plays a big map where it is, or asks to be: a game that loads one (playsBigMaps), and for a 30 Hz device (a phone, or
+// a computer measured slow) only where the server's copy draws it on its stream, since its own game can't keep a big map's pace. The
+// server gathers the facts in one place (Server::bigMapFacts) and every big-map check asks bigMapPlay
+enum class BigMapPlay { plays, noRam, noStream };
+enum class BigMapFight { none, making, running };   // the lobby's fight: none yet, being made (its seats set, its copy to start), running
+struct BigMapFacts
+{
+    int ramMb = 0;
+    bool halfRate = false;
+    BigMapFight fight = BigMapFight::none;
+    // before a fight: it asks for the stream (thin=1, or promote=1 for a seat) at a wire level that has it, the world streams (a world
+    // with --thin-stream and no spectate delay, on the server clock for a seat) and a copy can start
+    bool asksStream = false, worldStreams = false, copyCanStart = false;
+    // in a fight: the fight draws it thin (its seat or its watcher place, or what one that comes now would get: Server::thinPlayerFor,
+    // Server::thinFor), and a copy draws the fight (one that can start, for a fight being made; live, or restarting: its thin seats wait)
+    bool thin = false, copyDraws = false;
+};
+inline BigMapPlay bigMapPlay(const BigMapFacts &f)
+{
+    if (!playsBigMaps(f.ramMb))
+        return BigMapPlay::noRam;
+    if (!f.halfRate)
+        return BigMapPlay::plays;
+    const bool drawn = f.fight == BigMapFight::none ? f.asksStream && f.worldStreams && f.copyCanStart : f.thin && f.copyDraws;
+    return drawn ? BigMapPlay::plays : BigMapPlay::noStream;
+}
+
 // The city a world plays instead of `stage`: `stage` when it is no big map or someone there can play one (`bigOk`), else the first after it
 // in the rotation that is no big map and not `leaving` (the city a rotation moves off); `stage` itself when there is none
 inline std::string playable(const std::vector<std::string> &list, const std::vector<std::string> &big, const std::string &stage, bool bigOk,
@@ -154,11 +181,12 @@ inline std::string playable(const std::vector<std::string> &list, const std::vec
 }
 
 // The refusal a game with `ramMb` gets for a big-map stage, after "ERROR " (the page tells "bigmap-ram" apart): in the world, or a lobby
-inline std::string bigMapRefusal(const std::string &stage, bool world, int ramMb = kDefaultRamMb)
+inline std::string bigMapRefusal(const std::string &stage, bool world, int ramMb = kDefaultRamMb, BigMapPlay why = BigMapPlay::noRam)
 {
-    return "bigmap-ram " + std::string(world ? "this world's city, stage " + stage + ", is" : "stage " + stage + " is") +
-           " a big map, which only a game with " + std::to_string(kBigMapRamMb) + " MB of RAM can load (this one has " +
-           std::to_string(ramMb) + "); " + (world ? "the world moves to another city when nobody can play it: try again later"
-                                                           : "pick another stage");
+    const std::string what = why == BigMapPlay::noStream
+                                 ? "a 30 Hz device plays only on the server's stream, which can't carry this one there now"
+                                 : "only a game with " + std::to_string(kBigMapRamMb) + " MB of RAM can load (this one has " + std::to_string(ramMb) + ")";
+    return "bigmap-ram " + std::string(world ? "this world's city, stage " + stage + ", is" : "stage " + stage + " is") + " a big map, which " +
+           what + "; " + (world ? "the world moves to another city when nobody can play it: try again later" : "pick another stage");
 }
 }
