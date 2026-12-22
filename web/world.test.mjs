@@ -107,11 +107,17 @@ test('a reloaded page leads its join, its waiting card and its fight start with 
   assert.match(front, /say\(note\.joining\('Joining the world as a watcher'\)\);/);
   assert.match(front, /if \(note\.on && !front\.hidden\) say\(note\.shown\(''\)\);/);
   assert.match(front, /leaveFront\(note\.shown\(watch \? 'Watching the fight\.\.\.' : 'Starting match\.\.\.'\)\);/);
-  assert.equal((front.match(/note\.end\(\);/g) ?? []).length, 3);   // both of rejoinWorld's ways out without the world, and a private lobby
+  assert.equal((front.match(/note\.end\(\);/g) ?? []).length, 4);   // both of rejoinWorld's ways out without the world, a private lobby, a hand click
   // a private lobby chosen during a retry's wait (host, join, its rejoin) ends the note before it connects: its lines are plain
   const enterLobbyText = front.slice(front.indexOf('async function enterLobby('), front.indexOf('function tabStorage('));
   assert.ok(enterLobbyText.indexOf('if (!world) note.end();') >= 0 &&
     enterLobbyText.indexOf('if (!world) note.end();') < enterLobbyText.indexOf('await enter(lobby)'));
+  // a Join or Watch click of the player's own during a retry's wait ends the automatic rejoin: no further try writes over its
+  // result, and its lines carry no update note
+  assert.match(front, /\$\('joinWorld'\)\.addEventListener\('click', byHand\(joinWorld\)\);/);
+  assert.match(front, /const byHand = \(choose\) => \(\) => \{ rejoinAttempt\+\+; note\.end\(\); return choose\(\); \};/);
+  assert.match(front, /const attempt = \+\+rejoinAttempt;/);
+  assert.match(front, /if \(attempt !== rejoinAttempt \|\| front\.hidden \|\| lobby \|\| entering\) return note\.end\(\);/);
   // a refusal with no retry ends the note at once, not after the retry's wait (a click meanwhile would show it again)
   const rejoin = front.slice(front.indexOf('async function rejoinWorld('), front.indexOf('function resetWorldCard('));
   assert.ok(rejoin.indexOf('return note.end();   // no retry') >= 0 &&
@@ -130,7 +136,7 @@ test('the world refusing this page\'s build reloads it once onto the current pag
 
 test('the front panel has a Watch button that watches the world, and a watcher comes back as one after the rotation', () => {
   assert.match(front, /\$\('watchWorld'\)\.hidden = !worldOn \|\| !world\.watchable;/);
-  assert.match(front, /\$\('watchWorld'\)\.addEventListener\('click', watchWorld\);/);
+  assert.match(front, /\$\('watchWorld'\)\.addEventListener\('click', byHand\(watchWorld\)\);/);
   assert.match(front, /code: await l\.watchWorld\(name\)/);
   assert.match(front, /storeWorldRejoin\(tabStorage\(\), \{ name: myName, monster: myMonster, watch: spectating \}, Date\.now\(\)\);/);
   assert.match(front, /if \(await \(who\.watch \? watchWorld\(\) : joinWorld\(\)\)\)/);

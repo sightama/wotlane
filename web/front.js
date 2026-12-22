@@ -252,9 +252,13 @@ window.wotmWorldNewerPage = (text) => {
 
 // the reloaded page of a player the rotation moved: the same name and monster in the world again (a watcher as a watcher); the world is
 // still emptying for a moment, so a refusal is tried again a few times
+let rejoinAttempt = 0;   // a click of the player's own (byHand) moves it on: the automatic rejoin of an earlier number stops
+// a Join or Watch click of the player's own: the automatic rejoin tries no more, and the click's lines carry no update note
+const byHand = (choose) => () => { rejoinAttempt++; note.end(); return choose(); };
 async function rejoinWorld(who) {
+  const attempt = ++rejoinAttempt;
   for (let tries = 1; ; tries++) {
-    if (front.hidden || lobby || entering) return note.end();   // the player has chosen something else
+    if (attempt !== rejoinAttempt || front.hidden || lobby || entering) return note.end();   // the player has chosen something else
     if (tries === 1) {
       $('name').value = who.name;
       $('monster').value = who.monster;
@@ -992,8 +996,8 @@ function init() {
     playStartupMovies({ mode: recall('movies', 'skippable'), overlay: $('movie'), video: $('movieVideo'), hint: $('movieHint'), log: (t) => window.wotmLog?.push(t) });
     window.wotmStart(null, await buildId());
   });
-  $('joinWorld').addEventListener('click', joinWorld);
-  $('watchWorld').addEventListener('click', watchWorld);
+  $('joinWorld').addEventListener('click', byHand(joinWorld));
+  $('watchWorld').addEventListener('click', byHand(watchWorld));
   $('playInstead').addEventListener('click', playInstead);
   worldBotsUi = bindWorldBots({
     button: $('worldBots'),
