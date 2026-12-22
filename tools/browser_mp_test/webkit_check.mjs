@@ -1,6 +1,6 @@
 // ABOUTME: Checks a built web dist in Playwright's WebKit (Safari's engine, headless and muted): as Safari on a Mac and as an iPhone held
 // ABOUTME: sideways, it boots an AI vs AI fight and joins a local world alone, and prints a table: support, frames, GPU, saves, touch, errors.
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -37,7 +37,8 @@ function args() {
     else if (k === '--out') o.out = v();
     else { console.error(USAGE); process.exit(2); }
   }
-  if (!['mac', 'iphone', 'both'].includes(o.view) || !(o.secs >= 10) || (o.url && (o.world || o.site || o.data))) { console.error(USAGE); process.exit(2); }
+  if (!['mac', 'iphone', 'both'].includes(o.view) || !(o.secs >= 10) || (o.url && (o.world || o.site || o.data || o.server))) { console.error(USAGE); process.exit(2); }
+  if (o.url && !/^https?:$/.test(URL.parse(o.url)?.protocol ?? '')) { console.error(`--url ${o.url}: not an http(s) address\n${USAGE}`); process.exit(2); }
   const rt = join(REPO, 'runtime');
   o.site = resolve(o.site || join(rt, 'web_dist'));
   o.data = resolve(o.data || join(rt, 'web_data'));
@@ -77,8 +78,9 @@ async function runView(pw, o, base, world, view, check) {
     const page = context.pages()[0] ?? await context.newPage();
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push({ text: m.text(), url: m.location().url ?? '' }); });
-    for (let t = 0; t < 60; t++) {   // the page server takes a moment
-      try { await page.goto(new URL('?WOTM_MATCH=3,1,1&WOTM_AIVSAI=1&PS2X_STATS=1', base).href); break; } catch { await sleep(500); }
+    // the local page server takes a moment to come up: it is tried for 30 s; a live site once (a page that never loads fails the view)
+    for (let t = 1; ; t++) {
+      try { await page.goto(new URL('?WOTM_MATCH=3,1,1&WOTM_AIVSAI=1&PS2X_STATS=1', base).href); break; } catch (e) { if (o.url || t >= 60) throw e; await sleep(500); }
     }
     const problem = await page.evaluate(() => (typeof window.wotmSupportProblem === 'function' ? window.wotmSupportProblem() : 'no support.js'));
     check('the support check lets the game run', problem === null, problem ?? '');
@@ -162,10 +164,10 @@ async function runView(pw, o, base, world, view, check) {
       await page.fill('#name', name);
       const button = page.locator('#joinWorld:not([hidden]):not([disabled])');
       await button.waitFor({ timeout: 60000 }).catch(() => {});
-      if (view === 'iphone') await button.tap().catch(() => {}); else await button.click().catch(() => {});
+      const pressed = await (view === 'iphone' ? button.tap() : button.click()).then(() => true, () => false);
       const w0 = Date.now();
       let first = false;
-      while (Date.now() - w0 < 240000) {
+      while (pressed && Date.now() - w0 < 240000) {
         if ((await page.evaluate(() => window.wotmFrames?.frames ?? 0).catch(() => 0)) > 0 && netStart((await log()).join('\n'))) { first = true; break; }
         await sleep(1000);
       }
@@ -198,23 +200,29 @@ async function runView(pw, o, base, world, view, check) {
 async function main() {
   const o = args();
   const children = [];
-  let base = o.url, world = null, rows = [];
-  if (!o.url) {
-    const port = await freePort();
-    children.push(spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', o.site, '--data', o.data], { stdio: 'ignore' }));
-    base = `http://127.0.0.1:${port}/`;
-  }
-  if (o.world) {
-    // the world alone: its fight starts 2 s after the first fighter joins and stays on its first city
-    const [tcpPort, wsPort] = [await freePort(), await freePort()];
-    const logPath = join(o.out, 'server.log');
-    const serverLog = openSync(logPath, 'w');
-    children.push(spawn(o.server, ['--port', String(tcpPort), '--ws-port', String(wsPort), '--world', '--world-wait', '2', '--world-rotate', '0'],
-      { stdio: ['ignore', serverLog, serverLog] }));
-    world = { wsPort, log: () => readFileSync(logPath, 'utf8') };
-  }
-  const pw = await loadPlaywright();
-  try {
+  // a child that cannot start (not found, not executable) says so: its checks then fail, and the others still end
+  const start = (cmd, argv, opts) => children.push(spawn(cmd, argv, opts).on('error', (e) => console.error(`${cmd} did not start: ${e.message}`)));
+  let base = o.url, world = null, rows = [], pw;
+  try {   // the children go in any case, also when a later one fails to start
+    if (!o.url) {
+      const port = await freePort();
+      start('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', o.site, '--data', o.data], { stdio: 'ignore' });
+      base = `http://127.0.0.1:${port}/`;
+    }
+    if (o.world) {
+      // the world alone: its fight starts 2 s after the first fighter joins and stays on its first city
+      const [tcpPort, wsPort] = [await freePort(), await freePort()];
+      const logPath = join(o.out, 'server.log');
+      const serverLog = openSync(logPath, 'w');
+      try {
+        start(o.server, ['--port', String(tcpPort), '--ws-port', String(wsPort), '--world', '--world-wait', '2', '--world-rotate', '0'],
+          { stdio: ['ignore', serverLog, serverLog] });
+      } finally {
+        closeSync(serverLog);   // the server holds its own
+      }
+      world = { wsPort, log: () => readFileSync(logPath, 'utf8') };
+    }
+    pw = await loadPlaywright();
     rows = await runViews(o.view === 'both' ? ['mac', 'iphone'] : [o.view], (view, check) => runView(pw, o, base, world, view, check));
   } finally {
     for (const c of children) c.kill();
