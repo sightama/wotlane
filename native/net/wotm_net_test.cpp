@@ -14633,8 +14633,9 @@ namespace
         std::unique_ptr<WorldMember> ana, copy;
         ThinPlayer tia;
         uint32_t seat = 0, takeover = MatchClient::kNoFrame;
-        // keepSeats: ServerConfig::copyStallKeepsSeats; lostMs: its copyLostMs (0: the default)
-        explicit StreamFirstJoin(bool keepSeats = false, int lostMs = 0) : cfg(configFor(starts, keepSeats, lostMs)), rs(cfg)
+        // keepSeats: ServerConfig::copyStallKeepsSeats; lostMs: its copyLostMs (0: the default); restart: ServerConfig::copyRestart
+        explicit StreamFirstJoin(bool keepSeats = false, int lostMs = 0, bool restart = false)
+            : cfg(configFor(starts, keepSeats, lostMs, restart)), rs(cfg)
         {
             ana = startWorldFight(cfg, a, fight);
             copy = playCopy(starts.wait());
@@ -14653,10 +14654,11 @@ namespace
         }
         // the first frame Tia's hashes check at, a few hash frames past the copy's (the room has not judged it yet)
         uint32_t ahead() const { return (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery; }
-        static ServerConfig configFor(CopyStarts &s, bool keepSeats, int lostMs)
+        static ServerConfig configFor(CopyStarts &s, bool keepSeats, int lostMs, bool restart)
         {
             ServerConfig c = thinPlayerConfig(s);
             c.copyStallKeepsSeats = keepSeats;
+            c.copyRestart = restart;
             if (lostMs > 0)
                 c.copyLostMs = lostMs;
             return c;
@@ -14721,11 +14723,16 @@ namespace
     }
 
     // when the copy leaves, a stream-first joiner (its game holds the state and catches up hidden) keeps its seat and runs the game once
-    // it says so (Promote), as it would with the copy; without ServerConfig::copyStallKeepsSeats it is taken out with the copy
-    bool streamFirstJoinerOutlivesTheCopy(bool keep)
+    // it says so (Promote), as it would with the copy; without ServerConfig::copyStallKeepsSeats it is taken out with the copy.
+    // `failedRestart`: ServerConfig::copyRestart is on and the copy started again fails to start
+    bool streamFirstJoinerOutlivesTheCopy(bool keep, bool failedRestart = false)
     {
-        StreamFirstJoin j(keep);
+        StreamFirstJoin j(keep, 0, failedRestart);
+        if (failedRestart)
+            j.starts.startable = false;
         j.copy->client.stop();   // the copy leaves (its process ended)
+        if (failedRestart)
+            CHECK(!j.starts.wait(2).empty());   // the server tried to start it again
         std::this_thread::sleep_for(std::chrono::milliseconds(2000));
         if (j.tia.client.status() != MatchClient::Status::Running)
             return false;
@@ -14747,6 +14754,13 @@ namespace
     TEST(copy_stall_off_stream_first_joiner_goes_with_the_copy)
     {
         CHECK(!streamFirstJoinerOutlivesTheCopy(false));
+    }
+
+    // a copy started again (ServerConfig::copyRestart) that fails to start leaves the seats as a copy that left with no restart does:
+    // with copyStallKeepsSeats the stream-first joiner keeps its seat and runs the game
+    TEST(copy_restart_that_fails_to_start_keeps_a_seat_whose_game_runs)
+    {
+        CHECK(streamFirstJoinerOutlivesTheCopy(true, true));
     }
 
     // a late copy donates nothing (its state is behind the room's): a joiner meanwhile gets the state from a member
@@ -15001,8 +15015,8 @@ namespace
     {
         ThinSeatsOnCopy f(true);
         CHECK(waitFor([&] { return f.copy->frame > 200; }, 20000));   // its drawing numbered well past where a new copy's starts
-        const uint32_t left = f.copy->frame;
         f.copyLeaves();
+        const uint32_t left = f.copy->frame;   // (once it stopped: whatever is drawn past it comes from the new copy)
         const auto env = f.starts.wait(2);
         CHECK(env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1" && env.count("WOTM_THIN_STREAM"));
         CHECK(waitForDiag(f.dir, "event=sim_restart").find("restarts=1") != std::string::npos);
@@ -15074,9 +15088,13 @@ namespace
     TEST(copy_restart_second_copy_lost_before_it_referees_starts_a_third)
     {
         ThinSeatsOnCopy f(true);
-        const uint32_t left = f.copy->frame;
         f.copyLeaves();
-        auto second = playCopy(f.starts.wait(2), 0, "cfg", std::chrono::milliseconds(5), p::kWire, [](WorldMember &c) { c.noHashes = true; });
+        const uint32_t left = f.copy->frame;   // (once it stopped: whatever is drawn past it comes from the new copy)
+        const auto env2 = f.starts.wait(2);
+        CHECK(!env2.empty());   // the second copy started
+        if (env2.empty())
+            return;
+        auto second = playCopy(env2, 0, "cfg", std::chrono::milliseconds(5), p::kWire, [](WorldMember &c) { c.noHashes = true; });
         CHECK(waitFor([&] { return second->client.status() == MatchClient::Status::Running; }, 5000));
         second->client.stop();   // it leaves with no hash: it never refereed
         const auto env = f.starts.wait(3);
@@ -15097,8 +15115,8 @@ namespace
     TEST(copy_restart_member_joins_while_the_copy_starts_again)
     {
         ThinSeatsOnCopy f(true);
-        const uint32_t left = f.copy->frame;
         f.copyLeaves();
+        const uint32_t left = f.copy->frame;   // (once it stopped: whatever is drawn past it comes from the new copy)
         const auto env = f.starts.wait(2);
         CHECK(!env.empty());   // the copy started again
         LineSocket b;
@@ -15122,8 +15140,8 @@ namespace
         LineSocket b;
         auto bia = startJoiner(f.cfg, b, "Bia");
         CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
-        const uint32_t left = f.copy->frame;
         f.copyLeaves();
+        const uint32_t left = f.copy->frame;   // (once it stopped: whatever is drawn past it comes from the new copy)
         const auto env = f.starts.wait(2);
         CHECK(!env.empty());   // the copy started again
         bia->client.stop();   // Bia leaves meanwhile
@@ -15155,6 +15173,33 @@ namespace
         CHECK(waitForDiag(dir / "diag", "event=sim_gone").size() > 0u);
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         CHECK(readDiagDir(dir / "diag").find("event=sim_restart") == std::string::npos);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // a copy started again whose process ends before it connects (it never was the referee) is out too: a third one starts at once,
+    // not once the second's seat times out (joinTimeoutMs)
+    TEST(copy_restart_second_copy_that_ends_before_connecting_starts_a_third)
+    {
+        const fs::path dir = tempDir("copyrestartexit");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.copyRestart = true;
+        RunningServer rs(cfg);
+        // the n-th copy writes env<n>.txt and runs until SIGTERM; the second ends at once, before it connects
+        RunningCopyHost host(copyHostConfig(cfg, dir,
+                                            "n=$(($(cat n.txt 2>/dev/null || echo 0) + 1)); echo $n > n.txt\n[ $n = 2 ] && exit 3\n"
+                                            "env > env.tmp && mv env.tmp env$n.txt\ntrap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n"));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitFor([&] { return fs::exists(dir / "env1.txt"); }, 10000));
+        fs::rename(dir / "env1.txt", dir / "env.txt");
+        auto copy = playCopy(hostedCopyEnv(dir));
+        CHECK(waitFor([&] { return copy->frame > 30; }, 10000));
+        copy->client.stop();   // the first copy leaves
+        CHECK(waitForDiag(dir / "diag", "event=sim_exit status=3").size() > 0u);   // the second ended
+        CHECK(waitFor([&] { return fs::exists(dir / "env3.txt"); }, 5000));
+        CHECK(readDiagDir(dir / "diag").find("event=sim_restart restarts=2") != std::string::npos);
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 #endif
