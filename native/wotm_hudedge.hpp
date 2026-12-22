@@ -4,11 +4,17 @@
 
 #include <cstdint>
 
+#include "wotm_chasecam.hpp"
+
 namespace wotm::hudedge
 {
-// The view a bar being built belongs to: a game view 0 to 3, or a pad seat's chase view 4 to 15 (players 5 to 16, emitChaseHud); a
+// The view a bar being built belongs to: a game view 0 to 3, or a pad seat's chase view 4 to 29 (players 5 to 30, emitChaseHud); a
 // bar is drawn when it is the local view's
-inline int barView(int view) { return view < 0 ? 0 : view > 15 ? 15 : view; }
+inline int barView(int view)
+{
+    constexpr int kLast = 4 + chasecam::kSeats - 1;   // seat 30's chase view
+    return view < 0 ? 0 : view > kLast ? kLast : view;
+}
 
 // `half43` read off a view's projection (m0, m5: its x and y scales): the half-width of the 4:3 picture the game placed the HUD for,
 // in NDC. `viewAspect` is the aspect the view has in the game (ViewCtx::aspect: 4/3 for a full view, 8/3 for the 3-player strip, which
