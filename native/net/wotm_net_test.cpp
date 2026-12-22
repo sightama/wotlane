@@ -13947,6 +13947,24 @@ namespace
         CHECK(env.at("WOTM_PLAYERS") == "30" && env.at("WOTM_NETBOTS") == match.at("bots"));
     }
 
+    // without the world's bots a fight seats its humans alone, so two of them hold 2 seats: the seats past 16 still go to 30, and so do
+    // the monsters (their cap is the fight's seats, which hold the game's 4 players)
+    TEST(bigmap_world_seats_past_16_with_bots_off_reach_the_setting)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 30;
+        cfg.worldBots = false;
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        CHECK(joinWorldAt(a, cfg.port, "Ana", 3, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(joinWorldAt(t, cfg.port, "Tia", 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+        const Due due = worldMatchDue(cfg);
+        const auto am = worldMatch(a, due), tm = worldMatch(t, due);
+        CHECK(tm.count("past16") && am.at("players") == tm.at("players"));
+        CHECK(tm.at("players") == "30" && splitList(tm.at("monsters")).size() == 30u);
+    }
+
     // a member whose client does not know seats past 16, off by default, and without H1's monsters past 16: the seats stay the world's
     TEST(bigmap_world_seats_past_16_only_when_every_member_knows_them)
     {
