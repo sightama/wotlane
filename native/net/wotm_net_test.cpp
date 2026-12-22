@@ -9,6 +9,7 @@
 #include "wotm_net_scenezip.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_judging.hpp"
+#include "wotm_net_rttgate.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
 #include "wotm_net_pacewatch.hpp"
@@ -823,6 +824,42 @@ namespace
 
     // a member on a longer path to the server trails by its extra one-way time in frames even on a healthy device: that much is not
     // counted against it (so a whole match slowed by something else doesn't name the highest ping)
+    // The round trips the delay advice takes from a connection that carried a state transfer (#590): none while it carries one (a ping
+    // waits behind our own state), none from a ping sent before it ended, and not the first from one sent after; then every one, however
+    // long. A connection that never carried one counts every reading. Readings come every tick; a new value is a new pong, whose ping
+    // was sent its value before it was first seen
+    TEST(rtt_gate_ignores_round_trips_our_own_transfer_inflated)
+    {
+        wotm_net::RttGate g;
+        CHECK(g.counts(false, 20, 0) && g.counts(false, 22, 500));   // never carried one: every reading
+        CHECK(!g.counts(true, 22, 1000) && !g.counts(true, 3000, 1500) && !g.counts(true, 9013, 2000));   // carrying: none
+        CHECK(!g.counts(false, 9013, 2100));    // ended at 2100: the standing reading came from a ping sent at 2000 - 9013, before the end
+        CHECK(!g.counts(false, 6000, 2400));    // a ping sent at 2400 - 6000, during the transfer: still none
+        CHECK(!g.counts(false, 30, 2700));      // the first ping sent after the end (2700 - 30): not yet
+        CHECK(!g.counts(false, 30, 2800));      // the same reading, still standing
+        CHECK(g.counts(false, 25, 3200));       // the second one sent after the end: counted
+        CHECK(g.counts(false, 25, 3300) && g.counts(false, 900, 3700));   // and every one after, however long
+        CHECK(!g.counts(true, 900, 4000));      // a second transfer: none again
+    }
+
+    // a link that is truly slow is not hidden: once the transfer is over its long round trips count again, both when they vary (from the
+    // second ping sent after the end) and when they hold one value (once the end is more than that value and two ping gaps behind, a ping
+    // sent after the end has come back with it)
+    TEST(rtt_gate_does_not_hide_a_link_that_is_truly_slow)
+    {
+        wotm_net::RttGate varying;
+        CHECK(!varying.counts(true, 800, 0) && !varying.counts(true, 1500, 400));
+        CHECK(!varying.counts(false, 1500, 500));   // the end: a reading from before it
+        CHECK(!varying.counts(false, 810, 1400));   // the first sent after the end (1400 - 810 = 590)
+        CHECK(varying.counts(false, 805, 1900) && varying.counts(false, 820, 2400));
+        wotm_net::RttGate steady;
+        CHECK(steady.counts(false, 800, 0));
+        CHECK(!steady.counts(true, 800, 100) && !steady.counts(true, 800, 600));
+        CHECK(!steady.counts(false, 800, 700));     // the end: the standing 800 was first seen at 0, before it
+        CHECK(!steady.counts(false, 800, 2400));    // 1700 after the end: not yet more than 800 + 1000
+        CHECK(steady.counts(false, 800, 2600));     // 1900 after: counted, still 800
+    }
+
     TEST(holdback_latency_frames_are_the_extra_one_way_time)
     {
         CHECK(wotm_net::Holdback::latencyFrames(100, 20, 1000.0 / 30) == 1u);   // 40 ms more one way at 33 ms frames
@@ -848,14 +885,15 @@ namespace
         CHECK(!j.holdback[1].active && !j.pace[1].active && j.holdback[1].behind == 0u && j.pace[1].behind == 0u);
     }
 
-    // nor does a joiner's round trip or delay change what the members' longer paths explain: a near joiner on a long delay would otherwise
-    // excuse a member's trail by the difference between its delay and the joiner's, so a member that holds the match back would go unnamed
+    // nor does a joiner's round trip or delay change what the members' longer paths explain: a joiner nearer the server would otherwise
+    // excuse a member's trail by the difference between its round trip and the joiner's, and one on a long delay by the difference
+    // between the delays, so a member that holds the match back would go unnamed
     TEST(judged_seats_leave_out_a_joiner_catching_up_from_the_paths)
     {
         using wotm_net::JudgedSeat;
         const std::vector<JudgedSeat> seats = {
-            {false, true, false, false, 100, 101, 20, 20, 4, 0},    // Ana, at the lead
-            {false, true, false, false, 96, 97, 20, 20, 4, 0},      // Bia, 4 frames behind on the same path and delay
+            {false, true, false, false, 100, 101, 160, 160, 4, 0},  // Ana, at the lead
+            {false, true, false, false, 96, 97, 160, 160, 4, 0},    // Bia, 4 frames behind on the same path and delay
             {false, true, true, false, 60, 500, 0, 0, 10, 0},       // the joiner catching up: nearer the server, on a longer delay
         };
         const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
@@ -8969,15 +9007,17 @@ namespace
         std::this_thread::sleep_for(std::chrono::seconds(6));
         rs.server.setTestRtt(0);
         CHECK(!ana->failed && ana->client.status() == Status::Running);
-        int windows = 0, behind = 0;
+        // behind_max is sampleBehind's; hold_behind_max is what the Holdback itself judged her by (holdbackTick, judgeSeats)
+        int windows = 0, behind = 0, held = 0;
         std::istringstream diag(readDiagDir(dir));
         for (std::string line; std::getline(diag, line);)
             if (line.find(" player=Ana slot=") != std::string::npos && line.find(" behind_max=") != std::string::npos)
             {
                 ++windows;
                 behind += line.find(" behind_max=0 ") == std::string::npos;
+                held += line.find(" hold_behind_max=0 ") == std::string::npos;
             }
-        CHECK(windows >= 6 && behind == 0);
+        CHECK(windows >= 6 && behind == 0 && held == 0);
     }
 
     // a joiner's Window (a hostile one, or its own rollback) changes nothing for the fight's other joiners
