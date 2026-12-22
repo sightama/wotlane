@@ -15276,6 +15276,26 @@ TEST(ordered_worker_after_finish_runs_on_the_caller)
     CHECK(never.done() == 0u);
 }
 
+// takeWaits() gives the pushes that had to wait for the worker since the last call, and how long they waited in all: a slow job makes
+// the next frame's push wait about as long as the job has left; a push with room waits not at all
+TEST(ordered_worker_counts_the_pushes_that_waited)
+{
+    using ordered_worker_test::Job;
+    wotm::OrderedWorker<Job> w([](Job &j) { if (j.frame == 1) std::this_thread::sleep_for(std::chrono::milliseconds(40)); }, 1);
+    w.push(1, Job{1, {}});
+    w.push(2, Job{2, {}});   // frame 1 is 1 frame back: waits for it
+    const wotm::OrderedWorker<Job>::Waits a = w.takeWaits();
+    CHECK(a.pushes == 1u && a.ms >= 25.0 && a.ms < 1000.0);
+    const wotm::OrderedWorker<Job>::Waits none = w.takeWaits();
+    CHECK(none.pushes == 0u && none.ms == 0.0);
+    wotm::OrderedWorker<Job> roomy([](Job &) {}, 4);
+    roomy.push(1, Job{1, {}});
+    roomy.push(2, Job{2, {}});
+    CHECK(roomy.takeWaits().pushes == 0u);
+    w.finish();
+    roomy.finish();
+}
+
 TEST(bigfight_past16_costumes_play_and_load_layouts)
 {
     bf::Past16Costumes c;

@@ -272,13 +272,18 @@ try {
   result.copy.threadMsPerFrame = threadMsPerFrame(threads0, threads1, wall * (result.copy.rate || 30));
   console.log(result.copy.threadMsPerFrame ? `copy threads: ${result.copy.threadMsPerFrame.join(', ')} ms of CPU per fight frame (busiest first)`
     : 'copy threads: none (the copy\'s threads changed during the window)');
-  // the game thread's own CPU per fight frame, and the [thin] link lines (frames replaced before they left the copy)
+  // the game thread's own CPU per fight frame, the [thin] link lines (frames replaced before they left the copy) and the game thread's
+  // waits for its recording thread
   const game = [...copyPart.matchAll(/\[headless\] fight frame \d+: .* \(the game thread ([\d.]+)\)/g)].map((m) => Number(m[1]));
   const link = [...copyPart.matchAll(/\[thin\] link: (\d+) frames handed over, (\d+) replaced/g)];
   result.copy.gameMsMedian = median(game), result.copy.gameMsMax = Math.max(0, ...game);
   result.copy.handedOver = link.reduce((a, m) => a + Number(m[1]), 0), result.copy.replaced = link.reduce((a, m) => a + Number(m[2]), 0);
+  const waits = [...copyPart.matchAll(/\[thin\] recording thread: .*; the game thread waited for it (\d+) times, ([\d.]+) ms in all/g)];
+  result.copy.recorderWaits = waits.reduce((a, m) => a + Number(m[1]), 0);
+  result.copy.recorderWaitMs = Math.round(waits.reduce((a, m) => a + Number(m[2]), 0));
   console.log(`copy game thread: ${result.copy.gameMsMedian} ms of CPU per fight frame median (max ${result.copy.gameMsMax}); frames handed ` +
-    `over ${result.copy.handedOver}, replaced before they left ${result.copy.replaced}`);
+    `over ${result.copy.handedOver}, replaced before they left ${result.copy.replaced}; waits for the recording thread ` +
+    `${result.copy.recorderWaits} (${result.copy.recorderWaitMs} ms)`);
   for (const [k, s] of Object.entries(result.clients))
     console.log(`${k}: ${s.n} windows, seat ${s.fpsMedian} fps (min ${s.fpsMin}), ${s.kbitMedian} kbit/s median (max ${s.kbitMax})`);
   console.log(`copy: ${result.copy.cpuMsPerFrame} ms of CPU per fight frame at ${result.copy.rate} frames/s, ps ${result.copy.psCpuMedian}% median ` +

@@ -829,6 +829,9 @@ public:
         stats_ = {};
         return s;
     }
+    // the game thread's pushes that waited for the thread (kBehind frames back) since the last call: a recording thread that falls
+    // behind holds the game up
+    wotm::OrderedWorker<RecordJob>::Waits waits() { return worker_.takeWaits(); }
     // the copy stops (once, on the game thread: netFail or WOTM_THIN_EXITAT): the frames handed over are recorded and sent, the thread ends
     void finish()
     {
@@ -1073,9 +1076,9 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
             wotmNetSendScene(sent, bytes, 0);
     }
     // the other seats thin spectators follow, each from its view (the round trip times them, and so does a stream with no match to send
-    // to, which measures the copy's cost: WOTM_THIN_SEATS)
+    // to, which measures the copy's cost: WOTM_THIN_SEATS; online, WOTM_THIN_SEATS's seats are drawn too)
     static const uint32_t testSeats = [] { const char *e = std::getenv("WOTM_THIN_SEATS"); return static_cast<uint32_t>(e ? std::strtoul(e, nullptr, 0) : 0u); }();
-    const uint32_t seatsWanted = streaming() && wotmNetRunning() ? wotmNetSceneSeats() : testSeats;
+    const uint32_t seatsWanted = wotm::chasecam::seatsToDraw(streaming() && wotmNetRunning(), wotmNetSceneSeats(), testSeats);
     static double seatMs = 0, seatBytes = 0, seatPacked = 0;
     static unsigned seatFrames = 0;
     for (int seat = 1; seat < 4 + wotm::chasecam::kSeats; ++seat)
@@ -1166,10 +1169,12 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
         if (recordThreaded())   // what the recording thread did since the last report
         {
             const Recorder::Stats st = recorder().take();
+            const wotm::OrderedWorker<RecordJob>::Waits w = recorder().waits();
             recordMs = st.ms * 300.0 / std::max(st.frames, 1u), bytesSum = st.bytes * 300.0 / std::max(st.frames, 1u), bytesMax = st.bytesMax;
             seatMs = st.seatMs, seatBytes = st.seatBytes, seatFrames = st.seatFrames;
-            std::fprintf(stderr, "[thin] recording thread: %u frames checked, %u differ (seat 1: %u frames recorded, other seats: %u)\n",
-                         st.checked, st.differ, st.frames, st.seatFrames);
+            std::fprintf(stderr, "[thin] recording thread: %u frames checked, %u differ (seat 1: %u frames recorded, other seats: %u); the "
+                                 "game thread waited for it %llu times, %.1f ms in all\n",
+                         st.checked, st.differ, st.frames, st.seatFrames, static_cast<unsigned long long>(w.pushes), w.ms);
         }
         std::fprintf(stderr, "[thin] %s: 300 frames recorded, %.1f KB a frame (largest %.1f), record %.2f ms%s",
                      streaming() ? "stream" : "round trip", bytesSum / 300.0 / 1024.0, bytesMax / 1024.0, recordMs / 300.0,

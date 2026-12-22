@@ -9,6 +9,10 @@ namespace wotm::chasecam
 constexpr int kSeats = 26;   // seats 5 to 30 have one (k 0 to 25): the game's AI monsters, TheGame::m_monsters[4 + k] (past slot 15 on the
                              // past-16 table: wotm_bigfight.hpp monsterEntryAddr)
 
+// The seats the copy draws for thin clients (bit n: seat n): online the server's (the seats thin spectators follow) with `testSeats`
+// (WOTM_THIN_SEATS) on top, which measures the copy with more seats followed than the room has thin clients; with no match, `testSeats`
+inline unsigned seatsToDraw(bool online, unsigned serverSeats, unsigned testSeats) { return online ? serverSeats | testSeats : testSeats; }
+
 // Moves `eye` along the line to `target` (the monster) until `blocked(target, eye)` is false, then `margin` further in. The eye never
 // ends closer than `minDist` (a wall right at the monster leaves the camera there and the building draws transparent, as with the
 // game's cameras), and an eye already closer than that stays where it is. `blocked(a, b)`: the segment a -> b crosses a building.

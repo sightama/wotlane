@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -44,7 +45,14 @@ public:
         if (!thread_.joinable())
             thread_ = std::thread([this] { run(); });
         std::unique_lock<std::mutex> lk(m_);
-        room_.wait(lk, [&] { return (!running_ && queue_.empty()) || oldest() + behind_ > frame; });
+        const auto roomFor = [&] { return (!running_ && queue_.empty()) || oldest() + behind_ > frame; };
+        if (!roomFor())
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            room_.wait(lk, roomFor);
+            ++waits_.pushes;
+            waits_.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
         queue_.emplace_back(frame, std::move(j));
         work_cv_.notify_one();
     }
@@ -55,6 +63,20 @@ public:
         if (finished_)
             fail("finish called twice");
         stop();
+    }
+
+    // the pushes that waited for the worker (it was `behind` frames back) and their time in all, since the last call
+    struct Waits
+    {
+        uint64_t pushes = 0;
+        double ms = 0.0;
+    };
+    Waits takeWaits()
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        const Waits w = waits_;
+        waits_ = {};
+        return w;
     }
 
     uint64_t done()
@@ -129,6 +151,7 @@ private:
     std::atomic<std::thread::id> owner_{};
     uint32_t runningFrame_ = 0;
     uint64_t done_ = 0;
+    Waits waits_;
     bool running_ = false, stopping_ = false;
     bool finished_ = false;   // the owner's (and the destructor's) only
 };
