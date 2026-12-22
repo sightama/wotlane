@@ -33,6 +33,9 @@ namespace wotm_net
         virtual uint32_t rttMs() const = 0;
         // nothing sent reliably waits to leave (a sender of big messages sends the next only then); a transport that cannot tell: true
         virtual bool drained() const { return true; }
+        // everything sent arrives in the order it was sent, on every channel (one stream: a WebSocket), so a message the other side has
+        // acknowledged proves every one sent before it arrived too
+        virtual bool ordered() const { return false; }
         // leaves politely (the server sees the player go at once) and frees everything
         virtual void close() = 0;
     };

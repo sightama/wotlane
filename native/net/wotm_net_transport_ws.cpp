@@ -74,6 +74,7 @@ namespace wotm_net
             }
 
             uint32_t rttMs() const override { return link_.rttMs(); }
+            bool ordered() const override { return true; }
 
             void close() override { link_.close(); }
 

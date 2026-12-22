@@ -5,6 +5,7 @@
 #include "wotm_lockstep.hpp"
 #include "wotm_net_proto.hpp"
 #include "wotm_net_scenezip.hpp"
+#include "wotm_net_statepace.hpp"
 #include "wotm_net_transport.hpp"
 
 #include <atomic>
@@ -206,6 +207,10 @@ namespace wotm_net
         InputTimeline inputs_{0, 0};
         std::vector<std::pair<int, uint32_t>> drops_;   // drops (including ones that arrive before the start)
         uint32_t serverAck_ = 0;                        // first local frame the server doesn't have yet
+        uint32_t sentTo_ = 0;                           // first local frame not sent yet (each input packet sends up to it)
+        // the fight's state this player donates, on an ordered transport: parts go out as the server confirms the ones before (its ack
+        // of an own frame sent after a part), so the inputs never wait behind more than about StatePacer::kQueueTarget of it (#590)
+        StatePacer statePacer_;
         std::vector<uint32_t> sentAcks_;
         std::vector<proto::Hash> hashQueue_;
         // on the server clock: this player's proposals by frame (sent from serverAck_ on, kept until sealed), and the first not made yet

@@ -12436,6 +12436,197 @@ namespace
         CHECK(!ms[0]->failed && !ms[1]->failed);
     }
 
+    using wotm_net::StatePacer;
+
+    // StatePacer: the window lets parts out while confirmations come back as fast as the fastest one (no queue), shrinks once per
+    // crossing when they come back slower than that by more than kQueueTarget, and never lets out more than it holds
+    TEST(state_pacer_grows_while_parts_cross_without_queueing_and_shrinks_when_they_queue)
+    {
+        using C = StatePacer::Clock;
+        const size_t part = StatePacer::kPartBytes;
+        StatePacer p;
+        p.start(std::vector<std::vector<uint8_t>>(400, std::vector<uint8_t>(part)));
+        C::time_point t{};
+        std::vector<uint8_t> out;
+        uint32_t mark = 1;
+        auto sendAll = [&] {
+            int n = 0;
+            while (p.next(mark, t, out))
+                ++n, ++mark;
+            return n;
+        };
+        CHECK(sendAll() == 2);   // the first window: two parts
+        CHECK(p.window() == StatePacer::kMinWindow);
+        t += std::chrono::milliseconds(20);
+        p.confirm(mark, t);   // both crossed in 20 ms: the window grows by both
+        CHECK(p.window() == 4 * part);
+        CHECK(sendAll() == 4);
+        t += std::chrono::milliseconds(25);   // within kQueueTarget of the fastest crossing (20 ms)
+        p.confirm(mark, t);
+        CHECK(p.window() == 8 * part);
+        CHECK(sendAll() == 8);
+        t += std::chrono::milliseconds(200);   // 180 ms slower than the fastest: they queued
+        p.confirm(mark, t);
+        CHECK(p.window() == 6 * part);   // shrunk once (by a quarter) for the whole crossing, not once per part
+        CHECK(sendAll() == 6);
+        CHECK(!p.next(mark, t, out));   // full: nothing more until a confirmation
+    }
+
+    // a pacer whose parts are never confirmed (the game stopped sending inputs) still sends the state, a window per kStallAfter
+    TEST(state_pacer_counts_unconfirmed_parts_as_arrived_after_a_stall)
+    {
+        StatePacer p;
+        p.start(std::vector<std::vector<uint8_t>>(5, std::vector<uint8_t>(StatePacer::kPartBytes)));
+        StatePacer::Clock::time_point t{};
+        std::vector<uint8_t> out;
+        CHECK(p.next(1, t, out) && p.next(1, t, out) && !p.next(1, t, out));
+        t += StatePacer::kStallAfter;
+        CHECK(p.next(1, t, out) && p.next(1, t, out) && !p.next(1, t, out));
+        t += StatePacer::kStallAfter;
+        CHECK(p.next(1, t, out) && !p.next(1, t, out) && p.done());
+    }
+
+#ifndef _WIN32
+    // A TCP relay in front of the server's WebSocket port whose upload (client to server) goes at `kbit` per second, as a home uplink
+    // does: what the client sends faster waits in the sockets' buffers, the way it waits in a modem's. The download is not limited
+    struct UplinkThrottle
+    {
+        uint16_t port = 0;
+        std::atomic<bool> stop{false};
+        std::thread acceptor;
+        std::vector<std::thread> relays;   // only the acceptor adds to it, and it is joined first
+        int listener = -1;
+
+        UplinkThrottle(uint16_t to, int kbit)
+        {
+            listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            const int one = 1;
+            ::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            port = freePort();
+            a.sin_port = htons(port);
+            CHECK(::bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 && ::listen(listener, 8) == 0);
+            acceptor = std::thread([this, to, kbit] {
+                while (!stop)
+                {
+                    pollfd p{listener, POLLIN, 0};
+                    if (::poll(&p, 1, 50) <= 0)
+                        continue;
+                    const int c = ::accept(listener, nullptr, nullptr);
+                    if (c < 0)
+                        continue;
+                    const int s = ::socket(AF_INET, SOCK_STREAM, 0);
+                    sockaddr_in b{};
+                    b.sin_family = AF_INET;
+                    b.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    b.sin_port = htons(to);
+                    if (::connect(s, reinterpret_cast<sockaddr *>(&b), sizeof b) != 0)
+                    {
+                        ::close(c), ::close(s);
+                        continue;
+                    }
+                    relays.emplace_back([this, c, s, kbit] { relay(c, s, kbit); ::shutdown(s, SHUT_WR); });
+                    relays.emplace_back([this, c, s] { relay(s, c, 0); ::shutdown(c, SHUT_WR); });
+                }
+            });
+        }
+        ~UplinkThrottle()
+        {
+            stop = true;
+            acceptor.join();
+            for (std::thread &t : relays)
+                t.join();
+            ::close(listener);
+        }
+        // copies `from` to `to`; with kbit > 0, no faster than that: it reads only what the rate has allowed since, and an idle link
+        // saves up at most one read's worth (a token bucket), so a burst after a quiet spell goes at the rate too
+        void relay(int from, int to, int kbit)
+        {
+            char buf[4096];
+            double tokens = 0;
+            auto last = std::chrono::steady_clock::now();
+            while (!stop)
+            {
+                if (kbit > 0)
+                {
+                    const auto now = std::chrono::steady_clock::now();
+                    tokens = std::min(static_cast<double>(sizeof buf), tokens + std::chrono::duration<double>(now - last).count() * kbit * 125.0);
+                    last = now;
+                    if (tokens < sizeof buf)
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        continue;
+                    }
+                }
+                pollfd p{from, POLLIN, 0};
+                if (::poll(&p, 1, 20) <= 0)
+                    continue;
+                const ssize_t n = ::recv(from, buf, sizeof buf, 0);
+                if (n <= 0)
+                    return;
+                for (ssize_t sent = 0; sent < n;)
+                {
+                    const ssize_t k = ::send(to, buf + sent, static_cast<size_t>(n - sent), 0);
+                    if (k <= 0)
+                        return;
+                    sent += k;
+                }
+                tokens -= static_cast<double>(n);
+            }
+        }
+    };
+
+    // the largest value of `field` (key=number) on the diag lines naming `player`
+    uint32_t maxDiagField(const std::string &diag, const std::string &player, const std::string &field)
+    {
+        uint32_t most = 0;
+        std::istringstream in(diag);
+        for (std::string line; std::getline(in, line);)
+            if (line.find(" player=" + player + " ") != std::string::npos)
+                if (const size_t at = line.find(" " + field + "="); at != std::string::npos)
+                    most = std::max(most, static_cast<uint32_t>(std::stoul(line.substr(at + field.size() + 2))));
+        return most;
+    }
+
+    // A member that sends the fight's state over a 20 Mbit/s uplink keeps sending its inputs: none waits behind more than about 50 ms
+    // of the state (#590), and the state still arrives about as fast as the link takes it. Prod states are 1.4 to 7.6 MB (4.5 MB median)
+    TEST(clock_donor_inputs_do_not_wait_behind_its_state)
+    {
+        const fs::path dir = tempDir("donorpacing");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.wsPort = freePort();
+        cfg.diagEveryMs = 250;
+        RunningServer rs(cfg);
+        UplinkThrottle link(cfg.wsPort, 20000);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines,
+                                    [&](size_t, ClientConfig &c) { c.host = "ws://127.0.0.1:" + std::to_string(link.port) + "/match"; }, false);
+        WorldMember *ana = ms[0].get();
+        ana->state.assign(4u * 1024u * 1024u, 0);
+        for (size_t i = 0; i < ana->state.size(); ++i)
+            ana->state[i] = static_cast<uint8_t>(i * 2654435761u >> 24);
+        ana->play();
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 30000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));   // the diag window the transfer ended in is written
+        const std::string diag = readDiagDir(dir / "diag");
+        const uint32_t gap = maxDiagField(diag, "Ana", "in_gap_max_ms");
+        const size_t at = diag.find("event=drop_in_state ");
+        const size_t msAt = at == std::string::npos ? std::string::npos : diag.find(" ms=", at);
+        const uint32_t transferMs = msAt == std::string::npos ? 0u : static_cast<uint32_t>(std::stoul(diag.substr(msAt + 4)));
+        std::printf("  donor pacing: worst gap between Ana's inputs %u ms, state of 4 MiB in %u ms (the link alone: 1678 ms)\n", gap, transferMs);
+        CHECK(gap <= 150u);   // a frame (33 ms) and about 50 ms of state, with room for a loaded machine
+        CHECK(transferMs > 0u && transferMs <= 3100u);   // sent all at once it took 2828 ms from the ask (the link alone: 1678): at most 10% more
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !cy->failed);
+    }
+#endif
+
     // a member sending the fight's state on a slow uplink sends no proposals while the state fills it (prod, 2026-12-15: a donor 7.9 s
     // behind, taken out right after sending, and the joiner refused). While its share of the state is on its way it is not counted
     // behind the clock: both donors stall 3 s (the limit is 1 s here), keep their seats, and the joiner gets the state

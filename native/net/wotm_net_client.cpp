@@ -155,7 +155,7 @@ namespace wotm_net
                 inputs_ = InputTimeline(players_, s.delay, cfg_.bots);
                 for (const auto &d : drops_)
                     inputs_.drop(d.first, d.second);
-                serverAck_ = s.delay;
+                serverAck_ = sentTo_ = s.delay;
                 proposed_.clear();
                 proposedNext_ = s.delay;
                 sentAcks_.assign(static_cast<size_t>(players_), 0u);
@@ -381,6 +381,7 @@ namespace wotm_net
                         m.own.states.push_back(!cfg_.clock ? inputs_.get(local_, f) : it != proposed_.end() ? it->second : PadState{});
                     }
                     packet = proto::encode(m);
+                    sentTo_ = std::max(sentTo_, to);
                     sentAcks_ = acks;
                     dirty_ = false;
                     lastSend_ = now;
@@ -416,6 +417,16 @@ namespace wotm_net
             net_->send(proto::kInputs, held_.front().second, false);
             held_.pop_front();
         }
+        // the state's parts the window has room for, after this tick's inputs (an input never waits behind more state than it allows)
+        std::vector<std::vector<uint8_t>> parts;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            statePacer_.confirm(serverAck_, now);
+            for (std::vector<uint8_t> part; statePacer_.next(sentTo_, now, part);)
+                parts.push_back(std::move(part));
+        }
+        for (const std::vector<uint8_t> &part : parts)
+            net_->send(proto::kControl, part, true);
     }
 
     MatchClient::Status MatchClient::status() const
@@ -712,20 +723,29 @@ namespace wotm_net
         return snapshotAsked_;
     }
 
+    static_assert(StatePacer::kPartBytes == proto::kSnapshotPartBytes, "the pacer's window is counted in the state's parts");
+
     void MatchClient::sendSnapshot(uint32_t frame, const std::vector<uint8_t> &state)
     {
         std::lock_guard<std::mutex> lk(mu_);
         snapshotAsked_ = kNoFrame;
         const uint32_t total = static_cast<uint32_t>(std::min<size_t>(state.size(), proto::kMaxSnapshot));
         uint32_t at = 0;
+        std::vector<std::vector<uint8_t>> parts;
         do   // an empty state is still one part, so the joiner hears it is complete
         {
             proto::SnapshotPart p;
             p.frame = frame, p.total = total, p.offset = at;
             p.data.assign(state.begin() + at, state.begin() + std::min(total, at + proto::kSnapshotPartBytes));
-            controlQueue_.push_back(proto::encode(p));
+            parts.push_back(proto::encode(p));
             at += proto::kSnapshotPartBytes;
         } while (at < total);
+        // on one ordered stream the parts are paced behind the inputs; elsewhere (ENet, whose reliable channel has its own flow
+        // control beside the inputs' channel) they all go with the next inputs
+        if (net_->ordered())
+            statePacer_.start(std::move(parts));
+        else
+            controlQueue_.insert(controlQueue_.end(), std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
     }
 
     bool MatchClient::snapshot(std::vector<uint8_t> &state, uint32_t &frame) const

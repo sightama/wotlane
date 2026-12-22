@@ -538,7 +538,12 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      once the frame is final (every input up to it arrived and every prediction before it checked; `wotm::dropin::DonorAnswer`),
      so its state is the same bytes as a lockstep member's (shown by the drop-in proof with `--first-member-env WOTM_ROLLBACK=2`, one
      donor with rollback and one without; no unit test drives the game's donor hook). The parts are `SnapshotPart` (frame, total, offset, bytes; at most 64 MB,
-     bounds checked when read). The state is encoded as what changed
+     bounds checked when read). On a WebSocket the donor's parts share one stream with its inputs, so they go out paced
+     (`StatePacer`, `native/net/wotm_net_statepace.hpp`): a part leaves only while the parts the server has not confirmed fit a
+     window, and the server's ack of an own input frame first sent after a part confirms it. The window grows while parts cross as
+     fast as the fastest one did and shrinks when they come back more than 40 ms slower (they queued), so an input never waits behind
+     much more than that of the state, and the state still fills the uplink. Over ENet the parts go on its reliable channel at once,
+     beside the inputs' channel. The state is encoded as what changed
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. A sound
      stream (the stage's music) the first frame already held travels as its place in that frame, never as its samples: a joiner
      restores the state while its own download of the music goes on (the samples are only what the fight sounds like; the room's
