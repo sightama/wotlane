@@ -152,12 +152,12 @@ export function retryWorldJoin({ frontHidden, inLobby, entering, tries, error })
 
 const REJOIN_KEY = 'wotlane.worldRejoin';
 const REJOIN_MS = 60000;
-// `who.watch`: the page was watching, and comes back as a watcher
+// `who.watch`: the page was watching, and comes back as a watcher; `who.updated`: it reloaded for a game update (front.js says so)
 export function storeWorldRejoin(storage, who, now) {
-  try { storage?.setItem(REJOIN_KEY, JSON.stringify({ name: who.name, monster: who.monster, watch: !!who.watch, at: now })); } catch { /* storage refused: the player joins by hand */ }
+  try { storage?.setItem(REJOIN_KEY, JSON.stringify({ name: who.name, monster: who.monster, watch: !!who.watch, updated: !!who.updated, at: now })); } catch { /* storage refused: the player joins by hand */ }
 }
 
-// { name, monster, watch } once, or null: none kept, older than a minute, or not in the forms the server takes
+// { name, monster, watch } once (with updated: true after a reload for a game update), or null: none kept, older than a minute, or not in the forms the server takes
 export function takeWorldRejoin(storage, now) {
   let kept = null;
   try {
@@ -167,7 +167,9 @@ export function takeWorldRejoin(storage, now) {
     return null;
   }
   const ok = kept && now - kept.at < REJOIN_MS && /^[A-Za-z0-9_-]{1,16}$/.test(kept.name) && typeof kept.monster === 'string' && /^[0-9]+$/.test(kept.monster);
-  return ok ? { name: kept.name, monster: kept.monster, watch: kept.watch === true } : null;
+  if (!ok) return null;
+  return kept.updated === true ? { name: kept.name, monster: kept.monster, watch: kept.watch === true, updated: true }
+                               : { name: kept.name, monster: kept.monster, watch: kept.watch === true };
 }
 
 // The server takes a member out of a world fight when its game falls 7 s behind the server's clock, and a joiner that can't catch up

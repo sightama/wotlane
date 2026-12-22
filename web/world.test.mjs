@@ -55,12 +55,31 @@ test('a page sent away by a rotation while watching comes back as a watcher', ()
   assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3', watch: false });
 });
 
+test('a page reloaded for a game update comes back as it was, and knows it was updated', () => {
+  const kept = new Map();
+  const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };
+  storeWorldRejoin(storage, { name: 'Wes', monster: '3', watch: true, updated: true }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Wes', monster: '3', watch: true, updated: true });
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3', watch: false });
+});
+
+test('the world refusing this page\'s build reloads it once onto the current page, from the world\'s join and watch only', () => {
+  // enterLobby's refusal: only for the world (not a private lobby), with the front panel shown (no fight running), the choice kept
+  assert.match(front, /if \(world && !front\.hidden && reloadForWorldBuild\(e\.message, watching\)\) return false;/);
+  assert.match(front, /const watching = spectating;/);
+  assert.match(front, /if \(!worldBuildReload\(tabStorage\(\), message, pageSim\)\) return false;/);
+  assert.match(front, /storeWorldRejoin\(tabStorage\(\), \{ name: myName, monster: myMonster, watch, updated: true \}, Date\.now\(\)\);/);
+  assert.match(front, /location\.replace\(currentPageUrl\(location\)\);/);
+  assert.match(front, /if \(who\.updated\) say\('The game was updated\.'\);/);
+});
+
 test('the front panel has a Watch button that watches the world, and a watcher comes back as one after the rotation', () => {
   assert.match(front, /\$\('watchWorld'\)\.hidden = !worldOn \|\| !world\.watchable;/);
   assert.match(front, /\$\('watchWorld'\)\.addEventListener\('click', watchWorld\);/);
   assert.match(front, /code: await l\.watchWorld\(name\)/);
   assert.match(front, /storeWorldRejoin\(tabStorage\(\), \{ name: myName, monster: myMonster, watch: spectating \}, Date\.now\(\)\);/);
-  assert.match(front, /if \(await \(who\.watch \? watchWorld\(\) : joinWorld\(\)\)\) return;/);
+  assert.match(front, /if \(await \(who\.watch \? watchWorld\(\) : joinWorld\(\)\)\)/);
 });
 
 test('withoutWorld leaves the world out of the open lobbies list', () => {

@@ -44,3 +44,26 @@ export function newerPageUrl(error, sim, index, location) {
   if (!here || !page || here[1] === page) return null;
   return `${location.origin}${siteRoot(location.pathname)}b/${page}/${location.search ?? ''}`;
 }
+
+// The world refuses a page of another build with "build differs from the world's (<simulation id>)": a tab left open across a
+// deploy. The page reloads onto the site's current page once for that pair of builds (this page's id, the world's), so a deploy
+// whose page is not out yet (the server moved first) shows the refusal on the second try instead of reloading again. `storage`: the
+// tab's (sessionStorage); without one that keeps the pair there is no guard, so no reload. True when the page should reload now
+const WORLD_RELOAD_KEY = 'wotlane.worldBuildReload';
+export function worldBuildReload(storage, error, pageSim) {
+  const m = /^build differs from the world's \((wl-[0-9a-f]{16})\)/.exec(error ?? '');
+  if (!m || !BUILD_ID.test(pageSim ?? '') || m[1] === pageSim || !storage) return false;
+  const pair = `${pageSim}>${m[1]}`;
+  try {
+    if (storage.getItem(WORLD_RELOAD_KEY) === pair) return false;
+    storage.setItem(WORLD_RELOAD_KEY, pair);
+    return storage.getItem(WORLD_RELOAD_KEY) === pair;
+  } catch {
+    return false;
+  }
+}
+
+// the address of the page the site serves now: its root above a build folder (/b/<id>/), with this page's parameters
+export function currentPageUrl(location) {
+  return `${location.origin}${siteRoot(location.pathname)}${location.search ?? ''}`;
+}

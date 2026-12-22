@@ -16,7 +16,7 @@ import { RateMemory, healthLine, rememberedHealth } from './rate.js';
 import { lobbyWarnings, memberStatus } from './lobby_status.js';
 import { frontNotice } from './device_notice.js';
 import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
-import { lobbyBuildUrl, newerPageUrl, siteRoot } from './builds.js';
+import { currentPageUrl, lobbyBuildUrl, newerPageUrl, siteRoot, worldBuildReload } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
 import { mountVoice, mountVoiceSettings, talkVoteKeys } from './voice_ui.js';
@@ -257,7 +257,10 @@ async function rejoinWorld(who) {
       $('name').value = who.name;
       $('monster').value = who.monster;
     }
-    if (await (who.watch ? watchWorld() : joinWorld())) return;
+    if (await (who.watch ? watchWorld() : joinWorld())) {
+      if (who.updated) say('The game was updated.');
+      return;
+    }
     await new Promise((r) => setTimeout(r, 1500));
     if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return;
   }
@@ -744,6 +747,17 @@ async function followLobbyBuild(message, code) {
   }
 }
 
+// the world refused this page's build (a tab left open across a deploy): it reloads once onto the site's current page, which joins
+// or watches again by itself with the same name and monster (rejoinWorld). A second refusal for the same pair of builds (the server
+// moved, the page not yet) stays on screen as the refusal's own sentence (builds.js worldBuildReload); settings and saves are untouched
+function reloadForWorldBuild(message, watch) {
+  if (!worldBuildReload(tabStorage(), message, pageSim)) return false;
+  storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster, watch, updated: true }, Date.now());
+  say('The game was updated: loading the new version...');
+  location.replace(currentPageUrl(location));   // Back skips this page, whose panel stays disabled while it moves
+  return true;
+}
+
 // connects and runs `enter` (create, join or rejoin, resolving with the lobby's code and whether this player owns it), then shows
 // the lobby; `rematch` as in showLobby; `joinCode`: the code a join asks for (a refusal for another build follows it there). False,
 // with the Host/Join choice back and the server's reason on the panel, when it fails
@@ -775,11 +789,13 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
       deviceFields(window))));
     return true;
   } catch (e) {
+    const watching = spectating;   // the world's watch sets it before the server answers
     lobby?.close();
     lobby = null;
     spectating = false;
     lastEnterError = e.message;
     if (await followLobbyBuild(e.message, joinCode)) return false;   // the page leaves for the lobby's build
+    if (world && !front.hidden && reloadForWorldBuild(e.message, watching)) return false;   // the page reloads for the world's build
     say(friendlyError(e.message));
     for (const b of buttons) b.disabled = false;
     startWatchingLobbies();
