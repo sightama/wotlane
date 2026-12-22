@@ -375,7 +375,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   whose members and waiting watchers are all at 14. A client below it joins every other fight as before, and keeps a big-map fight
   at its seats' monsters. Level 15 (`kWireSeatsPast16`: a game that holds 30 seats, its controllers, pad seats and chase cameras) is for
   seats 17 to 30 ("Seats past 16"). Every per-seat field of the match messages carries up to `proto::kMaxSeats` (30) seats.
-  Level 16 (`kWireStepSwitch`, above `kWire` until this build's games switch) is a private match's drop to 30 Hz (`Step`,
+  Level 16 (`kWireStepSwitch`) is a private match's drop to 30 Hz (`Step`,
   `StepSeen`; "Dropping to 30 Hz" in "The server clock").
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
