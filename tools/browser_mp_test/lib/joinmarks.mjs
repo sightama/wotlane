@@ -60,7 +60,7 @@ export function joinMarks({ seen, samples, at, perf, kind }) {
 // Why a visit whose page log so far is `text` ends: 'promoted' (its own game took over from the copy's stream), 'ownStart' (`cold`: its
 // game started a cold world's fight; a stream-first joiner's game also logs its start, before the stream's first frame, so only a cold
 // visit ends there), 'runtime' (`untilRuntime`: the page's downloads are done), else null
-export function visitEnd(text, { cold = false, untilRuntime = false }) {
+export function visitEnd(text, { cold = false, untilRuntime = false } = {}) {
   if (LOG_MARKS.promoted.test(text)) return 'promoted';
   if (cold && LOG_MARKS.ownStart.test(text)) return 'ownStart';
   if (untilRuntime && LOG_MARKS.runtime.test(text)) return 'runtime';
