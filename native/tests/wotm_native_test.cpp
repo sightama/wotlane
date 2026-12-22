@@ -1822,16 +1822,81 @@ namespace
             const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
             donor.st.save(now, 900);
             sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            joiner.a = joiner.b = joiner.c = {};
             rb::Snapshot got;
             std::string why;
             CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && joiner.st.load(got));
             CHECK(sent.back().size() < 600u);   // no samples travel
             CHECK(joiner.a && joiner.b && joiner.c && (*joiner.a)[0] == 9 && (*joiner.b)[0] == 9 && (*joiner.c)[0] == 4);   // each sound's own
-            for (const rb::Blob *b : {&joiner.a, &joiner.b, &joiner.c})   // the joiner's own buffers
-                CHECK(b->get() == joinerBase.blobs[0].get() || b->get() == joinerBase.blobs[1].get() || b->get() == joinerBase.blobs[2].get());
+            // the joiner's own buffers: a and b as the first frame's first stream of their samples, c as its own
+            CHECK(joiner.a.get() == joinerBase.blobs[0].get() && joiner.b.get() == joinerBase.blobs[0].get() &&
+                  joiner.c.get() == joinerBase.blobs[2].get());
         }
         CHECK(sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
+    }
+
+    // streams that stop or start after the first frame move the others' places in the table, and one started after it may share a
+    // first-frame load on one PC and have its own on another: two donors still send the same bytes, and the joiner gets each sound's own
+    // stream, one the first frame held from its own first frame and a new one with its samples
+    TEST(dropin_state_names_each_stream_after_streams_stop_and_start_however_each_pc_shared_its_loads)
+    {
+        struct Streams
+        {
+            std::vector<rb::Blob> playing;
+            rb::State st;
+            Streams()
+            {
+                st.add({"streams",
+                        [this](rb::Writer &w) {
+                            w.pod(static_cast<uint32_t>(playing.size()));
+                            for (const rb::Blob &b : playing)
+                                w.blob(b);
+                        },
+                        [this](rb::Reader &r) {
+                            playing.resize(r.count(sizeof(uint32_t)));
+                            for (rb::Blob &b : playing)
+                                b = r.blob();
+                        }});
+            }
+        };
+        const auto samples = [](uint8_t v) { return std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, v)); };
+        // the first frame: x1 and x2 one stream (of 9), y another (of 4); `shared`: x1 and x2 share one load
+        const auto firstFrame = [&](Streams &pc, bool shared) {
+            const rb::Blob x1 = samples(9);
+            pc.playing = {x1, shared ? x1 : samples(9), samples(4)};
+        };
+        std::vector<std::vector<uint8_t>> sent;
+        for (const bool donorShared : {false, true})
+        {
+            Streams donor, joiner;
+            firstFrame(donor, donorShared);
+            firstFrame(joiner, !donorShared);
+            rb::Snapshot donorBase, joinerBase, now;
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            // by frame 900 x1 stopped (x2 and y move up a place), d started x's stream again (sharing x1's load where x1 and x2 shared
+            // one, a load of its own where they did not) and z started one the first frame did not hold (of 5)
+            const rb::Blob x1 = donor.playing[0], d = donorShared ? x1 : samples(9);
+            donor.playing = {donor.playing[1], donor.playing[2], d, samples(5)};
+            donor.st.save(now, 900);
+            sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            CHECK(sent.back().size() < 5000u + 600u);   // only z's samples travel
+            joiner.playing.clear();
+            rb::Snapshot got;
+            std::string why;
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(why.empty() && joiner.st.load(got) && joiner.playing.size() == 4u);
+            if (joiner.playing.size() != 4u)
+                continue;
+            // x2 and d as the first frame's x (its first place), y as its own, z with the donor's samples
+            CHECK(joiner.playing[0].get() == joinerBase.blobs[0].get() && joiner.playing[2].get() == joinerBase.blobs[0].get());
+            CHECK(joiner.playing[1].get() == joinerBase.blobs[2].get());
+            CHECK(joiner.playing[3] && *joiner.playing[3] == *samples(5));
+            CHECK(*joiner.playing[0] == *samples(9) && *joiner.playing[1] == *samples(4));
+        }
+        CHECK(sent.size() == 2u && sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
     }
 
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
@@ -14889,38 +14954,49 @@ TEST(parallel_for_runs_each_index_once_and_returns_when_all_are_done)
             if (threads == 0)
                 CHECK(offCaller.load() == 0);
         }
-        // slow calls: the pool's threads take some of them
+        // the pool's threads take some of the calls: with a pool, the caller's calls wait (10 s at most in all) until a call has run on
+        // another thread, so a pool that never works fails here however busy the machine is
         std::atomic<int> offCaller{0};
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         pool.run(8, [&](unsigned) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
             if (std::this_thread::get_id() != caller)
                 offCaller.fetch_add(1);
+            else
+                while (threads > 0 && offCaller.load() == 0 && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
         });
         CHECK(threads == 0 ? offCaller.load() == 0 : offCaller.load() > 0);
     }
 }
 
 // A call that throws: run waits for the batch's other calls, then throws the first exception on the caller, whichever thread it was
-// thrown on; the pool takes the next batch
+// thrown on; the pool takes the next batch. With a pool, the call that throws is one on a pool thread (the caller's calls wait, 10 s at
+// most in all, until one has thrown), so the exception crosses threads
 TEST(parallel_for_rethrows_a_call_s_exception_on_the_caller_after_the_batch)
 {
     for (unsigned threads : {0u, 3u})
     {
         wotm::ParallelFor pool(threads);
         std::vector<std::atomic<int>> calls(12);
+        const std::thread::id caller = std::this_thread::get_id();
+        std::atomic<bool> workerThrew{false};
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         bool thrown = false;
         try
         {
             pool.run(12, [&](unsigned i) {
-                std::this_thread::sleep_for(std::chrono::microseconds(300));
-                if (i == 5)
+                if (threads == 0 && i == 5)
                     throw std::runtime_error("call 5");
+                if (threads > 0 && std::this_thread::get_id() != caller && !workerThrew.exchange(true))
+                    throw std::runtime_error("a pool thread's call");
+                while (threads > 0 && std::this_thread::get_id() == caller && !workerThrew.load() && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
                 calls[i].fetch_add(1);
             });
         }
         catch (const std::runtime_error &e)
         {
-            thrown = std::string(e.what()) == "call 5";
+            thrown = std::string(e.what()) == (threads == 0 ? "call 5" : "a pool thread's call");
         }
         CHECK(thrown);
         int ran = 0;
