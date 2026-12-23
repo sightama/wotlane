@@ -863,6 +863,8 @@ namespace wotm_net
         // the next fight (its WORLD lines say wait=bigmap; the rotation sends it LEFT like everyone, and its page joins the next fight)
         if (midFightDropIn && bigMapJoinFight(c, l, false, takeableSeat(*l.match, pick.monster)) != wotm::worldstages::BigMapPlay::plays)
         {
+            if (!monsterFits(l, pick, err))   // its pick is the next fight's: checked as any join for one
+                return void(c.link->sendLine("ERROR " + err));
             leaveLobby(ci);
             c.watcher = false;
             log("lobby %s: %s can't play the fight on the big map of stage %s: waits for the next fight", l.code.c_str(), name.c_str(),
@@ -965,6 +967,18 @@ namespace wotm_net
         addMember(ci, li, name, c.pick);
         if (l.match)
             addWatcher(l, *l.match, c, midFight);
+    }
+
+    bool Server::waitsBigMapFight(const Lobby &l, const Conn &c) const
+    {
+        return l.world && l.match && l.match->bigMap && !l.match->restartsOnJoin() && !c.watcher &&
+               std::none_of(l.match->slots.begin(), l.match->slots.end(), [&](const Slot &s) { return !s.gone && s.name == c.name; });
+    }
+
+    int Server::bigMapWaiters(const Lobby &l) const
+    {
+        return static_cast<int>(std::count_if(l.members.begin(), l.members.end(),
+                                              [&](int m) { return waitsBigMapFight(l, *conns_[static_cast<size_t>(m)]); }));
     }
 
     std::vector<int> Server::fighters(const Lobby &l) const
@@ -2078,7 +2092,7 @@ namespace wotm_net
             int fighters = static_cast<int>(this->fighters(l).size());
             if (l.match)
                 fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; })) +
-                           static_cast<int>(l.worldQueuedJoiners.size());
+                           static_cast<int>(l.worldQueuedJoiners.size()) + bigMapWaiters(l);   // the waiters of a big fight hold places too
             if (fighters >= seatsOf(l))
                 return "ERROR world-full all " + std::to_string(seatsOf(l)) + " places in the world are taken";
             if (!(l.match && l.match->restartsOnJoin()))
@@ -2389,14 +2403,9 @@ namespace wotm_net
         if (l.match && l.match->restartsOnJoin() && !l.worldQueuedJoiners.empty())
             line += " restart_in=" + std::to_string((restartCooldownLeftMs(l, l.worldLastLine) + 999) / 1000);
         const std::string watching = " watching=" + std::to_string(watcherCount(l));   // level 5 clients also hear how many watch
-        // a member with no seat in a fight on the city's big version waits it out (joinLobby): its lines say so
-        const auto waitsBigMap = [&](const Conn &c) {
-            return l.match && l.match->bigMap && !l.match->restartsOnJoin() && !c.watcher &&
-                   std::none_of(l.match->slots.begin(), l.match->slots.end(), [&](const Slot &s) { return !s.gone && s.name == c.name; });
-        };
-        for (int m : l.members)
+        for (int m : l.members)   // a member waiting out a fight on the city's big version: its own lines say so
             if (const Conn &c = *conns_[static_cast<size_t>(m)]; c.wire >= 2)
-                c.link->sendLine(line + (waitsBigMap(c) ? " wait=bigmap" : "") + (c.wire >= proto::kWireWatch ? watching : ""));
+                c.link->sendLine(line + (waitsBigMapFight(l, c) ? " wait=bigmap" : "") + (c.wire >= proto::kWireWatch ? watching : ""));
     }
 
     // the last worldVoteMs of a world fight that rotates
@@ -5392,6 +5401,7 @@ namespace wotm_net
             if (!s.gone)
                 return false;
         log("lobby %s: match over; lobby waiting again with %zu member(s)", l.code.c_str(), l.members.size());
+        const bool waiters = bigMapWaiters(l) > 0;   // members that waited out a big fight: the next fight is theirs
         writeSummaries(*l.match, l);
         diagEvent(l, "event=match_over members=" + std::to_string(l.members.size()));
         clearHold(*l.match);
@@ -5400,7 +5410,7 @@ namespace wotm_net
         l.match.reset();
         if (l.world)
         {
-            if (!l.worldQueuedJoiners.empty() && !fighters(l).empty())
+            if ((!l.worldQueuedJoiners.empty() || waiters) && !fighters(l).empty())
             {
                 l.worldQueuedJoiners.clear();
                 l.diagFile = archive_.begin(l.code, "lobby");
