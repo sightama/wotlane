@@ -7,6 +7,7 @@
 #include "wotm_lockstep.hpp"
 #include "wotm_net_clock.hpp"
 #include "wotm_net_scenezip.hpp"
+#include "wotm_net_sendlag.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_judging.hpp"
 #include "wotm_net_quorum.hpp"
@@ -43,6 +44,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -2329,6 +2331,51 @@ namespace
 
     // the stream to a thin spectator: the first frame alone, then each against the one before, back byte for byte; a frame against the
     // one before is far smaller than alone
+    // SendLag: how late what went out on a connection is, from pings that follow it on the same ordered stream
+    TEST(sendlag_base_is_the_fastest_round_trip_and_an_answered_link_is_not_late)
+    {
+        wotm_net::SendLag lag;
+        CHECK(lag.lateUs(0) == 0 && lag.baseUs() == 0);   // nothing measured: never late
+        lag.pingSent(1'000'000), lag.pongBack(1'000'000, 1'040'000);   // 40 ms
+        lag.pingSent(1'100'000), lag.pongBack(1'100'000, 1'160'000);   // 60 ms: 20 over the base
+        CHECK(lag.baseUs() == 40'000);
+        CHECK(lag.lateUs(1'160'000) == 0);   // every ping answered: nothing waits
+    }
+
+    TEST(sendlag_a_ping_still_out_past_the_base_is_how_late_the_data_before_it_is)
+    {
+        wotm_net::SendLag lag;
+        lag.pingSent(0), lag.pongBack(0, 40'000);   // base 40 ms
+        lag.pingSent(100'000);                       // queued behind a frame: still out
+        CHECK(lag.lateUs(120'000) == 0);             // 20 ms out: within the base
+        CHECK(lag.lateUs(230'000) == 90'000);        // 130 ms out: 90 past the base
+        lag.pingSent(200'000);                       // a later one: the oldest still out is what counts
+        CHECK(lag.lateUs(230'000) == 90'000);
+        lag.pongBack(100'000, 235'000);              // the first comes back: the second is 35 ms out, under the base
+        CHECK(lag.lateUs(235'000) == 0);
+        CHECK(lag.lateUs(290'000) == 50'000);
+    }
+
+    TEST(sendlag_the_base_forgets_round_trips_older_than_its_window)
+    {
+        wotm_net::SendLag lag;
+        lag.pingSent(0), lag.pongBack(0, 20'000);   // 20 ms, long ago
+        const uint64_t later = wotm_net::SendLag::kBaseWindowUs + 1'000'000;
+        lag.pingSent(later), lag.pongBack(later, later + 50'000);
+        CHECK(lag.baseUs() == 50'000);   // the 20 ms is out of the window: a path that got slower is the new base
+        lag.pongBack(123, later + 60'000);   // a pong of a ping it never sent (another sender's, or garbage): ignored
+        CHECK(lag.baseUs() == 50'000 && lag.lateUs(later + 60'000) == 0);
+    }
+
+    TEST(sendlag_keeps_a_bounded_number_of_pings_out)
+    {
+        wotm_net::SendLag lag;
+        for (uint64_t t = 0; t < 1000; ++t)
+            lag.pingSent(t * 1000);   // a peer that never answers
+        CHECK(lag.outstanding() <= wotm_net::SendLag::kMaxOut);
+        CHECK(lag.lateUs(2'000'000) > 1'000'000);   // still very late: the oldest kept is long out
+    }
+
     TEST(scenezip_packs_each_frame_against_the_one_before)
     {
         wotm_net::scenezip::Packer pack;
@@ -13821,6 +13868,322 @@ namespace
 
     // a client that only draws (HELLO thin=1) joining a world fight on the server clock holds a seat (MATCH thin=1): its samples drive its
     // seat every frame, the copy runs them, it gets the copy's frames of its own seat, and the fight goes on without its hashes
+#ifndef _WIN32
+    // A TCP relay in front of the server's WebSocket port whose upload (client to server) goes at `upKbit` per second and download at
+    // `downKbit` (0: no limit), as a home link does: what one side sends faster waits in the sockets' buffers, the way it waits in a
+    // modem's. Each direction holds what it carries for half of `rttMs` (the path's own round trip), after its rate
+    struct LinkThrottle
+    {
+        uint16_t port = 0;
+        std::atomic<bool> stop{false};
+        std::thread acceptor;
+        // only the acceptor adds to these, and it is joined first; the sockets are shut down before the relays are joined (a relay
+        // blocked in send then returns) and closed after
+        std::vector<std::thread> relays;
+        std::vector<int> sockets;
+        int listener = -1;
+
+        LinkThrottle(uint16_t to, int upKbit, int downKbit = 0, int rttMs = 0)
+        {
+            listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            const int one = 1;
+            ::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            port = freePort();
+            a.sin_port = htons(port);
+            CHECK(::bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 && ::listen(listener, 8) == 0);
+            acceptor = std::thread([this, to, upKbit, downKbit, rttMs] {
+                while (!stop)
+                {
+                    pollfd p{listener, POLLIN, 0};
+                    if (::poll(&p, 1, 50) <= 0)
+                        continue;
+                    const int c = ::accept(listener, nullptr, nullptr);
+                    if (c < 0)
+                        continue;
+                    const int s = ::socket(AF_INET, SOCK_STREAM, 0);
+                    sockaddr_in b{};
+                    b.sin_family = AF_INET;
+                    b.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    b.sin_port = htons(to);
+                    if (::connect(s, reinterpret_cast<sockaddr *>(&b), sizeof b) != 0)
+                    {
+                        ::close(c), ::close(s);
+                        continue;
+                    }
+                    sockets.push_back(c), sockets.push_back(s);
+#ifdef SO_NOSIGPIPE   // a peer gone mid-send fails the send instead of killing the test
+                    const int on = 1;
+                    ::setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on), ::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+                    relays.emplace_back([this, c, s, upKbit, rttMs] { relay(c, s, upKbit, rttMs / 2); ::shutdown(s, SHUT_WR); });
+                    relays.emplace_back([this, c, s, downKbit, rttMs] { relay(s, c, downKbit, rttMs - rttMs / 2); ::shutdown(c, SHUT_WR); });
+                }
+            });
+        }
+        ~LinkThrottle()
+        {
+            stop = true;
+            acceptor.join();
+            for (int s : sockets)
+                ::shutdown(s, SHUT_RDWR);
+            for (std::thread &t : relays)
+                t.join();
+            for (int s : sockets)
+                ::close(s);
+            ::close(listener);
+        }
+        // copies `from` to `to`, each read delivered `delayMs` after it was read (bytes on the wire); with kbit > 0, no faster than
+        // that: it reads only what the rate has allowed since, and an idle link saves up at most one read's worth (a token bucket), so
+        // a burst after a quiet spell goes at the rate too
+        void relay(int from, int to, int kbit, int delayMs)
+        {
+            using SC = std::chrono::steady_clock;
+            std::deque<std::pair<SC::time_point, std::string>> wire;
+            char buf[4096];
+            double tokens = 0;
+            auto last = SC::now();
+            while (!stop)
+            {
+                auto now = SC::now();
+                for (; !wire.empty() && wire.front().first <= now; wire.pop_front())
+                    for (size_t sent = 0; sent < wire.front().second.size();)
+                    {
+                        const ssize_t k = ::send(to, wire.front().second.data() + sent, wire.front().second.size() - sent, wotm_net::kSendFlags);
+                        if (k <= 0)
+                            return;
+                        sent += static_cast<size_t>(k);
+                    }
+                if (kbit > 0)
+                {
+                    tokens = std::min(static_cast<double>(sizeof buf), tokens + std::chrono::duration<double>(now - last).count() * kbit * 125.0);
+                    last = now;
+                    if (tokens < sizeof buf)
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        continue;
+                    }
+                }
+                // wait for bytes no longer than until the next delivery is due
+                int waitMs = 20;
+                if (!wire.empty())
+                    waitMs = static_cast<int>(std::max<int64_t>(
+                        0, std::chrono::duration_cast<std::chrono::milliseconds>(wire.front().first - now).count()));
+                pollfd p{from, POLLIN, 0};
+                if (::poll(&p, 1, waitMs) <= 0)
+                    continue;
+                const ssize_t n = ::recv(from, buf, sizeof buf, 0);
+                if (n <= 0)
+                    return;
+                now = SC::now();
+                wire.emplace_back(now + std::chrono::milliseconds(delayMs), std::string(buf, static_cast<size_t>(n)));
+                tokens -= static_cast<double>(n);
+            }
+        }
+    };
+
+    // ---- thinlink: a thin player behind a slow link (--thin-pace) ----
+
+    // seats 5 and 6's frames of a 30-monster round trip (WOTM_THIN_FRAMEDUMP: seat, frame, size as u32, then the bytes), at most `most`
+    // of each
+    struct RecordedFrames
+    {
+        std::vector<std::vector<uint8_t>> a, b;
+        RecordedFrames() = default;
+        RecordedFrames(const std::string &path, size_t most)
+        {
+            FILE *f = std::fopen(path.c_str(), "rb");
+            if (!f)
+                return;
+            uint32_t head[3];
+            while (std::fread(head, sizeof head, 1, f) == 1)
+            {
+                std::vector<uint8_t> bytes(head[2]);
+                if (std::fread(bytes.data(), 1, bytes.size(), f) != bytes.size())
+                    break;
+                std::vector<std::vector<uint8_t>> &to = head[0] == 4 ? a : b;
+                if (to.size() < most)
+                    to.push_back(std::move(bytes));
+                if (a.size() >= most && b.size() >= most)
+                    break;
+            }
+            std::fclose(f);
+        }
+        // frames that pack as a 30-monster fight's do (about 24 KB each a frame, 5.3 Mbit/s at 27.5 a second): bytes zstd can't shrink
+        static RecordedFrames synthetic(size_t n, size_t bytes)
+        {
+            RecordedFrames r;
+            std::mt19937 rng(7);
+            for (auto *list : {&r.a, &r.b})
+                for (size_t i = 0; i < n; ++i)
+                {
+                    std::vector<uint8_t> f(bytes);
+                    for (uint8_t &x : f)
+                        x = static_cast<uint8_t>(rng());
+                    list->push_back(std::move(f));
+                }
+            return r;
+        }
+    };
+
+    struct LinkRow
+    {
+        double fps = 0, ageMed = 0, ageP95 = 0, kbit = 0;
+        uint32_t delay = 0, lead = 0;
+        double otherFps = 0, otherAgeMed = 0, otherAgeP95 = 0;
+    };
+
+    double percentile(std::vector<double> v, double q)
+    {
+        if (v.empty())
+            return 0;
+        std::sort(v.begin(), v.end());
+        return v[std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())))];
+    }
+
+    // Tia, a thin player, behind a link of `kbit` down (0: none) and `rttMs` round trip; Uma, another, straight on the server's WebSocket;
+    // the server paces their frames when `pace` (--thin-pace).
+    // The copy sends the recorded frames, 30 a second, for every seat followed. Over `seconds` after 5 s: the frames each one draws a
+    // second, how old a frame is when it opens (from the copy's send), Tia's input delay and lead, and the bytes she got a second
+    LinkRow thinThroughLink(const RecordedFrames &rec, int kbit, int rttMs, int seconds, bool pace)
+    {
+        using SC = std::chrono::steady_clock;
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        cfg.wsPort = freePort();
+        cfg.thinPace = pace;
+        if (const char *ms = std::getenv("WOTM_THINLINK_LATE_MS"))   // the budget swept by hand (ServerConfig::thinPaceLateMs)
+            cfg.thinPaceLateMs = std::atoi(ms);
+        RunningServer rs(cfg);
+        LinkThrottle link(cfg.wsPort, 0, kbit, rttMs);
+        LineSocket t, u;
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        CHECK(joinWorld(u, cfg.port, "Uma", 3, "b1", "thin=1") == "JOINED WRLD");
+        Member tm, um;
+        tm.match = worldMatch(t);
+        um.match = worldMatch(u);
+        ThinPlayer tia, uma;
+        ClientConfig tc = clientFor(cfg.port, tm), uc = clientFor(cfg.port, um);
+        tc.bots = p::seatList(tm.match.at("bots"), 8), uc.bots = p::seatList(um.match.at("bots"), 8);
+        tc.host = "ws://127.0.0.1:" + std::to_string(link.port) + "/match";
+        uc.host = "ws://127.0.0.1:" + std::to_string(cfg.wsPort) + "/match";
+        std::string err;
+        CHECK(tia.client.start(tc, err) && uma.client.start(uc, err));
+        CHECK(waitStartedRunning(tia.client, 10000) && waitStartedRunning(uma.client, 10000));
+        tia.play(0);
+        uma.play(0);
+        auto copy = playCopy(starts.wait());
+        const int us = uma.client.localPlayer();
+        std::mutex mu;
+        std::map<uint32_t, SC::time_point> sentAt;
+        std::atomic<bool> stop{false};
+        std::thread sender([&] {
+            size_t k = 0;
+            while (!stop)
+            {
+                const uint32_t f = copy->frame, seats = copy->client.sceneSeats() | 1u;
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    sentAt.emplace(f, SC::now());
+                }
+                for (uint8_t seat = 0; seat < p::kMaxPlayers; ++seat)
+                    if (seats & (1u << seat))
+                    {
+                        const auto &list = seat == us ? rec.b : rec.a;
+                        copy->client.sendScene(f, list[k % list.size()], seat);
+                    }
+                ++k;
+                std::this_thread::sleep_for(std::chrono::milliseconds(33));
+            }
+        });
+        const SC::time_point from = SC::now() + std::chrono::seconds(5), until = from + std::chrono::seconds(seconds);
+        struct Seen
+        {
+            std::vector<double> ages;
+        } seen[2];
+        auto watch = [&](ThinPlayer &pl, Seen &s) {
+            uint32_t frame = 0;
+            std::vector<uint8_t> got;
+            while (SC::now() < until)
+            {
+                if (pl.client.takeScene(frame, got))
+                {
+                    const SC::time_point now = SC::now();
+                    std::lock_guard<std::mutex> lk(mu);
+                    if (now >= from && sentAt.count(frame))
+                        s.ages.push_back(std::chrono::duration<double, std::milli>(now - sentAt.at(frame)).count());
+                }
+                else
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        std::thread wt([&] { watch(tia, seen[0]); }), wu([&] { watch(uma, seen[1]); });
+        std::this_thread::sleep_until(from);
+        const uint64_t bytes0 = tia.client.sceneStats().wireBytes;
+        wt.join(), wu.join();
+        const uint64_t bytes1 = tia.client.sceneStats().wireBytes;
+        stop = true;
+        sender.join();
+        LinkRow r;
+        r.fps = static_cast<double>(seen[0].ages.size()) / seconds;
+        r.ageMed = percentile(seen[0].ages, 0.5), r.ageP95 = percentile(seen[0].ages, 0.95);
+        r.kbit = static_cast<double>(bytes1 - bytes0) * 8.0 / 1000.0 / seconds;
+        r.delay = tia.client.delay(), r.lead = tia.lead;
+        r.otherFps = static_cast<double>(seen[1].ages.size()) / seconds;
+        r.otherAgeMed = percentile(seen[1].ages, 0.5), r.otherAgeP95 = percentile(seen[1].ages, 0.95);
+        return r;
+    }
+
+    // --thin-pace: a thin player behind a 5 Mbit/s link with a 40 ms round trip keeps most of its frames, none older than 250 ms at the
+    // 95th percentile (without it: 1.5 s); its input delay stays at 8 frames or less (the link is busy most of the time with frames,
+    // and its seals wait behind the one on the wire: 3 frames is not reached); the other seat is untouched
+    TEST(thinlink_paced_thin_player_behind_a_5_mbit_link_gets_fresh_frames)
+    {
+        const RecordedFrames rec = RecordedFrames::synthetic(120, 24 * 1024);
+        const LinkRow r = thinThroughLink(rec, 5000, 40, 8, true);
+        std::fprintf(stderr, "  5 Mbit/s, 40 ms, paced: %.1f fps, age %.0f / %.0f ms, delay %u; other %.1f fps, age p95 %.0f ms\n", r.fps, r.ageMed,
+                     r.ageP95, r.delay, r.otherFps, r.otherAgeP95);
+        CHECK(r.fps >= 18.0 && r.ageP95 < 250.0 && r.delay <= 8u);   // (frames a little over the link: the table, on real frames, gives 21.7 fps and 5)
+        CHECK(r.otherFps >= 25.0 && r.otherAgeP95 < 50.0);
+    }
+    // ...and with no limit but a 150 ms round trip, pacing takes no frames away (it waits only for a queue, not for the round trip)
+    TEST(thinlink_paced_thin_player_with_a_long_round_trip_keeps_its_frames)
+    {
+        const RecordedFrames rec = RecordedFrames::synthetic(120, 24 * 1024);
+        const LinkRow r = thinThroughLink(rec, 0, 150, 8, true);
+        std::fprintf(stderr, "  no limit, 150 ms, paced: %.1f fps, age %.0f / %.0f ms\n", r.fps, r.ageMed, r.ageP95);
+        CHECK(r.fps >= 25.0);
+    }
+
+    // The table: a thin player through 8, 5, 3 and 2 Mbit/s at 40 and 150 ms and no limit at 40, 150 and 250 ms, paced and not, with the
+    // other seat alongside. A measure, not a check: it runs only with WOTM_THINLINK_FRAMES (a WOTM_THIN_FRAMEDUMP file of a real fight)
+    TEST(thinlink_table)
+    {
+        const char *path = std::getenv("WOTM_THINLINK_FRAMES");
+        if (!path || !*path)
+            return;
+        const RecordedFrames rec(path, 600);
+        CHECK(!rec.a.empty() && !rec.b.empty());
+        if (rec.a.empty() || rec.b.empty())
+            return;
+        std::fprintf(stderr, "thinlink: %zu and %zu frames\n| link | paced | fps | frame age median / p95 ms | got kbit/s | input delay (lead) frames | other seat fps | other age median / p95 ms |\n|---|---|---|---|---|---|---|---|\n",
+                     rec.a.size(), rec.b.size());
+        const int seconds = std::getenv("WOTM_THINLINK_SECONDS") ? std::atoi(std::getenv("WOTM_THINLINK_SECONDS")) : 15;
+        const std::pair<int, int> cases[] = {{0, 40}, {0, 150}, {0, 250}, {8000, 40}, {8000, 150}, {5000, 40}, {5000, 150}, {3000, 40}, {3000, 150}, {2000, 40}, {2000, 150}};
+        for (const bool pace : {false, true})
+            for (const auto &[kbit, rtt] : cases)
+            {
+                const LinkRow r = thinThroughLink(rec, kbit, rtt, seconds, pace);
+                std::fprintf(stderr, "| %s, %d ms | %s | %.1f | %.0f / %.0f | %.0f | %u (%u) | %.1f | %.0f / %.0f |\n",
+                             kbit ? (std::to_string(kbit / 1000) + " Mbit/s").c_str() : "no limit", rtt, pace ? "yes" : "no", r.fps, r.ageMed,
+                             r.ageP95, r.kbit, r.delay, r.lead, r.otherFps, r.otherAgeMed, r.otherAgeP95);
+            }
+    }
+#endif
+
     TEST(thin_player_holds_a_seat_and_its_samples_drive_it)
     {
         CopyStarts starts;

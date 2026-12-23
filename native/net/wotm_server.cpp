@@ -60,7 +60,7 @@ namespace
                     "                    [--world-idle <minutes>] [--world-bots] [--world-park-seats] [--world-bigmap-monsters <17-30> [--world-bigmap-seats <17-30>]]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
-                    "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start] [--private-clock]] [--thin-stream] [--copy-stall-keeps-seats]\n"
+                    "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start] [--private-clock]] [--thin-stream [--thin-pace]] [--copy-stall-keeps-seats]\n"
                     "                    [--copy-restart] [--state-at-fight] [--test-drop-promote]]\n"
                     "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779] [--copy-wake <script> [--copy-wake-idle <minutes>]]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
@@ -131,6 +131,9 @@ namespace
                     "              when it joins: the state does not share its line with the stage's load, and is fresher\n"
                     "  --thin-stream  with --sim-exe: a spectator whose device only draws (HELLO thin=1, wire level 7) gets the server's\n"
                     "              copy's drawing of a world fight instead of its inputs, and runs no game during the fight\n"
+                    "  --thin-pace  with --thin-stream: a thin client on a WebSocket gets a new frame only while the frames already on their way\n"
+                    "              to it are not late (a ping after each frame comes back within 80 ms of its fastest round trip): a slow\n"
+                    "              link gets fewer frames, not older ones\n"
                     "  --copy-secret-file  with no --sim-exe: every world fight's copy runs on another machine, on the copy host that\n"
                     "              proves this file's secret (wotm_server --copy-host); with none connected a fight goes on without a copy\n"
                     "              until one connects (then the copy starts from a member's state).\n"
@@ -265,6 +268,8 @@ int main(int argc, char **argv)
             cfg.rollbackDefer = std::clamp(std::atoi(argv[++i]), 1, 3);
         else if (a == "--thin-stream")
             cfg.thinStream = true;
+        else if (a == "--thin-pace")
+            cfg.thinPace = true;
         else if (a == "--test-drop-promote")
             cfg.dropPromote = true;
         else if (a == "--turn-secret-file" && hasValue)
@@ -347,6 +352,11 @@ int main(int argc, char **argv)
     if (const std::string err = wotm_net::Server::clockArgsError(cfg); !err.empty())
     {
         std::fprintf(stderr, "wotm_server: %s\n", err.c_str());
+        return usage();
+    }
+    if (cfg.thinPace && !cfg.thinStream)
+    {
+        std::fprintf(stderr, "wotm_server: --thin-pace needs --thin-stream\n");
         return usage();
     }
     if (cfg.thinStream && cfg.simExe.empty() && cfg.copySecret.empty())

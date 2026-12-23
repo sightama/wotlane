@@ -4257,7 +4257,10 @@ namespace wotm_net
         const bool fresh = m.scene[w.sceneSeat] && (m.sceneFrame[0] == kNoFrame || m.sceneFrame[w.sceneSeat] + kSceneStale >= m.sceneFrame[0]);
         const uint8_t seat = fresh ? w.sceneSeat : 0;
         const uint32_t newest = m.sceneFrame[seat];
-        if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame))
+        // --thin-pace: only while the frames already on their way to it are not late (a slow link gets fewer frames, not older ones)
+        const bool paced = cfg_.thinPace && w.peer.ws;
+        if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame) &&
+            (!paced || w.peer.ws->link->lateUs() <= static_cast<uint64_t>(cfg_.thinPaceLateMs) * 1000u))
         {
             if (!w.scenePack || w.packSeat != seat)
                 w.scenePack = std::make_shared<scenezip::Packer>(), w.packSeat = seat;
@@ -4270,7 +4273,11 @@ namespace wotm_net
         // a part only once the connection took the one before: a WebSocket may hold LineSocket::kMaxQueued at most, and a frame can be
         // bigger
         while (w.scenePart < w.sceneOut.size() && caughtUp(w.peer))
+        {
             send(w.peer, proto::kControl, w.sceneOut[w.scenePart++], true);
+            if (paced && w.scenePart == w.sceneOut.size())   // its pong comes back once the other end has read the frame
+                w.peer.ws->link->pacePing();
+        }
     }
 
     Server::Slot *Server::refereeOf(Match &m) { return const_cast<Slot *>(std::as_const(*this).refereeOf(std::as_const(m))); }

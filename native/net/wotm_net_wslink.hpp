@@ -2,6 +2,7 @@
 // ABOUTME: client side (native tests and tools). Text messages are lobby lines (LineLink); binary messages are match packets.
 #pragma once
 
+#include "wotm_net_sendlag.hpp"
 #include "wotm_net_socket.hpp"
 #include "wotm_net_ws.hpp"
 
@@ -161,11 +162,16 @@ namespace wotm_net
                         for (uint8_t b : f.payload)
                             sent = sent << 8 | b;
                         const uint64_t now = micros();
-                        if (now >= sent)
+                        // a pace ping (right after a frame) measures that frame on the wire, not the link: it times only the lag
+                        const auto pace = std::find(pacePings_.begin(), pacePings_.end(), sent);
+                        if (pace != pacePings_.end())
+                            pacePings_.erase(pacePings_.begin(), pace + 1);
+                        else if (now >= sent)
                         {
                             rttMs_ = static_cast<uint32_t>((now - sent + 500) / 1000);
                             measured_ = true;
                         }
+                        lag_.pongBack(sent, now);
                     }
                     break;
                 case ws::kClose:
@@ -220,8 +226,19 @@ namespace wotm_net
             for (int i = 0; i < 8; ++i)
                 b[i] = static_cast<uint8_t>(now >> ((7 - i) * 8));
             sendFrame(ws::kPing, b, sizeof b);
+            lag_.pingSent(now);
+        }
+        // a ping right after a frame: its pong says when the other end has read the frame (lateUs), and leaves rttMs alone
+        void pacePing()
+        {
+            ping();
+            pacePings_.push_back(lag_.lastSentUs());
+            if (pacePings_.size() > SendLag::kMaxOut)
+                pacePings_.pop_front();
         }
         uint32_t rttMs() const { return rttMs_; }
+        // how late what this connection already carries is, past its base round trip (from its pings: SendLag)
+        uint64_t lateUs() const { return lag_.lateUs(micros()); }
         int pingMs() const override { return measured_ ? static_cast<int>(rttMs_) : -1; }
 
         // Sends the WebSocket Close frame and shuts down writing (TCP FIN once flushed), keeping the socket open so pump() drains
@@ -293,6 +310,8 @@ namespace wotm_net
         std::chrono::steady_clock::time_point acceptedAt_{};
         std::string closeWhy_;
         uint32_t rttMs_ = 0;
+        SendLag lag_;   // its pings and pongs: how late what it carries is
+        std::deque<uint64_t> pacePings_;   // the send times of the pace pings not answered yet
         bool measured_ = false;
     };
 }
