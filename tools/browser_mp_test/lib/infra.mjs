@@ -226,16 +226,21 @@ export function chromiumOptions({ browser = 'chromium', headed = false, unlockFr
   return muted('chromium', opts);
 }
 
-// whether a WebGL renderer string (UNMASKED_RENDERER_WEBGL) names software drawing (SwiftShader, llvmpipe, a software rasterizer) or
-// nothing at all, rather than a graphics card
-export const softwareRenderer = (renderer) => !renderer || /swiftshader|llvmpipe|software/i.test(renderer);
+// whether a WebGL renderer string (UNMASKED_RENDERER_WEBGL) names software drawing (SwiftShader, llvmpipe, softpipe, a software
+// rasterizer, Microsoft Basic Render Driver) or nothing at all, rather than a graphics card
+export const softwareRenderer = (renderer) => !renderer || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(renderer);
 
-// the WebGL renderer a page's browser draws with (a WebGL2 context of its own, dropped at once), or '' without WebGL
+// whether a page of `kind` draws the way that kind is asked to: chromium-gpu on a graphics card (an unknown renderer fails it); the
+// other kinds draw however their browser does
+export const drawsAsAsked = (kind, renderer) => kind !== 'chromium-gpu' || !softwareRenderer(renderer);
+
+// the WebGL renderer a page's browser draws with (a WebGL2 context of its own, dropped at once), or '' without WebGL2 or when the browser
+// hides it (WEBGL_debug_renderer_info missing: gl.RENDERER is only a masked name such as "WebKit WebGL" or "Mozilla", whatever draws)
 export async function webglRenderer(page) {
   return page.evaluate(() => {
     const gl = document.createElement('canvas').getContext('webgl2');
     const ext = gl?.getExtension('WEBGL_debug_renderer_info');
-    const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER);
+    const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
     gl?.getExtension('WEBGL_lose_context')?.loseContext();
     return r ?? '';
   }).catch(() => '');

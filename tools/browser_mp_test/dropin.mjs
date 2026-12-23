@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
-import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO, softwareRenderer, webglRenderer } from './lib/infra.mjs';
+import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO, drawsAsAsked, webglRenderer } from './lib/infra.mjs';
 import { envInit } from './lib/player.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
@@ -90,6 +90,13 @@ async function joinWorld(browser, name, monster, env = []) {
 }
 
 const players = [];
+// which browser and renderer each player drew with, in the log; Chromium asked onto the graphics card must draw on it
+const renderers = {};
+async function noteRenderer(p, kind) {
+  const r = renderers[p.name] = await webglRenderer(p.page);
+  console.log(`${p.name}: ${kind}, WebGL renderer ${r || '(none)'}`);
+  if (kind === 'chromium-gpu') check(`${p.name} (chromium-gpu) draws on the graphics card`, drawsAsAsked(kind, r), r || 'no renderer named');
+}
 const browsers = [];
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
@@ -106,12 +113,7 @@ try {
   const memberKind = (i) => (i >= members - firefoxMembers ? 'firefox' : v.browser);
   for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(memberKind(i)));
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], i === 0 ? [...v['member-env'], ...v['first-member-env']] : v['member-env']))));
-  // which browser and renderer each member drew with, in the log; Chromium asked onto the graphics card must not draw in software
-  const renderers = await Promise.all(players.map((p) => webglRenderer(p.page)));
-  players.forEach((p, i) => {
-    console.log(`${p.name}: ${memberKind(i)}, WebGL renderer ${renderers[i] || '(none)'}`);
-    if (memberKind(i) === 'chromium-gpu') check(`${p.name} (chromium-gpu) draws on the graphics card`, !softwareRenderer(renderers[i]), renderers[i] || 'no WebGL');
-  });
+  for (const [i, p] of players.entries()) await noteRenderer(p, memberKind(i));
   // the fight starts on its own (--world-wait) and runs a while before the join
   const fight = Date.now() + 600000;
   while (Date.now() < fight && !new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`).test(serverLog())) await sleep(1000);
@@ -128,6 +130,7 @@ try {
   const joinedAt = Date.now();
   const joinerKind = v.joiner === 'firefox' ? 'firefox' : v.browser === 'firefox' ? 'chromium' : v.browser;
   const joiner = await joinWorld(await browserFor(joinerKind), 'J1', '10', v['joiner-env']);
+  await noteRenderer(joiner, joinerKind);
   const joinMatch = /lobby WRLD: J1 joins the fight in seat (\d+)/;
   const until = joinedAt + Number(v.timeout) * 1000;
   const takeover = /lobby WRLD: J1 takes seat (\d+) over from frame (\d+) \((\d+) ms after joining[^)]*\)/;
@@ -194,7 +197,7 @@ try {
   // the server takes out a member that holds the match back (too slow, or in the background): its line says who and why
   const dropped = [...end.matchAll(/lobby WRLD: (\S+) held the match back \(([^)]*)\): taken out/g)].map((m) => `${m[1]} (${m[2]})`);
   check('the server took nobody out of the fight', dropped.length === 0, dropped.join('; '));
-  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), delay: Number(v.delay), browser: v.browser, renderers: Object.fromEntries(players.map((p, i) => [p.name, renderers[i]])), members, firefoxMembers, joiner: v.joiner, joinAfter,
+  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), delay: Number(v.delay), browser: v.browser, renderers, members, firefoxMembers, joiner: v.joiner, joinAfter,
     takeover: t?.slice(1), state: state?.slice(1), restored: restored?.slice(1),
     caught: caught?.slice(1), sent, waits, joinS: Math.round((takenAt - joinedAt) / 1000), foughtS: Math.round((joinedAt - ranFrom) / 1000) };
   console.log(JSON.stringify(summary));
