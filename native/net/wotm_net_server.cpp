@@ -1050,8 +1050,8 @@ namespace wotm_net
         s.stats = {};
         s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
-        s.thin = thinPlayerFor(m, c, static_cast<size_t>(seat), true, bigMapFight(l)), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
-        s.promote = s.thin && !c.thin && !bigMapFight(l);   // a stream-first joiner: thin until its game holds the sealed frames (onPromote); on a big map, for good
+        s.thin = thinPlayerFor(m, c, static_cast<size_t>(seat), true, m.bigMap), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
+        s.promote = s.thin && !c.thin && !m.bigMap;   // a stream-first joiner: thin until its game holds the sealed frames (onPromote); on a big map, for good
         s.sceneHeld = s.thin;
         s.asksAtFight = false, s.stateFloor = 0;
         s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
@@ -2038,7 +2038,7 @@ namespace wotm_net
     wotm::worldstages::BigMapPlay Server::bigMapJoinFight(const Conn &c, const Lobby &l, bool watcher, int seat) const
     {
         namespace ws = wotm::worldstages;
-        if (!bigMapFight(l) || !l.match)
+        if (!l.match || !l.match->bigMap)   // no fight, or one on the city's stock version
             return ws::BigMapPlay::plays;
         // as the fight would take it now: thin as thinFor (a watcher) or thinPlayerFor (its seat) say, with a copy that draws the fight
         const Match &m = *l.match;
@@ -2052,7 +2052,7 @@ namespace wotm_net
     wotm::worldstages::BigMapPlay Server::bigMapHeldSeat(const Conn &c, const Lobby &l, const Match &m, int seat) const
     {
         namespace ws = wotm::worldstages;
-        if (!bigMapFight(l))
+        if (!m.bigMap)   // a fight on the city's stock version
             return ws::BigMapPlay::plays;
         // its seat as the fight has it: thin, with a copy that draws the fight (one that can start, for a fight being made; live, or
         // restarting: its thin seats wait for it)
@@ -2073,42 +2073,19 @@ namespace wotm_net
         return why == wotm::worldstages::BigMapPlay::plays ? "" : "ERROR " + wotm::worldstages::bigMapRefusal(stage, l.world, c.ramMb, why);
     }
 
-    bool Server::anyPlaysBigMaps(const Lobby &l) const
-    {
-        return std::any_of(l.members.begin(), l.members.end(), [&](int m) {
-            const Conn &c = *conns_[static_cast<size_t>(m)];
-            const std::string big = bigMapList_.empty() ? l.stage : bigMapList_.front();   // any big map: the facts do not depend on which
-            return bigMapNextFight(c, l, big, c.watcher) == wotm::worldstages::BigMapPlay::plays;
-        });
-    }
-
-    std::string Server::worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving) const
-    {
-        return wotm::worldstages::playable(worldList_, bigMapList_, stage, anyPlaysBigMaps(l), leaving);
-    }
-
     std::string Server::admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats, int monster)
     {
         if (const std::string banned = banError(l, c, name); !banned.empty())
             return banned;
         // the seat a joiner takes in a fight in progress (its monster's, or a bot's), which the copy must draw for a 30 Hz device
         const int seat = l.world && l.match && !l.match->restartsOnJoin() && monster >= 0 ? takeableSeat(*l.match, monster) : -1;
-        // a world waiting on a big-map city that nobody there can play moves off it for a client that can't either, before its fight
-        if (l.world && !l.match && bigMapNextFight(c, l, l.stage, false) != wotm::worldstages::BigMapPlay::plays && !anyPlaysBigMaps(l))
-        {
-            const std::string to = worldStageFor(l, l.stage);
-            if (to != l.stage)
-            {
-                log("lobby %s: stage %s is a big map nobody here can play; the world moves to stage %s", l.code.c_str(), l.stage.c_str(), to.c_str());
-                l.stage = to;
-                sendSettings(static_cast<int>(&l - lobbies_.data()));
-            }
-        }
-        // the big map: joining the running fight in its seat, else the next fight (none runs, or this join restarts it); after a full or
-        // busy world, which is what such a joiner lacks
+        // the big map: joining a running fight on the city's big version, in its seat; the next fight (none runs, or this join restarts
+        // it) takes anyone, on the city's stock version if this client can't play the big one (startMatch); after a full or busy world,
+        // which is what such a joiner lacks. A lobby of its own refuses no one for it (bigMapNextFight)
         const auto bigMap = [&] {
             return bigMapRefusalFor(c, l, l.stage, l.match && !l.match->restartsOnJoin() ? bigMapJoinFight(c, l, false, seat)
-                                                                                           : bigMapNextFight(c, l, l.stage, false));
+                                                   : l.world                              ? wotm::worldstages::BigMapPlay::plays
+                                                                                          : bigMapNextFight(c, l, l.stage, false));
         };
         if (l.world)
         {
@@ -2377,7 +2354,7 @@ namespace wotm_net
                 {
                     wotm::worldstages::Vote votes = l.worldVote;
                     votes.retain([&](int ci) { return std::find(l.members.begin(), l.members.end(), ci) != l.members.end(); });
-                    l.stage = worldStageFor(l, votes.winner(worldList_, l.stage), l.stage);
+                    l.stage = votes.winner(worldList_, l.stage);
                     l.worldEndsAt = {};
                     l.worldVote.clear();
                 }
@@ -2413,7 +2390,7 @@ namespace wotm_net
                 for (const auto &[stage, n] : votes.tally(worldList_, l.stage))
                     if (stage != l.stage)
                         tally += (tally.empty() ? "" : ",") + stage + ":" + std::to_string(n);
-                line += " vote=1 tally=" + tally + " next=" + worldStageFor(l, votes.winner(worldList_, l.stage), l.stage);
+                line += " vote=1 tally=" + tally + " next=" + votes.winner(worldList_, l.stage);
             }
         }
         if (!l.match && l.worldCounting)
@@ -2455,7 +2432,7 @@ namespace wotm_net
             // a fight on a big-map city with no fighter whose game can play it left: it rotates now, not at its end (the 64 MB
             // players it refuses would wait for that)
             const std::vector<int> seated = fighters(l);
-            const bool bigLeftAlone = !l.worldRotating && wotm::worldstages::isBigMap(bigMapList_, l.stage) &&
+            const bool bigLeftAlone = !l.worldRotating && l.match->bigMap &&
                                       std::none_of(seated.begin(), seated.end(), [&](int m) {
                                           return bigMapHeldSeat(*conns_[static_cast<size_t>(m)], l, *l.match, -1) ==
                                                  wotm::worldstages::BigMapPlay::plays;
@@ -2534,7 +2511,7 @@ namespace wotm_net
         Lobby &l = lobbies_[static_cast<size_t>(li)];
         wotm::worldstages::Vote votes = l.worldVote;
         votes.retain([&](int ci) { return std::find(l.members.begin(), l.members.end(), ci) != l.members.end(); });
-        const std::string next = worldStageFor(l, votes.winner(worldList_, l.stage), l.stage);
+        const std::string next = votes.winner(worldList_, l.stage);
         const std::string line = "WORLD " + l.code + " rotating stage=" + l.stage + " next=" + next;
         for (int m : l.members)
             if (conns_[static_cast<size_t>(m)]->wire >= 2)
@@ -3501,6 +3478,15 @@ namespace wotm_net
         m->halfRate = halfRate;
         m->slots.resize(static_cast<size_t>(players));
         m->monsters.resize(static_cast<size_t>(players));
+        // the city's big version when it is one, unless a fighter can't play it (below); a seat's drawing follows the version
+        m->bigMap = bigMapFight(l);
+        const auto drawSeat = [&](int i) {
+            const Conn &c = *conns_[static_cast<size_t>(seated[static_cast<size_t>(i)])];
+            Slot &s = m->slots[static_cast<size_t>(i)];
+            s.thin = thinPlayerFor(*m, c, static_cast<size_t>(i), false, m->bigMap);
+            s.hashFrom = s.thin ? kNoFrame : 0u;   // a thin seat: no game, no hashes, never in the quorum
+            s.sceneSeat = s.thin ? static_cast<uint8_t>(i) : uint8_t(0);
+        };
         for (int i = 0; i < humans; ++i)
         {
             const Conn &c = *conns_[static_cast<size_t>(seated[static_cast<size_t>(i)])];
@@ -3510,29 +3496,26 @@ namespace wotm_net
             s.country = c.country;
             s.via = c.path;
             s.halfRate = c.halfRate;
-            s.thin = thinPlayerFor(*m, c, static_cast<size_t>(i), false, bigMapFight(l));
             s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
             s.helloWire = c.wire;
             s.repairable = c.repair;
-            if (s.thin)   // no game, no hashes: never in the quorum
-                s.hashFrom = kNoFrame, s.sceneSeat = static_cast<uint8_t>(i);
+            drawSeat(i);
             m->monsters[static_cast<size_t>(i)] = c.pick.text();
         }
-        // a fighter this fight would not draw on its stream can't play the world's big-map city (a 30 Hz device whose seat is not thin:
-        // its copy host left after it joined, the clock is off, ...): the world moves to a city that is none and makes the fight there
-        if (l.world && bigMapFight(l))
+        // a fighter that can't play the city's big version in this fight (a 64 MB game, or a 30 Hz device whose seat is not thin: its
+        // copy host left after it joined, the clock is off, ...): the fight plays the city's stock version, which every game loads, and
+        // the seats' drawing is decided again for it
+        if (m->bigMap)
             for (int i = 0; i < humans; ++i)
                 if (const Conn &c = *conns_[static_cast<size_t>(seated[static_cast<size_t>(i)])];
                     bigMapHeldSeat(c, l, *m, i) != wotm::worldstages::BigMapPlay::plays)
                 {
-                    const std::string to = wotm::worldstages::playable(worldList_, bigMapList_, l.stage, false);
-                    if (to == l.stage)   // every city a big map: none to move to
-                        break;
-                    log("lobby %s: %s can't play the big map on stage %s in this fight; the world moves to stage %s", l.code.c_str(), c.name.c_str(),
-                        l.stage.c_str(), to.c_str());
-                    l.stage = to;
-                    sendSettings(li);
-                    return startMatch(li);
+                    log("lobby %s: %s can't play the big map on stage %s in this fight: it plays the stock version", l.code.c_str(), c.name.c_str(),
+                        l.stage.c_str());
+                    m->bigMap = false;
+                    for (int k = 0; k < humans; ++k)
+                        drawSeat(k);
+                    break;
                 }
         std::vector<std::string> botSeats;
         for (size_t k = static_cast<size_t>(humans); k < m->slots.size(); ++k)
@@ -3556,7 +3539,6 @@ namespace wotm_net
         for (int ci : l.members)
             if (conns_[static_cast<size_t>(ci)]->watcher)
                 watching.push_back(ci);
-        m->bigMap = bigMapFight(l);
         m->past16 = cfg_.worldBigMapMonsters > 0 && m->bigMap && m->dropIn && !m->parked && m->clock.on &&
                     std::all_of(m->slots.begin(), m->slots.begin() + humans, [](const Slot &s) { return s.thin; }) &&
                     std::all_of(seated.begin(), seated.end(), knows) && std::all_of(watching.begin(), watching.end(), knows) &&
