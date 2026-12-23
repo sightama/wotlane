@@ -1,6 +1,11 @@
 // ABOUTME: Reads a wotm_server log for big-map world events (whether the world left its big-map city because no fighter there could play
-// ABOUTME: it, not by its ordinary rotation), the page's big-map refusal and a phone view's verdict, and the copy's CPU per thread.
+// ABOUTME: it, not by its ordinary rotation), the page's big-map refusal, a phone view's and a waiting page's verdicts, the copy's CPU per thread; starts that world locally.
+import { cpSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { REPO, startLocal } from './infra.mjs';
+import { sleep } from './player.mjs';
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -89,4 +94,89 @@ export function fillPlan({ fill, seats, seatsGiven, bigSeats, native }) {
   if (fill > places - need) return { error: `--fill ${fill} leaves no place for ${native ? 'N1, C1 and F1' : 'C1 and F1'}: at most ${places - need}` };
   const first = Math.min(fill, s);
   return { seats: s, first, dropIns: fill - first, past16: bigSeats > 0 && fill >= 16 };
+}
+
+// A bigmap_wait.mjs result against the stage its next fight must play. {ok, why}: P1 (a 64 MB page) came into the big-map fight, the
+// server put it on the waiting list (its log, and a WORLD line with wait=bigmap) without a seat, the page showed the waiting card, no
+// refusal, and did not start its game; then it played the next fight on `stage` by itself, with no bigmap=1 in its MATCH, and drew its
+// game's frames (on CENTRAL the copy logs the stock stage). A take-out after those first frames passes and is reported: a
+// software-drawn browser can't keep a fight's pace
+export function judgeWait(r, { stage }) {
+  const errors = r.consoleErrors?.count ? `; ${r.consoleErrors.count} console error(s), first: ${r.consoleErrors.first[0]}` : '';
+  const fail = (why) => ({ ok: false, why: `${why}${errors}` });
+  if (r.error) return fail(r.error);
+  const w = r.wait ?? {}, n = r.next ?? {};
+  if (w.refusal) return fail(`the page was refused: ${w.refusal}`);
+  if (!w.logged) return fail('the server never put P1 on the waiting list for the big-map fight');
+  if (!w.worldWait) return fail('no WORLD line said wait=bigmap to the page');
+  if (w.seated) return fail('P1 took a seat in the big-map fight');
+  if (!w.card) return fail('the page showed no waiting card');
+  if (w.gameFrames > 0) return fail(`the page started its game during the big-map fight (${w.gameFrames} frame line(s))`);
+  if (!n.stage) return fail('P1 played no next fight');
+  if (n.stage !== stage) return fail(`P1's next fight is on stage ${n.stage}, not stage ${stage}`);
+  if (n.bigmap) return fail("P1's MATCH for the next fight says bigmap=1");
+  if (stage === '1' && !n.copyStock) return fail("the copy did not log CENTRAL's stock stage for the next fight");
+  if (n.firstFrameS == null) return fail('the page drew no frame of its game in the next fight');
+  const out = r.takenOut > 0 ? `; taken out ${r.takenOut} time(s) after its first frames (the browser's pace)` : '';
+  return { ok: !errors, why: `waited on the card, then played stage ${n.stage} (first frame ${n.firstFrameS} s)${out}${errors}` };
+}
+
+// The local big-map world bigmap_join.mjs and bigmap_wait.mjs run, in `out`: wotm_server --world with bots, the server clock and the thin
+// stream, CENTRAL (stage 1) its big-map city (--bigmap-stages 1) and `worldArgs` its cities and rotation, its copy the 128 MB native
+// build (runtime/build_server) with REPO/mods and `mods` (one of whose mods must make CENTRAL a big map), serving a copy of `site` (a
+// web_dist built with tools/build_web.sh --big; default <runtime>/web_dist) with those mods. startNative() starts N1, a native 128 MB
+// thin player (hidden, muted) that starts the big-map fight (false when it got no fight); stopNative() ends it, stop() everything.
+// Throws an Error with exitCode 2 when a part is missing
+export async function startBigMapWorld({ mods: modsIn, site: siteIn = '', server = '', out, worldArgs = ['--world-stages', '1,4'] }) {
+  const missing = (message) => Object.assign(new Error(message), { exitCode: 2 });
+  const rt = join(REPO, 'runtime');
+  const site0 = siteIn || join(rt, 'web_dist');
+  if (!existsSync(join(site0, 'big', 'wotm.wasm'))) throw missing(`no big/wotm.wasm in ${site0}: sh tools/build_web.sh --big`);
+  const exe = join(rt, 'build_server', 'ps2xRuntime', 'wotm');
+  if (!existsSync(exe)) throw missing(`no ${exe}: sh tools/setup_server_build.sh`);
+  const mods = join(out, 'mods');
+  rmSync(mods, { recursive: true, force: true });
+  cpSync(join(REPO, 'mods'), mods, { recursive: true });
+  cpSync(modsIn, mods, { recursive: true });
+  const big = spawnSync('python3', [join(REPO, 'tools/bigmap_stages.py'), mods], { encoding: 'utf8' }).stdout.trim();
+  if (!`,${big},`.includes(',1,')) throw missing(`no mod in ${modsIn} makes CENTRAL a big map`);
+  const site = join(out, 'site');
+  rmSync(site, { recursive: true, force: true });
+  cpSync(site0, site, { recursive: true });
+  const wm = spawnSync('python3', [join(REPO, 'tools/web_mods.py'), mods, join(site, 'mods')], { encoding: 'utf8' });
+  if (wm.status) throw Object.assign(new Error(`web_mods.py failed: ${wm.stderr}`), { exitCode: 1 });
+
+  const iso = readFileSync(join(rt, '.wotm_iso'), 'utf8').trim();
+  const local = await startLocal({
+    site, data: join(rt, 'web_data'), server: server || join(REPO, 'native/net/build/wotm_server'), outDir: out,
+    serverArgs: ['--world', '--world-bots', '--world-wait', '15', ...worldArgs, '--bigmap-stages', '1', '--server-clock',
+      '--thin-stream', '--sim-exe', exe, '--sim-elf', join(rt, 'discroot/SCUS_971.97'), '--sim-iso', iso, '--sim-log', out,
+      '--sim-env', `WOTM_MODS=${mods}`],
+  });
+  const caffeinate = spawn('caffeinate', ['-d', '-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' });   // never -u
+
+  const n1 = { env: join(out, 'n1.env'), log: join(out, 'n1.err.log'), procs: [] };
+  async function startNative() {
+    const build = readFileSync(join(rt, 'build_server/ps2xRuntime/wotm.buildid'), 'utf8').trim();
+    n1.procs.push(spawn('python3', [join(REPO, 'tools/net_lobby.py'), '--server', `127.0.0.1:${local.tcpPort}`, '--build', build, '--code', 'WRLD',
+      '--name', 'N1', '--monster', '3', '--thin', '--ram', '128', '--stay'], { stdio: ['ignore', openSync(n1.env, 'w'), openSync(join(out, 'n1.lobby.log'), 'w')] }));
+    const end = Date.now() + 120000;
+    while (Date.now() < end && !/^WOTM_NET=/m.test(existsSync(n1.env) ? readFileSync(n1.env, 'utf8') : '')) await sleep(1000);
+    const env = { ...process.env, PS2X_CD_IMAGE: iso, PS2X_NO_VU1: '1', PS2X_NO_VIF1: '1', PS2X_NO_GS: '1', PS2X_SCENE: '1', PS2X_FMV: '1',
+      WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0', WOTM_MODS: mods };
+    for (const line of readFileSync(n1.env, 'utf8').split('\n')) {
+      const i = line.indexOf('=');
+      if (i > 0) env[line.slice(0, i)] = line.slice(i + 1);
+    }
+    if (!env.WOTM_NET) return false;
+    n1.procs.push(spawn(exe, [join(rt, 'discroot/SCUS_971.97')], { cwd: join(rt, 'discroot'), env, stdio: ['ignore', 'ignore', openSync(n1.log, 'w')] }));
+    return true;
+  }
+  const stopNative = () => { for (const p of n1.procs) p.kill('SIGTERM'); };
+  const stop = async () => {
+    stopNative();
+    caffeinate.kill('SIGTERM');
+    await local.stop();
+  };
+  return { local, n1, startNative, stopNative, stop };
 }

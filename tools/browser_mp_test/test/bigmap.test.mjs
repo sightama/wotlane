@@ -1,9 +1,9 @@
 // ABOUTME: Tests for lib/bigmap.mjs: telling, from a wotm_server log, that a world left its big-map city because no fighter there could
-// ABOUTME: play it, apart from the ordinary end-of-fight rotation; the page's big-map refusals; a phone view's verdict; the copy's CPU per thread. Run: node --test test/
+// ABOUTME: play it, apart from the ordinary end-of-fight rotation; the page's big-map refusals; a phone view's and a waiting page's verdicts; the copy's CPU per thread. Run: node --test test/
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { fillPlan, movedOffBigMap, past16FightMonsters, threadMsPerFrame } from '../lib/bigmap.mjs';
+import { fillPlan, judgeWait, movedOffBigMap, past16FightMonsters, threadMsPerFrame } from '../lib/bigmap.mjs';
 
 const ordinary = '[server] lobby WRLD: the fight on stage 1 is over; the world moves to stage 4\n';
 const leftAlone = '[server] lobby WRLD: no fighter left can play the big map on stage 1: the world rotates now\n' + ordinary;
@@ -114,4 +114,56 @@ test('--fill: the load bots leave places for N1, C1 and F1, start the fight in t
   assert.deepEqual(plan(16, { bigSeats: 30, native: false }), { seats: 8, first: 8, dropIns: 8, past16: true });
   for (const bad of [-5, 2.5, Number.NaN])
     assert.match(plan(bad, { bigSeats: 20 }).error, /whole number/);
+});
+
+// a bigmap_wait.mjs run that went right: P1 waited out the big fight on the card, then played the next fight on `stage`
+const waited = (stage) => ({
+  wait: { logged: true, seated: false, card: "The fight on now plays the big map of Midtown Park, which this game can't load. You'll join the next fight.",
+    worldWait: true, refusal: null, gameFrames: 0 },
+  next: { stage, bigmap: false, copyStock: stage === '1', firstFrameS: 21.5 },
+  takenOut: 0, consoleErrors: { count: 0, first: [] },
+});
+
+test('judgeWait passes a page that waits on the card and then plays the next fight by itself', () => {
+  assert.equal(judgeWait(waited('4'), { stage: '4' }).ok, true);
+  assert.equal(judgeWait(waited('1'), { stage: '1' }).ok, true);
+});
+
+test('judgeWait fails each way the wait goes wrong', () => {
+  const bad = (change, stage = '1') => {
+    const r = waited(stage);
+    change(r);
+    return judgeWait(r, { stage });
+  };
+  const cases = [
+    [(r) => { r.error = 'N1 got no big-map fight'; }, /N1 got no big-map fight/],
+    [(r) => { r.wait.logged = false; }, /never put P1 on the waiting list/],
+    [(r) => { r.wait.worldWait = false; }, /no WORLD line said wait=bigmap/],
+    [(r) => { r.wait.seated = true; }, /took a seat in the big-map fight/],
+    [(r) => { r.wait.card = null; }, /no waiting card/],
+    [(r) => { r.wait.refusal = "This world's city is a big map"; }, /refused/],
+    [(r) => { r.wait.gameFrames = 3; }, /started its game during the big-map fight/],
+    [(r) => { r.next.stage = null; }, /played no next fight/],
+    [(r) => { r.next.stage = '4'; }, /stage 4, not stage 1/],
+    [(r) => { r.next.bigmap = true; }, /bigmap=1/],
+    [(r) => { r.next.copyStock = false; }, /the copy did not log CENTRAL's stock stage/],
+    [(r) => { r.next.firstFrameS = null; }, /drew no frame of its game/],
+    [(r) => { r.consoleErrors = { count: 1, first: ['boom (x.js)'] }; }, /1 console error\(s\), first: boom/],
+  ];
+  for (const [change, why] of cases) {
+    const v = bad(change);
+    assert.equal(v.ok, false, `${why}`);
+    assert.match(v.why, why);
+  }
+  // on stage 4 the copy loads no CENTRAL patch, so its stock-stage line is not asked for
+  assert.equal(bad((r) => { r.next.copyStock = false; }, '4').ok, true);
+});
+
+test('judgeWait passes a page the server took out as slow after its first frames, and says so', () => {
+  // a software-drawn browser can't keep a fight's pace: what the check proves is that it reached the fight and drew
+  const r = waited('4');
+  r.takenOut = 1;
+  const v = judgeWait(r, { stage: '4' });
+  assert.equal(v.ok, true);
+  assert.match(v.why, /taken out 1 time\(s\) after its first frames/);
 });

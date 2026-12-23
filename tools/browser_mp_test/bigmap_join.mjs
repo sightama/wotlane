@@ -1,13 +1,13 @@
 // ABOUTME: How a 128 MB page joins a big-map world, measured: thin (?thin=1) or the page's default stream-first join. Reports the time
 // ABOUTME: to the first drawn frame, the seat's frame rate, the browser's CPU, memory and bytes received, and the server's promotion and desync events.
-import { cpSync, existsSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
-import { REPO, launchBrowsers, launchFirefox, loadPlaywright, startLocal } from './lib/infra.mjs';
+import { launchBrowsers, launchFirefox, loadPlaywright } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
 import { contextOptions } from './lib/phone.mjs';
-import { bigMapRefusal } from './lib/bigmap.mjs';
+import { bigMapRefusal, startBigMapWorld } from './lib/bigmap.mjs';
 import { unexpectedConsoleErrors } from './lib/logs.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder> --join thin|stream [--browser chrome|chromium|firefox] [--site <dist>] [--server <wotm_server>]
@@ -69,53 +69,14 @@ function args() {
 }
 
 const o = args();
-const rt = join(REPO, 'runtime');
-const site0 = o.site || join(rt, 'web_dist');
-if (!existsSync(join(site0, 'big', 'wotm.wasm'))) { console.error(`no big/wotm.wasm in ${site0}: sh tools/build_web.sh --big`); process.exit(2); }
-const exe = join(rt, 'build_server', 'ps2xRuntime', 'wotm');
-if (!existsSync(exe)) { console.error(`no ${exe}: sh tools/setup_server_build.sh`); process.exit(2); }
 const out = o.out || mkdtempSync(join(os.tmpdir(), 'bigmap-join-'));
 mkdirSync(out, { recursive: true });
-const mods = join(out, 'mods');
-rmSync(mods, { recursive: true, force: true });
-cpSync(join(REPO, 'mods'), mods, { recursive: true });
-cpSync(o.mods, mods, { recursive: true });
-const big = spawnSync('python3', [join(REPO, 'tools/bigmap_stages.py'), mods], { encoding: 'utf8' }).stdout.trim();
-if (!`,${big},`.includes(',1,')) { console.error(`no mod in ${o.mods} makes CENTRAL a big map`); process.exit(2); }
-const site = join(out, 'site');
-rmSync(site, { recursive: true, force: true });
-cpSync(site0, site, { recursive: true });
-const wm = spawnSync('python3', [join(REPO, 'tools/web_mods.py'), mods, join(site, 'mods')], { encoding: 'utf8' });
-if (wm.status) { console.error(`web_mods.py failed: ${wm.stderr}`); process.exit(1); }
-
-const iso = readFileSync(join(rt, '.wotm_iso'), 'utf8').trim();
-const local = await startLocal({
-  site, data: join(rt, 'web_data'), server: o.server || join(REPO, 'native/net/build/wotm_server'), outDir: out,
-  serverArgs: ['--world', '--world-bots', '--world-wait', '15', '--world-stages', '1,4', '--bigmap-stages', '1', '--server-clock',
-    '--thin-stream', '--sim-exe', exe, '--sim-elf', join(rt, 'discroot/SCUS_971.97'), '--sim-iso', iso, '--sim-log', out,
-    '--sim-env', `WOTM_MODS=${mods}`],
+const world = await startBigMapWorld({ mods: o.mods, site: o.site, server: o.server, out }).catch((e) => {
+  console.error(e.message);
+  process.exit(e.exitCode ?? 1);
 });
-const children = [spawn('caffeinate', ['-d', '-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' })];   // never -u
+const { local } = world;
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0; };
-
-// N1: the native 128 MB thin player that starts the big-map fight
-const n1 = { env: join(out, 'n1.env'), log: join(out, 'n1.err.log'), procs: [] };
-async function startNative() {
-  const build = readFileSync(join(rt, 'build_server/ps2xRuntime/wotm.buildid'), 'utf8').trim();
-  n1.procs.push(spawn('python3', [join(REPO, 'tools/net_lobby.py'), '--server', `127.0.0.1:${local.tcpPort}`, '--build', build, '--code', 'WRLD',
-    '--name', 'N1', '--monster', '3', '--thin', '--ram', '128', '--stay'], { stdio: ['ignore', openSync(n1.env, 'w'), openSync(join(out, 'n1.lobby.log'), 'w')] }));
-  const end = Date.now() + 120000;
-  while (Date.now() < end && !/^WOTM_NET=/m.test(existsSync(n1.env) ? readFileSync(n1.env, 'utf8') : '')) await sleep(1000);
-  const env = { ...process.env, PS2X_CD_IMAGE: iso, PS2X_NO_VU1: '1', PS2X_NO_VIF1: '1', PS2X_NO_GS: '1', PS2X_SCENE: '1', PS2X_FMV: '1',
-    WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0', WOTM_MODS: mods };
-  for (const line of readFileSync(n1.env, 'utf8').split('\n')) {
-    const i = line.indexOf('=');
-    if (i > 0) env[line.slice(0, i)] = line.slice(i + 1);
-  }
-  if (!env.WOTM_NET) return false;
-  n1.procs.push(spawn(exe, [join(rt, 'discroot/SCUS_971.97')], { cwd: join(rt, 'discroot'), env, stdio: ['ignore', 'ignore', openSync(n1.log, 'w')] }));
-  return true;
-}
 
 // The browser's processes: this script's descendants whose command is the browser's (Playwright's Browser has no process id; the
 // server, its copy and N1 are descendants too). CPU (% of one core) and resident MB summed over them
@@ -164,7 +125,7 @@ const consoleErrors = [];
 const result = { join: o.join, browser: o.browser, device: { phone: o.phone, phoneSize: o.phoneSize, bigmapPhone: o.bigmapPhone, cpuThrottle: o.cpuThrottle, deviceMemory: o.deviceMemory } };
 let failed = '';
 try {
-  if (!(await startNative())) throw new Error('N1 got no big-map fight');
+  if (!(await world.startNative())) throw new Error('N1 got no big-map fight');
   const pw = await loadPlaywright();
   // the device: a phone (what the page's phoneDevice reads: a mobile user agent, touch, a coarse pointer), or a phone's screen alone
   const device = contextOptions(pw.devices, o.browser, o.phone ? 'phone' : o.phoneSize ? 'phone-size' : 'desktop');
@@ -240,11 +201,10 @@ try {
 } catch (e) {
   if (e.message !== 'refused') failed = e.message;
 } finally {
-  for (const p of n1.procs) p.kill('SIGTERM');
+  world.stopNative();
   await browser?.close().catch(() => {});
   if (profile) rmSync(profile, { recursive: true, force: true });
-  for (const c of children) c.kill('SIGTERM');
-  await local.stop();
+  await world.stop();
 }
 const unexpected = unexpectedConsoleErrors(consoleErrors, { localSite: `http://127.0.0.1:${local.webPort}/` });
 result.consoleErrors = { count: unexpected.length, first: unexpected.slice(0, 3).map((e) => `${e.text} (${e.url})`) };
