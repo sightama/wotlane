@@ -200,15 +200,19 @@ export function muted(engine, opts = {}) {
 }
 
 // a --browser name whose pages speak the DevTools protocol (CPU throttling, profiles, thread stacks): the Chromium family
-export const cdpBrowser = (browser) => ['chromium', 'chrome', 'brave'].includes(browser);
+export const cdpBrowser = (browser) => ['chromium', 'chromium-gpu', 'chrome', 'brave'].includes(browser);
 
-// launch options of a Chromium-family browser: Playwright's Chromium (software GL), the installed Chrome or Brave (the real GPU)
+// launch options of a Chromium-family browser: Playwright's Chromium (its headless shell, software GL), Playwright's Chromium on the
+// graphics card (chromium-gpu: the full build in its new headless mode, ANGLE on Metal on macOS), the installed Chrome or Brave (the real GPU)
 export function chromiumOptions({ browser = 'chromium', headed = false, unlockFrames = false }) {
   const opts = { headless: !headed, args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader', '--ignore-gpu-blocklist',
     '--autoplay-policy=no-user-gesture-required'] };
   if (browser === 'chrome') {
     opts.channel = 'chrome';
     opts.args = ['--autoplay-policy=no-user-gesture-required'];   // the real GPU
+  } else if (browser === 'chromium-gpu') {
+    opts.channel = 'chromium';
+    opts.args = ['--ignore-gpu-blocklist', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []), '--autoplay-policy=no-user-gesture-required'];
   } else if (browser === 'brave') {   // Brave (WOTM_BRAVE: its binary), a new profile: Shields at their defaults
     opts.executablePath = process.env.WOTM_BRAVE || '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser';
     opts.args = ['--autoplay-policy=no-user-gesture-required'];
@@ -222,10 +226,31 @@ export function chromiumOptions({ browser = 'chromium', headed = false, unlockFr
   return muted('chromium', opts);
 }
 
+// whether a WebGL renderer string (UNMASKED_RENDERER_WEBGL) names software drawing (SwiftShader, llvmpipe, softpipe, a software
+// rasterizer, Microsoft Basic Render Driver) or nothing at all, rather than a graphics card
+export const softwareRenderer = (renderer) => !renderer || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(renderer);
+
+// whether a page of `kind` draws the way that kind is asked to: chromium-gpu on a graphics card (an unknown renderer fails it); the
+// other kinds draw however their browser does
+export const drawsAsAsked = (kind, renderer) => kind !== 'chromium-gpu' || !softwareRenderer(renderer);
+
+// the WebGL renderer a page's browser draws with (a WebGL2 context of its own, dropped at once), or '' without WebGL2 or when the browser
+// hides it (WEBGL_debug_renderer_info missing: gl.RENDERER is only a masked name such as "WebKit WebGL" or "Mozilla", whatever draws)
+export async function webglRenderer(page) {
+  return page.evaluate(() => {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return r ?? '';
+  }).catch(() => '');
+}
+
 // Browsers: one shared by all players (separate contexts, so separate storage) or one per player (`isolation: 'browser'`).
 export async function launchBrowsers(pw, { n, browser = 'chromium', headed = false, isolation = 'context', unlockFrames = false }) {
   // firefox: Playwright's own Firefox, which draws on the real GPU headless (the bundled Chromium draws with SwiftShader)
-  if (!['chromium', 'chrome', 'brave', 'firefox'].includes(browser)) throw new Error(`unknown browser ${browser} (chromium, chrome, brave or firefox)`);
+  if (!['chromium', 'chromium-gpu', 'chrome', 'brave', 'firefox'].includes(browser))
+    throw new Error(`unknown browser ${browser} (chromium, chromium-gpu, chrome, brave or firefox)`);
   const launch = browser === 'firefox' ? () => pw.firefox.launch(firefoxOptions({ headed }))
     : () => pw.chromium.launch(chromiumOptions({ browser, headed, unlockFrames }));
   const count = isolation === 'browser' ? n : 1;
