@@ -51,10 +51,12 @@ test('"lobby is in a match; change monster" and "wait for it to end" are told ap
 test('a big-map stage this game can\'t load reads as a plain sentence, in the world and in a lobby', () => {
   // native/net/wotm_world_stages.hpp bigMapRefusal
   const world = 'bigmap-ram this world\'s city, stage 9, is a big map, which only a game with 128 MB of RAM can load (this one has 64); ' +
-    'the world moves to another city when nobody can play it: try again later';
+    'its next fight plays the stock version of the city, which a game like this one loads: try again when this fight ends';
   const lobby = 'bigmap-ram stage 4 is a big map, which only a game with 128 MB of RAM can load (this one has 64); pick another stage';
   assert.match(friendlyError(world), /big map/i);
   assert.match(friendlyError(world), /try again/i);
+  assert.match(friendlyError(world), /stock/);   // the world's next fight plays the city's stock version; it no longer moves away
+  assert.doesNotMatch(friendlyError(world), /another city/);
   assert.match(friendlyError(lobby), /big map/i);
   assert.match(friendlyError(lobby), /another stage/i);
   assert.doesNotMatch(friendlyError(lobby), /bigmap-ram/);
@@ -62,7 +64,7 @@ test('a big-map stage this game can\'t load reads as a plain sentence, in the wo
 
 test('a page kept off big maps for software rendering says so, not that it needs the 128 MB version', () => {
   const world = 'bigmap-ram this world\'s city, stage 9, is a big map, which only a game with 128 MB of RAM can load (this one has 64); ' +
-    'the world moves to another city when nobody can play it: try again later';
+    'its next fight plays the stock version of the city, which a game like this one loads: try again when this fight ends';
   const lobby = 'bigmap-ram stage 4 is a big map, which only a game with 128 MB of RAM can load (this one has 64); pick another stage';
   globalThis.wotmBigMapBlock = 'gl';
   try {
@@ -135,7 +137,7 @@ test('a fight past 16 monsters that no copy draws right now tells a page that dr
 
 test('a phone refused a big map hears that a phone can\'t play it, not that it needs the 128 MB version', () => {
   const world = 'bigmap-ram this world\'s city, stage 9, is a big map, which only a game with 128 MB of RAM can load (this one has 128); ' +
-    'the world moves to another city when nobody can play it: try again later';
+    'its next fight plays the stock version of the city, which a game like this one loads: try again when this fight ends';
   const lobby = 'bigmap-ram stage 4 is a big map, which only a game with 128 MB of RAM can load (this one has 128); pick another stage';
   globalThis.wotmBigMapBlock = 'phone';
   try {
@@ -153,7 +155,7 @@ test('a phone refused a big map hears that a phone can\'t play it, not that it n
 test('a 30 Hz device with the 128 MB game refused a big map hears that it can\'t play it here now, not that it needs the 128 MB version', () => {
   // native/net/wotm_world_stages.hpp bigMapRefusal with BigMapPlay::noStream
   const world = 'bigmap-ram this world\'s city, stage 9, is a big map, which a 30 Hz device plays only on the server\'s stream, which can\'t ' +
-    'carry this one there now; the world moves to another city when nobody can play it: try again later';
+    'carry this one there now; its next fight plays the stock version of the city, which a game like this one loads: try again when this fight ends';
   const lobby = 'bigmap-ram stage 4 is a big map, which a 30 Hz device plays only on the server\'s stream, which can\'t carry this one there now; ' +
     'pick another stage';
   for (const text of [world, lobby]) {
