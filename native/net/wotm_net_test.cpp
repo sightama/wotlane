@@ -7563,7 +7563,7 @@ namespace
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
-        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        CHECK(worldMatch(a).at("bigmap") == "1");   // her fight runs, big
         LineSocket b;
         const std::string refused = joinWorld(b, cfg.port, "Bia", 4);
         CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("128 MB") != std::string::npos);
@@ -14218,6 +14218,29 @@ namespace
         const auto bm = worldMatch(big, due), sm = worldMatch(small, due);
         CHECK(bm.at("stage") == "1" && sm.at("stage") == "1" && !bm.count("bigmap") && !sm.count("bigmap"));
         CHECK(!starts.wait().count("WOTM_BIGMAP"));
+    }
+
+    // a fight on a big-map city that plays its stock version (a 64 MB fighter in it) takes a 64 MB joiner and a 64 MB watcher mid-fight:
+    // they load the stock version, as the fight does (no bigmap=1 in their MATCH)
+    TEST(bigmap_world_stock_fight_takes_64_mb_joiners_and_watchers)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");   // 64 MB: its fight plays the stock version
+        const auto fight = worldMatch(a);
+        CHECK(fight.at("stage") == "1" && !fight.count("bigmap"));
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");   // a 64 MB joiner drops in
+        const auto joined = worldMatch(b);
+        CHECK(joined.at("stage") == "1" && !joined.count("bigmap") && joined.count("join"));
+        LineSocket w;
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "") == "JOINED WRLD");   // a 64 MB watcher too
     }
 
     // the copy plays the version the players' MATCH names: WOTM_BIGMAP=1 when it says bigmap=1 (the same configuration hash), and no

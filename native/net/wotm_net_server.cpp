@@ -2412,7 +2412,7 @@ namespace wotm_net
             // a fight on a big-map city with no fighter whose game can play it left: it rotates now, not at its end (the 64 MB
             // players it refuses would wait for that)
             const std::vector<int> seated = fighters(l);
-            const bool bigLeftAlone = !l.worldRotating && wotm::worldstages::isBigMap(bigMapList_, l.stage) &&
+            const bool bigLeftAlone = !l.worldRotating && l.match->bigMap &&
                                       std::none_of(seated.begin(), seated.end(), [&](int m) {
                                           return bigMapHeldSeat(*conns_[static_cast<size_t>(m)], l, *l.match, -1) ==
                                                  wotm::worldstages::BigMapPlay::plays;
