@@ -3,13 +3,13 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
-import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
+import { REPO, cdpBrowser, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
 import { selfTop, totalTop } from './lib/cpuprofile.mjs';
 import { glCallsInit, glCallsRead, glCallsDiff } from './lib/glcalls.mjs';
 import { sleepWatch, sleptNote } from './lib/sleepclock.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
-  --browser chrome|firefox|webkit   default chrome (the installed one, headless, its GPU); firefox and webkit are Playwright's, headless
+  --browser firefox|chromium|chrome|webkit   default firefox; firefox, chromium (software GL) and webkit are Playwright's, chrome the installed one (WOTM_LANE_AWAY=1), all headless
                   (WebKit has no mute switch: the game's own WOTM_MUTE=1, always set here, keeps it silent)
   --match SPEC    direct fight (WOTM_MATCH, default 3,1,1; 8 monsters: 3,1,2,4,5,7,8,9,1)
   --step 1|2      fixed step in fields (WOTM_FIXEDSTEP, default 1 = 60 Hz; 2 = 30 Hz)
@@ -46,7 +46,7 @@ Each round is a fresh page: page load, warm-up, then the measured window. Prints
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
 
 function args() {
-  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false, glCallsAll: false, shot: '', shots: {}, frameshots: '', frameshotDir: '', fshots: {} };
+  const o = { browser: 'firefox', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false, glCallsAll: false, shot: '', shots: {}, frameshots: '', frameshotDir: '', fshots: {} };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -80,8 +80,8 @@ function args() {
       o.variants.push({ name, site: resolve(site), env });
     } else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
-  if (!['chrome', 'firefox', 'webkit'].includes(o.browser)) { console.error(USAGE); process.exit(2); }
-  if ((o.throttle !== 1 || o.profile) && o.browser !== 'chrome') { console.error('--throttle and --profile need --browser chrome'); process.exit(2); }
+  if (!['chrome', 'chromium', 'firefox', 'webkit'].includes(o.browser)) { console.error(USAGE); process.exit(2); }
+  if ((o.throttle !== 1 || o.profile) && !cdpBrowser(o.browser)) { console.error('--throttle and --profile need --browser chromium or chrome'); process.exit(2); }
   const rt = join(REPO, 'runtime');
   if (!o.variants.length) o.variants.push({ name: 'base', site: join(rt, 'web_dist'), env: {} });
   for (const vr of o.variants)
@@ -169,7 +169,7 @@ async function round(o, vr, port, browser) {
       gl?.getExtension('WEBGL_lose_context')?.loseContext();
       return r;
     });
-    const cdp = o.browser === 'chrome' ? await context.newCDPSession(page) : null;
+    const cdp = cdpBrowser(o.browser) ? await context.newCDPSession(page) : null;
     if (o.throttle !== 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
     await sleep(o.warmup * 1000);
     const read = async () => {
@@ -249,7 +249,7 @@ async function main() {
   process.on('exit', () => { for (const s of servers.values()) s.proc.kill(); });
   const browser = o.browser === 'firefox' ? await pw.firefox.launch(firefoxOptions({}))
     : o.browser === 'webkit' ? await pw.webkit.launch({ headless: true })
-    : (await launchBrowsers(pw, { n: 1, browser: 'chrome', unlockFrames: true }))[0];
+    : (await launchBrowsers(pw, { n: 1, browser: o.browser, unlockFrames: true }))[0];
   console.log(`drawbench ${o.browser}${o.mobile ? ' mobile' : ''}${o.throttle !== 1 ? ` throttle ${o.throttle}x` : ''}: match ${o.match}, step ${o.step}, ${o.rounds} rounds x ${o.variants.map((v) => v.name).join('/')}, ${o.warmup} s warm-up, ${o.seconds} s measured`);
   const results = [];
   try {

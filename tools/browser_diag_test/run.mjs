@@ -3,19 +3,15 @@
 // Run: node tools/browser_diag_test/run.mjs   (needs sh tools/test_net.sh notest first, and Playwright: see tools/browser_mp_test/README.md)
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { muted } from '../browser_mp_test/lib/infra.mjs';
+import { loadPlaywright, muted } from '../browser_mp_test/lib/infra.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..');
-const require = createRequire(import.meta.url);
-let playwright;
-try { playwright = require('playwright'); } catch { playwright = require(join(execFileSync('npm', ['root', '-g']).toString().trim(), 'playwright')); }
+const playwright = await loadPlaywright();
 
 const server = join(repo, 'native/net/build/wotm_server');
 if (!existsSync(server)) throw new Error('build the server first: sh tools/test_net.sh notest');

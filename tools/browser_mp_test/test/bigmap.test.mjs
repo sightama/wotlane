@@ -59,6 +59,15 @@ test('judgeJoin: a view that must be refused passes only on the refusal; one tha
     { ok: false, why: 'first frame 6.2 s, thin 59.8 fps (min 57); 2 console error(s), first: TypeError: x (http://h/a.js)' });
 });
 
+test('judgeJoin: a view refused for a reason passes only when the page gave that reason (a phone, not software drawing)', async () => {
+  const { judgeJoin } = await import('../lib/bigmap.mjs');
+  const text = 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version).';
+  const by = (refusedBy) => ({ refused: text, refusedBy, consoleErrors: { count: 0, first: [] } });
+  assert.deepEqual(judgeJoin('refused', by('phone'), 'phone'), { ok: true, why: `refused (phone): ${text}` });
+  assert.deepEqual(judgeJoin('refused', by('gl'), 'phone'), { ok: false, why: `refused for gl, not phone: ${text}` });
+  assert.deepEqual(judgeJoin('refused', by(null), 'phone'), { ok: false, why: `refused for an unknown reason, not phone: ${text}` });
+});
+
 test('judgeJoin: a joined phone fails once it ran its own game (promoted, or a game frame rate), desynced or was taken out', async () => {
   const { judgeJoin } = await import('../lib/bigmap.mjs');
   const joined = { firstFrameS: 6.2, seatFps: { thin: 30, thinMin: 28.5, game: null }, consoleErrors: { count: 0, first: [] },

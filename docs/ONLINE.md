@@ -163,6 +163,8 @@ to the console) and starts once that many players are in; `--code <code> --name 
   would make the PCs drift apart).
 - Mods: everyone needs the same active mods (same files, same contents), skins and maps made in game included. Otherwise the server
   refuses the join with "game configuration differs from the others: the mods (creations) differ", and the match does not start.
+  A PC whose mods folder lacks the match's map or custom stage does not join at all: it shows "This match is on the map \"<id>\",
+  which is not in your mods folder: you can't join it" (`[net] not joining:` in its log) and keeps no seat waiting.
   In the browser the refused player's status line says their setup differs from the other players' (the first to join sets what
   the others are compared with), and the status line of each player already in names the first player who could not join for
   that reason (`web/log_status.js`).
@@ -480,17 +482,25 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   being fought; voting again moves the vote; `ERROR no vote is open`, `ERROR that city is not a choice`). The city with most votes is next;
   a tie goes to the first tied city after the current one in the list's order, and no votes to the list's next. A member who leaves takes their
   vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
-- **Big maps.** A stage whose level patch asks for the big map (`"bigMap": true`, `docs/passos/MODS.md`) loads only in a game with
-  128 MB of RAM; every player's game has 64 (the server's copy has 128). `--bigmap-stages` names those stock stages (`python
+- **Big maps.** A stage whose level patch asks for the big map (`"bigMap": true`, `docs/passos/MODS.md`) has two versions. Its
+  big-map version loads only in a game with 128 MB of RAM and only when the match asks for it; every player's game has 64 (the server's
+  copy has 128). Without the match asking, every game, 64 or 128 MB, plays the stock version, with none of the patch applied: offline
+  and in a lobby of its own. Only a world fight on a city of `--bigmap-stages` asks: its MATCH says `bigmap=1`, which the page and
+  `tools/net_lobby.py` pass on as `WOTM_BIGMAP=1`, and the server's copy gets `WOTM_BIGMAP=1` from the same per-fight value
+  (`Match::bigMap`). `WOTM_BIGMAP` is in the configuration hash, so a game that would play the other version is refused at its join.
+  `--bigmap-stages` names those stock stages (`python
   tools/bigmap_stages.py <mods folder>` prints the list from the mods the server's copy and the site use; default none). A world with
   big-map cities keeps at least one stock city in its list and runs with `--server-clock`: the moves off a big map need a city to move
   to, and a 30 Hz device plays a big map only on the stream, which needs the clock. A client
-  says its game's RAM in its HELLO (`ram=<MB>`; none means 64). A 64 MB client is refused a big-map stage with `ERROR bigmap-ram ...`,
-  which the page shows as a sentence (`web/messages.js`): it can't join or watch a world or lobby on one, and a lobby owner can't pick one
-  while a member's game has 64 MB. The world moves off a big-map city nobody in it can play: when such a client joins the waiting world,
-  when the rotation or the vote would land on one (the next city of the list that is no big map and not the one being left instead; the
-  vote's tally announces that city as `next`), and at once when a fight on one has no fighter whose game can play it left (a watcher's
-  does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
+  says its game's RAM in its HELLO (`ram=<MB>`; none means 64). A 64 MB client is refused the world's big-map city with
+  `ERROR bigmap-ram ...`, which the page shows as a sentence (`web/messages.js`): it can't join or watch the world on one. A lobby of its
+  own is not refused anything for it: it plays the city's stock version. The world never moves off a big-map city for it: a fight on one
+  plays the big version only when every fighter seated in it can play that (a 128 MB game, and a 30 Hz device only on the copy's stream);
+  otherwise it plays the city's stock version, with no `bigmap=1` for anyone and no `WOTM_BIGMAP` for the copy (`startMatch`,
+  `Match::bigMap`). So no player is refused for a big map: one that comes while a fight runs on the big version joins the world without a seat
+  (its `WORLD` lines say `wait=bigmap`, and the page says it waits for the next fight), then joins the next one after the rotation; the rotation
+  and the vote go to a big-map city like any other. A fight on the big version whose last fighter that can play it leaves rotates at once
+  (a watcher's game does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
   that said `ram=128` or more: only builds that know big maps say `ram=`, so the field needs no wire level, and the page warms its 128 MB
   build on it before the player joins (`docs/passos/WEB.md`). Design:
   `docs/investigacoes/2026-12-16/supermap-phase2-arena/README.md`.
@@ -560,9 +570,10 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      donor with rollback and one without; no unit test drives the game's donor hook). The parts are `SnapshotPart` (frame, total, offset, bytes; at most 64 MB,
      bounds checked when read). The state is encoded as what changed
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. A sound
-     stream (the stage's music) the first frame already held travels as its place in that frame, never as its samples: a joiner
-     restores the state while its own download of the music goes on (the samples are only what the fight sounds like; the room's
-     hashes cover the game's RAM), and a donor encodes once its own streams are in, so that every donor sends the same bytes. The
+     stream (the stage's music, a voice) travels as its place on the disc, never as its samples: the joiner's sound engine starts its
+     own load of that place and plays the stream silent, in step with the fight, until its samples are in (they are only what the
+     fight sounds like; the room's hashes cover the game's RAM). A donor's own loads (how far they got, or a read that failed) never
+     change what it sends, and it does not wait for them. The
      server relays only bytes two donors sent alike: a state comes from another player's machine, and the joiner's game would load
      it. When they differ, one more member is asked with them at a new frame and two of three must agree; with nobody left to ask,
      the joiners are refused. A world with a single member takes that member's state alone. A donor that drops, or has not sent
@@ -596,7 +607,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [bots=0] [locked=1] [restart_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
   goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
   that rotates; `bots=0` appears while bots are off, `locked=1` during a restart countdown, `restart_in` while joiners wait out the
-  restart cooldown; bots-on lines carry none of these). `WORLD <code> rotating stage=<city> next=<city> [joiner=<name>]`
+  restart cooldown; bots-on lines carry none of these). A member with no seat in a fight on the city's big version, which its game
+  can't play, gets `wait=bigmap` on its own lines (the others' lines do not carry it). `WORLD <code> rotating stage=<city> next=<city> [joiner=<name>]`
   is the end of a fight (`joiner` when a player joined a bots-off fight and restarted the same city). Members at level 5 also get `watching=<n>`, the
   watchers (below).
 
@@ -738,8 +750,9 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full` (headless, muted
   pages against the site's server and copy: a stream-first join, a slow member demoted and promoted back, a desync repaired, a second
   one taken out, a bots-off join restarting the fight, a fifth joiner refused; `--defaults` uses the site's switches, `--vm` reads
-  the server's own logs back). Its `--url` defaults to the live site, whose public world it then plays in; against any other server,
-  `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
+  the server's own logs back; `--shot <png>` with `join` saves the thin spectator's page once it has drawn 300 of the copy's frames,
+  to look at the monsters on the server's stream). Its `--url` defaults to the live site, whose public world it then plays in;
+  against any other server, `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
 
 ### The copy on another machine
 
@@ -1216,10 +1229,11 @@ cause can be read afterwards without asking anyone to copy logs.
   start whose first frames came late with a large `disc_net_mb` waited on its download.
 - **What the server adds.** Every 5 s of a started match, one line per player: `transport` (ws or enet), `hz`, `delay`, `rtt_ms`,
   `rtt_high_ms`, `rtt_level_ms` (the round trip the delay covers: what the ping stays at or under 4/5 of the last 8 s), `in_pkts`
-  (input packets since the last line), `in_gap_avg_ms` and `in_gap_max_ms` (how far apart the player's input packets arrived),
+  (input packets since the last line), `out_pkts` (the input packets the server sent the player since then), `in_gap_avg_ms` and `in_gap_max_ms` (how far apart the player's input packets arrived),
   `behind_max` and `behind_avg` (frames the player's inputs trailed the player furthest ahead, sampled every 100 ms; in lockstep this
-  is who the others wait for) and `away`. Events: `join` (with `half_rate`, and `country`: a browser's country as Cloudflare's
-  `CF-IPCountry` gives it, `-` for none; never an address), `match_start`, `start`, `delay` (each
+  is who the others wait for), `hold_behind_max` (the most frames the Holdback judged the player behind by, after what its longer
+  path explains), `away` and `state_kb` (a joiner: how much of the room's state has been sent to it, in KB). Events: `join` (with
+  `half_rate`, and `country`: a browser's country as Cloudflare's `CF-IPCountry` gives it, `-` for none; never an address), `match_start`, `start`, `delay` (each
   delay change, with the `rtt_level_ms` it covers), `away`, `left`, `desync` (the match stopped), `desync_out` (one member taken out by the majority), `state_report` (memory above 32 MB differs, report only), `match_over`.
 - **Where it goes.** Every line is journaled (`journalctl -u wotlane-server`, lines starting `[diag]`). With `--diag-dir <folder>`
   (the live server uses `/var/log/wotlane`) each line is also appended, with a UTC time, to that lobby's file: `<UTC time>-<code>-lobby.log`

@@ -1297,7 +1297,7 @@ struct Watcher
     uint8_t drawnSeat = 0;
     uint32_t lastG = 0;   // guest g_frame of the last stream frame published (speed-up anchor at promotion)
     wotm_net::SceneGapWatch gap;
-    bool saidReconnecting = false, heldWatchdog = false;
+    wotm_net::ReconnectingLine reconnecting;   // the "Reconnecting" line and the watchdog hold while the drawing is away
     double lastFrameMs = -1, gapMaxMs = 0;   // the longest wait between two frames of drawing (the end's report)
 
     void start(bool stopSound)
@@ -1468,19 +1468,23 @@ struct Watcher
 
     // the server's drawing stopped (its copy left and another is starting, wotm_net::SceneGapWatch): the screen says so until the next
     // frame. `stopped`: this client's game is stopped (a plain thin client), so for the watchdog it waits on the network, not hangs
-    void sayReconnecting(bool on, bool stopped)
+    void sayReconnecting(bool on, bool stopped) { apply(reconnecting.say(on, stopped)); }
+    // the match is over, or the game took over (promotion): the line and the watchdog's hold go, and nothing says the drawing came back
+    void endReconnecting() { apply(reconnecting.end()); }
+
+    void apply(const wotm_net::ReconnectingLine::Change &c)
     {
-        if (on == saidReconnecting)
-            return;
-        saidReconnecting = on;
-        static const std::string kReconnecting = "Reconnecting to the server's drawing";
-        if (on)
+        static constexpr char kReconnecting[] = "Reconnecting to the server's drawing";   // (no static object to outlive at exit)
+        if (c.show)
             wotm_netstatus::setMessage(kReconnecting);
-        else   // another line set since (a stream-first one) stays
+        if (c.hide)   // another line set since (a stream-first one, or why the match ended) stays
             wotm_netstatus::clearMessage(kReconnecting);
-        if (on ? stopped : heldWatchdog)
-            wotm_netstatus::g_waiting = heldWatchdog = on;
-        std::fprintf(stderr, on ? "[thin] the server's drawing stopped: reconnecting\n" : "[thin] the server's drawing is back\n");
+        if (c.hold || c.release)
+            wotm_netstatus::g_waiting = c.hold;
+        if (c.saidStopped)
+            std::fprintf(stderr, "[thin] the server's drawing stopped: reconnecting\n");
+        if (c.saidBack)
+            std::fprintf(stderr, "[thin] the server's drawing is back\n");
     }
 };
 
@@ -1531,7 +1535,7 @@ bool wotmThinStep()
 unsigned wotmThinEnd()
 {
     wotm_thin::g_streamStarted.store(false, std::memory_order_release);
-    wotm_thin::g_streamWatcher.sayReconnecting(false, false);
+    wotm_thin::g_streamWatcher.endReconnecting();
     wotm_live::startSpeedup(wotm_thin::g_streamWatcher.shown > 0u, wotm_thin::g_streamWatcher.lastG);
     wotm_thin::g_promoted.store(true, std::memory_order_release);
     {
@@ -1602,7 +1606,7 @@ void wotmThinStay(uint8_t *rdram)
         if (!wotm_thin::g_streamWatcher.step(rdram, true))
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
     wotm_thin::g_streamStarted.store(false, std::memory_order_release);
-    wotm_thin::g_streamWatcher.sayReconnecting(false, true);
+    wotm_thin::g_streamWatcher.endReconnecting();
     std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn (the longest wait for one %.0f ms)\n", wotm_thin::g_streamWatcher.shown,
                  wotm_thin::g_streamWatcher.gapMaxMs);
 }
@@ -1619,6 +1623,6 @@ void wotmThinWatch(uint8_t *rdram)
     while (wotmNetRunning())
         if (!w.step(rdram, true))
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    w.sayReconnecting(false, true);
+    w.endReconnecting();
     std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn (the longest wait for one %.0f ms)\n", w.shown, w.gapMaxMs);
 }

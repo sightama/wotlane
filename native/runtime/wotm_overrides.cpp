@@ -49,6 +49,7 @@
 #include "net/wotm_prediction.hpp"   // rollback: predictions and the window a PC can afford (wotm_rollback.inc)
 #include "wotm_matchresult.hpp"       // the kills and deaths the page reads (wotm_world.inc publishes them)
 #include "wotm_netstatus.h"          // on-screen network message and disabled debug keys (wotm_live.inc)
+#include "wotm_matchstage.hpp"       // an online match on a stage this PC's mods/ lack: refused before joining (wotm_sync.inc init)
 #include "wotm_latency.hpp"          // input latency probes for the page's diagnostics report (wotm_sync.inc, wotm_live.inc)
 #include "wotm_threadclass.hpp"      // the game thread's scheduling class and CPU time (wotm_sync.inc headlessProgress, the [field] line)
 #include "wotm_keylatch.hpp"         // pad presses during an online wait reach the samples (wotm_sync.inc)
@@ -143,7 +144,6 @@ void wotmSoundMixUnheard(bool on);                   // wotm_snd.inc: for WOTM_S
 void wotmSoundUnheardBySample(bool on);              // wotm_snd.inc: for WOTM_SIMAB=sndstep (wotm_simab.inc)
 void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
-bool wotmSoundStreamsLoaded();                     // wotm_snd.inc: every stream's samples are in (a drop-in state hashes them)
 bool wotmPersonalPause(uint16_t buttons, uint8_t ly, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
 bool wotmPersonalOptions();   // wotm_mainmenu.inc: the personal pause's RECOMPILED OPTIONS is open (it reads the devices itself)
 void wotmPadWaitPoll(bool on);   // wotm_pad.inc: a network wait's pad polls begin (true) and end (false)
@@ -3266,6 +3266,10 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     {
         int v[kMatchMaxMonsters + 1], c[kMatchMaxMonsters + 1], n = 0;
         std::string matchMap;   // the stage field's map id (mods/<mod>/stages/<id>/), if any
+        // how the stage field was found in mods/ (an online PC refuses a match on one it lacks: wotm_sync::g_matchRefusal)
+        wotm::matchstage::Lookup stageLookup = wotm::matchstage::Lookup::Found;
+        std::string stageId;
+        bool stageCustom = false;
         const char *p = e;
         for (char *end; n < kMatchMaxMonsters + 1; p = end + 1)
         {
@@ -3286,7 +3290,10 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                         end = const_cast<char *>(t);
                     }
                     else if (atPrefix)
+                    {
                         std::fprintf(stderr, "[wotm] WOTM_MATCH: custom stage \"@%s\" not found in mods/\n", id.c_str());
+                        stageLookup = wotm::matchstage::Lookup::NotFound, stageId = id, stageCustom = true;
+                    }
                     else
                     {
                         const std::string mid = wotm_stagemap::lower(id);
@@ -3303,9 +3310,15 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                             matchMap = mid;   // made active once the match is accepted
                         }
                         else if (found)
+                        {
                             std::fprintf(stderr, "[wotm] WOTM_MATCH: map \"%s\": base %s is not a stage\n", id.c_str(), found->map.base.c_str());
+                            stageLookup = wotm::matchstage::Lookup::BaseNotStage, stageId = id;
+                        }
                         else
+                        {
                             std::fprintf(stderr, "[wotm] WOTM_MATCH: stage \"%s\" not found in mods/\n", id.c_str());
+                            stageLookup = wotm::matchstage::Lookup::NotFound, stageId = id;
+                        }
                     }
                 }
                 else if (!atPrefix)
@@ -3350,6 +3363,10 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                 p = end == p ? nullptr : end;
                 break;
             }
+        }
+        {
+            const bool online = wotm::matchstage::networkOn(std::getenv("WOTM_NET"), std::getenv("WOTM_FIXEDSTEP"));
+            wotm_sync::g_matchRefusal = wotm::matchstage::onlineRefusal(online, stageLookup, stageId, stageCustom);
         }
         // past 16 seats only on the past-16 tables: without them the game holds 12 AIs, and seats past them would have no monster
         if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) > wotm::seats::maxSeats(wotm_bigfight::past16Requested()) &&

@@ -107,6 +107,10 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt = {});
 // field left at 0 keeps the stage's own value; the fog is a pair, set when fogMax is over 0 (fogMin may be 0: a fog from the camera
 // out). lvl.py and the level editor ignore these keys.
 struct StageInfo { bool bigMap = false; float farClip = 0, fogMin = 0, fogMax = 0, fogMaxVal = 0; };
+// A patch that asks for the big map ("bigMap": true) applies only to a load with the big map on (the match asked for it, WOTM_BIGMAP=1,
+// and the gate armed): otherwise the stage loads stock, so a 64 MB game, a lobby of its own and offline play never take its copies.
+// A patch that asks for nothing applies to every load.
+inline bool appliesTo(const StageInfo &info, bool bigMapOn) { return !info.bigMap || bigMapOn; }
 // Reads those keys from a parsed patch: false when it has neither. A value out of range, checked as the float the gate gets (a farClip
 // not over 0, a fog whose min is not under its max, a fogMaxVal that is not a whole number from 1 to 255, a "bigMap" that is not true
 // or false) stays 0 and adds a line to `why`. Pure: no guest RAM, no file.
