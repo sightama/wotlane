@@ -1010,7 +1010,13 @@ namespace wotm_net
         int lobbyByCode(const std::string &code) const;
         int openLobbies() const;
         std::string lobbyLine(int i) const;
-        int seatsOf(const Lobby &l) const { return l.world ? cfg_.maxPlayers : std::min(cfg_.maxPlayers, kMaxLobbyPlayers); }
+        // the places a lobby holds: the world's, or a world fight's seats when it seats past them (--world-bigmap-seats)
+        int seatsOf(const Lobby &l) const
+        {
+            if (!l.world)
+                return std::min(cfg_.maxPlayers, kMaxLobbyPlayers);
+            return l.match ? std::max(cfg_.maxPlayers, static_cast<int>(l.match->slots.size())) : cfg_.maxPlayers;
+        }
 
         void updateCounts();
         // the day's visitor count: a browser's lobby connection is counted, and the journal gets the count every hour and when the UTC day ends

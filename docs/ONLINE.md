@@ -428,6 +428,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   whose members and waiting watchers are all at wire level 15 seat its AIs too, up to `N`. The seats past the world's are bots that
   a thin joiner at 15 can take, and the copy plays them as players (`WOTM_PLAYERS`, `WOTM_NETBOTS`). A seat past 16 goes only to a
   thin client at 15. While a fight seats past 16, a client below 15 is refused to join or watch it (`Server::past16Wire`).
+  Such a fight's places are its seats: once the world's places are taken, a joiner takes a seat past them, and
+  the `WORLD` line and the full or busy refusals count the fight's seats (`Server::seatsOf`).
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken, or at once when the player who started it sends `SET start=1` (the waiting card's **Start now**, shown to that
   player only, as the bots button is; later players drop in). With no member left the world starts over: the next fight is on the stage the
@@ -585,6 +587,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--watchers N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
   runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
   does; `--watchers` adds spectators per lobby, from the start). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
+  `wotm_net_load --thin --ram 128` plays thin big-map players (pad samples only, no game), and `--drop-in` takes seats in the world's
+  fight in progress: `tools/browser_mp_test/bigmap_world.mjs --fill` seats a fight past 16 with them.
 - **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [bots=0] [locked=1] [restart_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
   goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
   that rotates; `bots=0` appears while bots are off, `locked=1` during a restart countdown, `restart_in` while joiners wait out the

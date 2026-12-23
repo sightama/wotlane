@@ -34,6 +34,10 @@ namespace wotm_net::load
         std::string build = "load";   // the build id it says (a world pinned with --world-build takes only its own)
         int frameWaitMs = 5000;       // the longest a frame may take to arrive (real games loading a stage take longer)
         std::string configFile;       // "": the game configuration "load"; else wait until this file holds the fight's (beside real games)
+        bool thin = false;            // thin players (HELLO thin=1): a pad sample whenever one is due, no game, no frame waits
+        int ramMb = 0;                // the game RAM the HELLO says (ram=<MB>; 0: none, a 64 MB game): 128 plays a big-map world
+        bool dropIn = false;          // with world: a seat in the fight in progress (MATCH join=1) is played, not left for a fresh fight
+        std::string prefix = "L";     // the bots' names start with it (two runs at once into one world need different ones)
     };
 
     struct Result
@@ -105,7 +109,7 @@ namespace wotm_net::load
             return {};
         }
 
-        inline std::string joinWorld(std::vector<std::unique_ptr<Bot>> &bots)
+        inline std::string joinWorld(const Options &o, std::vector<std::unique_ptr<Bot>> &bots)
         {
             for (int attempt = 0; attempt < 50; ++attempt)
             {
@@ -129,7 +133,7 @@ namespace wotm_net::load
                     if (line.rfind("MATCH", 0) != 0)
                         return bots[i]->name + ": no MATCH line" + (line.empty() ? "" : " (" + line + ")");
                     bots[i]->match = proto::keyValues(proto::words(line));
-                    again = bots[i]->match.count("join") != 0;
+                    again = bots[i]->match.count("join") != 0 && !o.dropIn;   // (with dropIn a seat in the fight in progress is played)
                 }
                 if (!again)
                     return {};
@@ -152,11 +156,12 @@ namespace wotm_net::load
             for (size_t i = 0; i < bots.size(); ++i)
             {
                 Bot &b = *bots[i];
-                b.name = "L" + std::to_string(group) + "r" + std::to_string(round) + (b.watcher ? "w" : "n") + std::to_string(i);
+                b.name = o.prefix + std::to_string(group) + "r" + std::to_string(round) + (b.watcher ? "w" : "n") + std::to_string(i);
                 if (!b.lobby.connect(o.host, o.port, 5000))
                     return "can't connect to " + o.host + ":" + std::to_string(o.port);
-                const bool wire = o.world || o.watchers > 0;   // WATCH needs the lobby's wire level
-                b.lobby.sendLine("HELLO " + std::to_string(proto::kProtocol) + " " + o.build + (wire ? " wire=" + std::to_string(proto::kWire) : ""));
+                const bool wire = o.world || o.watchers > 0 || o.thin || o.ramMb > 0;   // WATCH, thin=1 and ram= need the lobby's wire level
+                b.lobby.sendLine("HELLO " + std::to_string(proto::kProtocol) + " " + o.build + (wire ? " wire=" + std::to_string(proto::kWire) : "") +
+                                 (o.thin ? " thin=1" : "") + (o.ramMb > 0 ? " ram=" + std::to_string(o.ramMb) : ""));
                 if (readUntil(b.lobby, "WELCOME", 5000).rfind("WELCOME", 0) != 0)
                     return b.name + ": no WELCOME";
                 if (o.world)
@@ -175,7 +180,7 @@ namespace wotm_net::load
                     return b.name + ": " + (reply.empty() ? "no answer to its join" : reply);
             }
             if (o.world)
-                return joinWorld(bots);
+                return joinWorld(o, bots);
             bots[0]->lobby.sendLine("START");
             for (auto &b : bots)
             {
@@ -219,6 +224,8 @@ namespace wotm_net::load
                 c.name = b->name;
                 c.bots = proto::seatList(b->match["bots"], std::atoi(b->match["players"].c_str()));
                 c.watch = b->match["watch"] == "1";
+                c.lateJoin = b->match["join"] == "1";
+                c.clock = o.thin && b->match["clock"] == "1";   // thin bots propose on the server clock (their samples go out only then: sampleDue)
                 std::string err;
                 if (!clients.back()->start(c, err))
                     return fail(b->name + ": " + err);
@@ -226,6 +233,46 @@ namespace wotm_net::load
             for (auto &c : clients)
                 if (!c->waitStarted(std::max(20000, o.frameWaitMs)))
                     return fail("the match did not start: " + c->message());
+            if (o.thin)   // thin players: a sample whenever one is due for --seconds; a mid-fight joiner says it is ready until its takeover
+            {
+                const auto t0 = std::chrono::steady_clock::now();
+                const auto end = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(o.seconds));
+                // a joiner says it is ready each 15 frames it moves on, and every 250 ms while it does not, until its takeover
+                std::vector<uint32_t> readyAt(clients.size(), MatchClient::kNoFrame);
+                std::vector<std::chrono::steady_clock::time_point> readySaid(clients.size());
+                std::vector<uint32_t> samples(clients.size(), 0u);   // each bot's samples sent (a watcher sends none)
+                while (std::chrono::steady_clock::now() < end)
+                {
+                    bool any = false;
+                    const auto now = std::chrono::steady_clock::now();
+                    for (size_t i = 0; i < clients.size(); ++i)
+                    {
+                        MatchClient &c = *clients[i];
+                        if (c.status() != MatchClient::Status::Running)
+                            return fail(bots[i]->name + ": " + c.message());
+                        if (bots[i]->watcher)
+                            continue;
+                        if (bots[i]->match["join"] == "1" && c.takeoverFrame() == MatchClient::kNoFrame &&
+                            (c.firstMissing() / 15u != readyAt[i] || now - readySaid[i] >= std::chrono::milliseconds(250)))
+                            c.ready(c.firstMissing()), readyAt[i] = c.firstMissing() / 15u, readySaid[i] = now;
+                        if (!c.sampleDue())
+                            continue;
+                        PadState s;
+                        s.buttons = buttonsOf(samples[i]++);
+                        c.pushSample(s);
+                        any = true;
+                    }
+                    if (!any)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                std::lock_guard<std::mutex> lk(mu);
+                ++r.matchesStarted;
+                for (const uint32_t n : samples)
+                    r.frames += n;
+                for (auto &c : clients)
+                    r.rttMs.push_back(c->rttMs());
+                return;
+            }
             const int step = std::max(1, std::atoi(bots[0]->match["step"].c_str()));
             const auto frame = std::chrono::microseconds(static_cast<long long>(proto::frameMs(step) * 1000));
             const uint32_t frames = static_cast<uint32_t>(o.seconds * 1000.0 / proto::frameMs(step));
@@ -263,6 +310,17 @@ namespace wotm_net::load
                 if (!bots[i]->watcher)
                     r.rttMs.push_back(clients[i]->rttMs());
         }
+    }
+
+    // why these options cannot run (empty: they can): a lobby holds 8 bots, more is the world's; only a thin bot says it is ready, so a
+    // drop-in needs --thin
+    inline std::string optionsError(const Options &o)
+    {
+        if (!o.world && o.bots > 8)
+            return "--bots past 8 needs --world (a lobby holds 8)";
+        if (o.dropIn && !o.thin)
+            return "--drop-in needs --thin (only a thin bot says it is ready for its takeover)";
+        return {};
     }
 
     // groups play in parallel (one thread each); each plays `rounds` matches, its bots leaving between them

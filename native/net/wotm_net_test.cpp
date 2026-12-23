@@ -10262,7 +10262,8 @@ namespace
         cc.buildId = "b1";
         cc.configHash = config;
         cc.name = env.count("WOTM_NETNAME") ? env.at("WOTM_NETNAME") : "x";
-        cc.bots = p::seatList(env.count("WOTM_NETBOTS") ? env.at("WOTM_NETBOTS") : "", 8);
+        cc.bots = p::seatList(env.count("WOTM_NETBOTS") ? env.at("WOTM_NETBOTS") : "",
+                              env.count("WOTM_PLAYERS") ? std::atoi(env.at("WOTM_PLAYERS").c_str()) : 8);   // (a fight past 8 seats says them)
         cc.watch = true;
         cc.wire = wire;
         cc.lateJoin = c->joiner = env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1";   // a copy started mid-fight
@@ -14245,6 +14246,93 @@ namespace
         hello(v, cfg.port, "b1", "wire=" + std::to_string(p::kWireSeatsPast16) + " thin=1 ram=128");
         v.sendLine("WATCH WRLD Val");
         CHECK(p::keyValues(p::words(readUntil(v, "MATCH"))).count("thin"));
+    }
+
+    // a fight that seats past 16 holds more places than the world's: with every one of the world's places taken, a thin joiner that knows
+    // seats past 16 takes a seat past them, and the WORLD line counts the fight's seats; once all of them are held it takes no one
+    TEST(bigmap_world_seats_past_16_take_joiners_past_the_world_s_places)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 20;
+        cfg.maxPlayers = 16;
+        RunningServer rs(cfg);
+        const int kSpecies[] = {1, 2, 3, 4, 5, 7, 8, 9, 10};   // the playable monsters
+        std::vector<std::unique_ptr<LineSocket>> members;
+        for (int i = 0; i < 16; ++i)
+        {
+            members.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorldAt(*members.back(), cfg.port, "P" + std::to_string(i), kSpecies[i % 9], p::kWireSeatsPast16, "thin=1 ram=128") ==
+                  "JOINED WRLD");
+        }
+        CHECK(worldMatch(*members.front()).at("players") == "20");
+        for (int i = 16; i < 20; ++i)
+        {
+            members.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorldAt(*members.back(), cfg.port, "P" + std::to_string(i), 2, p::kWireSeatsPast16, "thin=1 ram=128") == "JOINED WRLD");
+            const auto m = p::keyValues(p::words(readUntil(*members.back(), "MATCH")));
+            CHECK(m.count("join") && m.count("thin") && std::atoi(m.at("you").c_str()) == i);   // seat i + 1, past 16
+        }
+        LineSocket late;   // every seat held (the joiners' reserved): refused, counted against the fight's seats
+        const std::string why = joinWorldAt(late, cfg.port, "Late", 2, p::kWireSeatsPast16, "thin=1 ram=128");
+        CHECK(why.rfind("ERROR world-busy ", 0) == 0 && why.find("/20)") != std::string::npos);
+        CHECK(readUntil(*members.front(), "WORLD").find(" fighting seats=16/20") != std::string::npos);
+    }
+
+    // the load tool refuses what cannot run: more than 8 bots in a lobby, and a drop-in without --thin (only a thin bot says it is ready)
+    TEST(load_options_refuse_a_drop_in_without_thin_and_a_crowded_lobby)
+    {
+        wotm_net::load::Options o;
+        CHECK(wotm_net::load::optionsError(o).empty());
+        o.bots = 9;
+        CHECK(wotm_net::load::optionsError(o).find("--world") != std::string::npos);
+        o.world = true;
+        CHECK(wotm_net::load::optionsError(o).empty());
+        o.dropIn = true;
+        CHECK(wotm_net::load::optionsError(o).find("--thin") != std::string::npos);
+        o.thin = true;
+        CHECK(wotm_net::load::optionsError(o).empty());
+    }
+
+    // thin load bots (wotm_net_load --thin --ram 128) fill a big-map world past 16: 16 start the fight, which seats 30
+    // (--world-bigmap-seats), and a second run with --drop-in takes seats past 16 in the fight in progress, each saying it is ready
+    // until its takeover; the copy is told to draw those seats for them
+    TEST(load_thin_bots_fill_a_big_map_world_past_16_seats)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = past16Config(starts, 30);
+        cfg.worldBigMapSeats = 30;
+        cfg.maxPlayers = 16;
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        wotm_net::load::Options a;
+        a.port = cfg.port, a.world = true, a.thin = true, a.ramMb = 128, a.bots = 16, a.seconds = 12, a.build = "b1", a.prefix = "A";
+        wotm_net::load::Result ra, rb;
+        std::thread first([&] { ra = wotm_net::load::run(a); });
+        const auto env = starts.wait(1, 15000);
+        CHECK(env.count("WOTM_PLAYERS") && env.at("WOTM_PLAYERS") == "30");
+        auto copy = playCopy(env, 0, "load");
+        std::atomic<bool> polling{true};
+        std::atomic<uint32_t> followed{0};
+        std::thread poll([&] {
+            while (polling)
+            {
+                followed |= copy->client.sceneSeats();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+        wotm_net::load::Options b = a;
+        CHECK(waitFor([&] { return copy->frame > 30; }, 15000));   // the drop-ins come into a fight in progress
+        b.bots = 4, b.seconds = 3, b.dropIn = true, b.prefix = "B";
+        rb = wotm_net::load::run(b);
+        const bool copyKeptUp = !copy->failed;   // (the fight is still on: the first run plays on, and the copy ends with it)
+        first.join();
+        polling = false;
+        poll.join();
+        CHECK(ra.failures.empty() && ra.matchesStarted == 1 && rb.failures.empty() && rb.matchesStarted == 1);
+        CHECK(ra.frames > 0u && rb.frames > 0u);   // the bots played: samples went out on the server clock (sampleDue)
+        CHECK((followed.load() & 0xFFFF0000u) != 0u);   // a seat past 16 followed: a joiner's
+        CHECK(copyKeptUp);
     }
 
     // a thin player joining a fight in progress takes a bot's seat with no state: the copy is asked for none, and its seat is its own from

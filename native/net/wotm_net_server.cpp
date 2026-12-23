@@ -2085,8 +2085,8 @@ namespace wotm_net
             if (l.match)
                 fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; })) +
                            static_cast<int>(l.worldQueuedJoiners.size());
-            if (fighters >= cfg_.maxPlayers)
-                return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
+            if (fighters >= seatsOf(l))
+                return "ERROR world-full all " + std::to_string(seatsOf(l)) + " places in the world are taken";
             if (!(l.match && l.match->restartsOnJoin()))
             {
                 if (l.match && l.match->parked && c.wire < proto::kWirePark)
@@ -2094,7 +2094,7 @@ namespace wotm_net
                 if (l.match && l.match->clock.on && c.wire < proto::kWireClock)
                     return "ERROR world-busy the fight on runs on the server's clock, which this page does not know; reload the page";
                 if (l.match && (!l.match->dropIn || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
-                    return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
+                    return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(seatsOf(l)) +
                            ") and the seats a joiner can take are all held; try again soon";
             }
             if (std::string refused = bigMap(); !refused.empty())
@@ -2366,7 +2366,7 @@ namespace wotm_net
         std::string line = "WORLD " + l.code + (l.match ? " fighting" : " waiting");
         const int seats = l.match ? static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }))
                                   : static_cast<int>(fighters(l).size());
-        line += " seats=" + std::to_string(seats) + "/" + std::to_string(cfg_.maxPlayers);
+        line += " seats=" + std::to_string(seats) + "/" + std::to_string(seatsOf(l));
         if (cfg_.worldRotateMs > 0)
             line += " stage=" + l.stage;
         if (l.match && cfg_.worldRotateMs > 0)
