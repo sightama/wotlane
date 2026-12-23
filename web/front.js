@@ -146,7 +146,7 @@ function showWorldCard() {
   $('playInstead').hidden = !spectating;   // a watcher of a waiting world can take a seat before the fight starts
   syncWorldBots(lastWorld);
   showFreeSpecies();
-  say(lastWorld ? worldStatusLine(lastWorld, { watching: spectating }) : spectating ? 'Waiting for the fight to start. You are watching.' : 'Waiting for the fight to start.');
+  say(note.card(lastWorld ? worldStatusLine(lastWorld, { watching: spectating }) : spectating ? 'Waiting for the fight to start. You are watching.' : 'Waiting for the fight to start.'));
 }
 
 // The vote on the next city, over the game while the server says it is open: one button per city with its votes and the key that votes
@@ -266,10 +266,7 @@ async function rejoinWorld(who) {
       $('monster').value = who.monster;
       if (who.updated) note.begin();
     }
-    if (await (who.watch ? watchWorld() : joinWorld())) {
-      if (note.on && !front.hidden) say(note.shown(''));   // the waiting card shows it, unless a fight took the player first
-      return;
-    }
+    if (await (who.watch ? watchWorld() : joinWorld())) return;   // the waiting card (note.card) or the fight's start shows the note
     if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return note.end();   // no retry
     await new Promise((r) => setTimeout(r, 1500));   // a choice made meanwhile ends it at the loop's top
   }
@@ -277,6 +274,7 @@ async function rejoinWorld(who) {
 
 // the world is one lobby that every page shares: leaving the card puts the Host and Join panel back as it was
 function resetWorldCard() {
+  note.cardGone();   // the card's update note goes with the card
   inWorld = false;
   lastWorld = null;
   spectating = false;
@@ -519,7 +517,7 @@ function wireLobby(client, build, state) {
   client.onWorld = (w) => {
     lastWorld = w;
     if (inWorld) {
-      say(worldStatusLine(w, { watching: spectating }));
+      say(note.card(worldStatusLine(w, { watching: spectating })));
       if (w.stage) $('code').textContent = cityName(w.stage);
       syncWorldBots(w);
     }

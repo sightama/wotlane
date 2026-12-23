@@ -152,16 +152,23 @@ export function withUpdateNote(text, updated) {
 }
 
 // The update note of a page reloaded for a game update, with one clear end: it leads the join's own lines (a world-busy retry keeps it)
-// and ends at the first screen past the join that shows it (the waiting card, or a fight that takes the player at once), or when the
-// rejoin gives up (end). Past its end every line is plain, a private lobby's included
+// and the first screen past the join. A fight that takes the player at once shows it once (shown); the waiting card leads every status
+// line with it (card: the countdown rewrites that line every second) until the card goes (cardGone, or the fight's start). The rejoin
+// giving up or a choice of the player's own ends it (end). Past its end every line is plain, a later fight's and a private lobby's included
 export function updateNote() {
-  let on = false;
+  let on = false, onCard = false;
   return {
     get on() { return on; },
     begin() { on = true; },
     joining(text) { return withUpdateNote(text, on); },
-    shown(text) { const line = withUpdateNote(text, on); on = false; return line; },
-    end() { on = false; },
+    card(text) {
+      onCard = onCard || on;
+      on = false;
+      return withUpdateNote(text, onCard);
+    },
+    cardGone() { onCard = false; },
+    shown(text) { const line = withUpdateNote(text, on); on = false, onCard = false; return line; },
+    end() { on = false, onCard = false; },
   };
 }
 

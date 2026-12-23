@@ -102,10 +102,32 @@ test('the update note leads the join, then ends at the first screen that shows i
   assert.equal(note.joining('Joining the world'), 'Joining the world');
 });
 
+test('the waiting card leads every status line with the update note until the card goes, and no later screen does', () => {
+  const note = updateNote();
+  assert.equal(note.card('The fight starts in 9 s. 1 of 8 seated.'), 'The fight starts in 9 s. 1 of 8 seated.');   // no reload: plain
+  note.begin();
+  assert.equal(note.card('The fight starts in 9 s. 1 of 8 seated.'), 'The game was updated. The fight starts in 9 s. 1 of 8 seated.');
+  assert.equal(note.card('The fight starts in 8 s. 1 of 8 seated.'), 'The game was updated. The fight starts in 8 s. 1 of 8 seated.');   // a tick
+  assert.equal(note.shown('Starting match...'), 'Starting match...');   // the fight after the card: plain, and the card is gone
+  assert.equal(note.card('The fight starts in 30 s. 1 of 8 seated.'), 'The fight starts in 30 s. 1 of 8 seated.');   // the next card
+  note.begin();
+  note.card('The fight starts in 9 s.');
+  note.cardGone();   // the player left the card
+  assert.equal(note.card('The fight starts in 5 s.'), 'The fight starts in 5 s.');
+  assert.equal(note.shown('Starting match...'), 'Starting match...');
+  note.begin();
+  note.card('The fight starts in 9 s.');
+  note.end();   // a choice of the player's own
+  assert.equal(note.card('The fight starts in 5 s.'), 'The fight starts in 5 s.');
+});
+
 test('a reloaded page leads its join, its waiting card and its fight start with the update note, which rejoinWorld ends on giving up', () => {
   assert.match(front, /say\(note\.joining\('Joining the world'\)\);/);
   assert.match(front, /say\(note\.joining\('Joining the world as a watcher'\)\);/);
-  assert.match(front, /if \(note\.on && !front\.hidden\) say\(note\.shown\(''\)\);/);
+  // the card's status line, written on the card's arrival and on every WORLD line, goes through the note; leaving the card ends it
+  assert.match(front, /say\(note\.card\(lastWorld \? worldStatusLine\(lastWorld, \{ watching: spectating \}\)/);
+  assert.match(front, /say\(note\.card\(worldStatusLine\(w, \{ watching: spectating \}\)\)\);/);
+  assert.match(front.slice(front.indexOf('function resetWorldCard('), front.indexOf('function showFreeSpecies(')), /note\.cardGone\(\);/);
   assert.match(front, /leaveFront\(note\.shown\(watch \? 'Watching the fight\.\.\.' : 'Starting match\.\.\.'\)\);/);
   assert.equal((front.match(/note\.end\(\);/g) ?? []).length, 3);   // both of rejoinWorld's ways out without the world, and endRejoin
   // a private lobby chosen during a retry's wait (host, join, its rejoin) ends the note before it connects: its lines are plain
@@ -170,8 +192,8 @@ test('a typed or listed WRLD code takes the world path, not the plain lobby view
 });
 
 test('the first WORLD line after the join is kept for the card, which shows it as soon as it opens', () => {
-  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) \{\n      say\(worldStatusLine\(w, \{ watching: spectating \}\)\);/);
-  assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld, \{ watching: spectating \}\) : /);
+  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) \{\n      say\(note\.card\(worldStatusLine\(w, \{ watching: spectating \}\)\)\);/);
+  assert.match(front, /say\(note\.card\(lastWorld \? worldStatusLine\(lastWorld, \{ watching: spectating \}\) : /);
 });
 
 test('takenSpecies lists only species four other players already have, never counting your own pick', () => {

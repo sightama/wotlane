@@ -136,7 +136,7 @@ the live site is (`deploy_web.sh`): its `entry.html` at `/`, sending the browser
 
 A local `wotm_server --world` is pinned to the dist's id. The run checks the page's own reload for the world's build refusal (`web/builds.js` `worldBuildReload`):
 - a player and a watcher on the old page come back after one reload, onto `/` and on to the new build, with the same name and choice;
-- the waiting card says "The game was updated.";
+- every line of the waiting card leads with "The game was updated.", also after its countdown rewrites it;
 - the page's settings are untouched;
 - on the stale site the page reloads once, then the refusal's own sentence stays.
 

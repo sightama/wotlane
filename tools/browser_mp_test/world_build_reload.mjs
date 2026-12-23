@@ -19,7 +19,7 @@ live one is (deploy_web.sh): the dist's entry.html at /, which sends the browser
   "stale": / goes to b/<old page>/ (the server moved, the site's page not yet).
 Checks, headless and muted:
   1. a player on the old page clicks Join global world: one reload onto /, which goes on to the new build, back in the world with the
-     same name and monster, the line "The game was updated." on the waiting card, and the page's settings (localStorage) as they were;
+     same name and monster, the waiting card's lines led by "The game was updated." (also after a countdown change), and the page's settings (localStorage) as they were;
   2. a watcher on the old page clicks Watch: the same, back as a watcher;
   3. on the stale site, Join global world: one reload only, then the refusal's own sentence stays on screen.
 Exit code 0 when every check passed. Run it under heavy-run.`;
@@ -130,10 +130,15 @@ try {
   const ontoNew = (loads) => loads.length === 3 && loads[1] === '/' && loads[2] === `/b/${page}/`;   // the old page, /, the new build
   check('one reload, onto / and on to the new build', ontoNew(ola.loads), ola.loads.join(' -> '));
   // the waiting card itself (not the server's log line, which comes before the page shows the card), with the line alone on it
-  const card = await until('the waiting card with the update line', () => ola.page.evaluate(() => !document.getElementById('inLobby').hidden &&
-    document.getElementById('codeLabel').textContent === 'Global world' &&
-    document.getElementById('frontMsg').textContent.trim() === 'The game was updated.').catch(() => false), 30000);
-  check('the waiting card says the game was updated', card, await frontMsg(ola.page));
+  // the card's line leads with the note when the card comes up, and still after the countdown rewrites it (it ticks every second)
+  const cardLine = () => ola.page.evaluate(() => !document.getElementById('inLobby').hidden &&
+    document.getElementById('codeLabel').textContent === 'Global world' ? document.getElementById('frontMsg').textContent.trim() : '').catch(() => '');
+  const note = 'The game was updated. ';
+  const card = await until('the waiting card with the update line', async () => (await cardLine()).startsWith(note), 30000);
+  const first = await cardLine();
+  check('the waiting card says the game was updated', card, first);
+  const ticked = await until('a countdown change on the card', async () => { const l = await cardLine(); return l !== '' && l !== first; }, 10000);
+  check('the card still says it after the countdown changes its line', ticked && (await cardLine()).startsWith(note), await cardLine());
   const settingsAfter = await settingsOf(ola.page);
   check('the page\'s settings are as they were (the one set before the reload included)',
     settingsAfter['wotlane.stage'] === '7' && JSON.stringify(settingsAfter) === JSON.stringify(settingsBefore), JSON.stringify(settingsAfter));
