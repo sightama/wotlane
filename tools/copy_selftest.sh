@@ -278,6 +278,7 @@ if [ -n "$kill_copy_at" ]; then
     cp "$out/copy-WRLD.log" "$out/copy-WRLD.first.log" 2>/dev/null || true
     echo "== the copy (pid $copy_pid) is killed, $kill_copy_at s into the fight"
     step_t=$(date +%s) step_since="the kill"
+    cy_from=$(($(wc -l 2>/dev/null <"$out/Cy.err.log" || echo 0) + 1))   # Cy's lines from the kill on (a wait before it is no redraw)
     kill -9 "$copy_pid"
     step "the copy was out" "copy of the fight is out after deciding" "$out/server.log"
     step "another copy was asked for" "copy of the fight starts again \(1 of" "$out/server.log"
@@ -310,7 +311,8 @@ if [ -n "$kill_copy_at" ]; then
     check "the new copy referees" "$(yes_if 'it referees from frame' "$out/server.log")"
     if [ -n "$stay_thin" ]; then
         check "Cy kept its seat through the restart" "$(no_if '^\[net\] stopped' "$out/Cy.err.log")"
-        check "Cy drew again after the kill" "$(yes_if '^\[thin\] a frame after [0-9]+ ms with none' "$out/Cy.err.log")"
+        tail -n "+$cy_from" "$out/Cy.err.log" 2>/dev/null >"$out/Cy.after-kill.log" || :   # (no log: Cy never ran, the check below fails)
+        check "Cy drew again after the kill" "$(yes_if '^\[thin\] a frame after [0-9]+ ms with none' "$out/Cy.after-kill.log")"
     fi
 fi
 check "no member's state left the copy alone" "$(no_if 'event=sim_desync' "$out"/diag/*)"

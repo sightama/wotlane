@@ -170,6 +170,8 @@ namespace wotm_net
                         {
                             rttMs_ = static_cast<uint32_t>((now - sent + 500) / 1000);
                             measured_ = true;
+                            ++pongs_;
+                            lastPongSentUs_ = sent;
                         }
                         lag_.pongBack(sent, now);
                     }
@@ -241,6 +243,9 @@ namespace wotm_net
         // how late what this connection already carries is, past its base round trip (from its pings: SendLag)
         uint64_t lateUs() const { return lag_.lateUs(micros()); }
         uint64_t lagBaseUs() const { return lag_.baseUs(); }   // the base round trip lateUs counts from
+        // the pongs that came back, and when the last one's ping was sent (micros())
+        uint64_t pongs() const { return pongs_; }
+        uint64_t lastPongSentUs() const { return lastPongSentUs_; }
         int pingMs() const override { return measured_ ? static_cast<int>(rttMs_) : -1; }
 
         // Sends the WebSocket Close frame and shuts down writing (TCP FIN once flushed), keeping the socket open so pump() drains
@@ -315,6 +320,7 @@ namespace wotm_net
         SendLag lag_;   // its pings and pongs: how late what it carries is
         std::deque<uint64_t> pacePings_;   // the send times of the pace pings not answered yet
         uint64_t lastPingUs_ = 0;   // the last ping's send time (each next one is later)
+        uint64_t pongs_ = 0, lastPongSentUs_ = 0;
         bool measured_ = false;
     };
 }
