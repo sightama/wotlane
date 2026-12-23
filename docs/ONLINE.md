@@ -478,7 +478,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
 - **Big maps.** A stage whose level patch asks for the big map (`"bigMap": true`, `docs/passos/MODS.md`) loads only in a game with
   128 MB of RAM; every player's game has 64 (the server's copy has 128). `--bigmap-stages` names those stock stages (`python
-  tools/bigmap_stages.py <mods folder>` prints the list from the mods the server's copy and the site use; default none), and a client
+  tools/bigmap_stages.py <mods folder>` prints the list from the mods the server's copy and the site use; default none). A world with
+  big-map cities keeps at least one stock city in its list and runs with `--server-clock`: the moves off a big map need a city to move
+  to, and a 30 Hz device plays a big map only on the stream, which needs the clock. A client
   says its game's RAM in its HELLO (`ram=<MB>`; none means 64). A 64 MB client is refused a big-map stage with `ERROR bigmap-ram ...`,
   which the page shows as a sentence (`web/messages.js`): it can't join or watch a world or lobby on one, and a lobby owner can't pick one
   while a member's game has 64 MB. The world moves off a big-map city nobody in it can play: when such a client joins the waiting world,
