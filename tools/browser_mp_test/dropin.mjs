@@ -11,7 +11,7 @@ import { envInit } from './lib/player.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
   --members N          players in the world before the join (1 to 4: the joiner takes a bot's seat among 5 to the world's seats; default 2)
-  --firefox K          the last K members in Firefox (the rest in --browser)    --joiner chromium|firefox (default firefox)
+  --firefox K          the last K members in Firefox (the rest in --browser)    --joiner chromium|firefox (default firefox; chromium: --browser's, or Playwright's Chromium when --browser is firefox)
   --browser B          the other members' browser: firefox (Playwright's, on the GPU; default), chromium (Playwright's, software GL,
                        which renders 8 monsters too slowly to keep a fight at 30 frames a second), chromium-gpu (Playwright's Chromium
                        on the graphics card; the run fails if it draws in software), or chrome or brave (WOTM_LANE_AWAY=1)
@@ -95,8 +95,8 @@ try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
   const pw = await loadPlaywright();
   // a browser of its own for every player: pages that share a headless browser get throttled behind the newest one
-  const browserFor = async (engine) => {
-    const b = engine === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: v.browser, unlockFrames: true }))[0];
+  const browserFor = async (kind) => {
+    const b = kind === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: kind, unlockFrames: true }))[0];
     browsers.push(b);
     return b;
   };
@@ -104,7 +104,7 @@ try {
   // the members join together (their browsers first), so the fight starts with all of them rather than taking the late ones as joiners
   const memberBrowsers = [];
   const memberKind = (i) => (i >= members - firefoxMembers ? 'firefox' : v.browser);
-  for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(memberKind(i) === 'firefox' ? 'firefox' : 'chromium'));
+  for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(memberKind(i)));
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], i === 0 ? [...v['member-env'], ...v['first-member-env']] : v['member-env']))));
   // which browser and renderer each member drew with, in the log; Chromium asked onto the graphics card must not draw in software
   const renderers = await Promise.all(players.map((p) => webglRenderer(p.page)));
@@ -126,7 +126,8 @@ try {
   await sleep(joinAfter * 1000);
   const before = Object.fromEntries(players.map((p) => [p.name, reports(serverLog(), p.name).at(-1)]));
   const joinedAt = Date.now();
-  const joiner = await joinWorld(await browserFor(v.joiner), 'J1', '10', v['joiner-env']);
+  const joinerKind = v.joiner === 'firefox' ? 'firefox' : v.browser === 'firefox' ? 'chromium' : v.browser;
+  const joiner = await joinWorld(await browserFor(joinerKind), 'J1', '10', v['joiner-env']);
   const joinMatch = /lobby WRLD: J1 joins the fight in seat (\d+)/;
   const until = joinedAt + Number(v.timeout) * 1000;
   const takeover = /lobby WRLD: J1 takes seat (\d+) over from frame (\d+) \((\d+) ms after joining[^)]*\)/;
