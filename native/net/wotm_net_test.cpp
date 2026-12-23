@@ -7670,6 +7670,32 @@ namespace
         CHECK(joinWorld(f, cfg.port, "Fay", 9).rfind("ERROR world-full ", 0) == 0);
     }
 
+    // a joiner whose seat is reserved (the bot's until its takeover) holds a place too, so the world never takes more members than seats:
+    // 1 fighter, 1 reserved joiner and 3 waiters fill 5. A waiter needs no seat: it is let in while a place is free even with no seat a
+    // joiner could take (the reserved one was the last). The reserved joiner leaving frees its place
+    TEST(bigmap_world_reserved_joiners_hold_places_and_waiters_need_no_seat)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        cfg.maxPlayers = 5;   // seat 5 is the only one a joiner can take
+        RunningServer rs(cfg);
+        LineSocket a, rex;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("bigmap") == "1");   // her fight runs, big
+        CHECK(joinWorld(rex, cfg.port, "Rex", 2, "b1", "ram=128") == "JOINED WRLD");   // takes seat 5, reserved until a takeover that never comes
+        CHECK(worldMatch(rex).count("join"));
+        LineSocket b, c, d, e;
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");   // no seat left to take: a waiter still comes in
+        CHECK(joinWorld(c, cfg.port, "Cai", 5) == "JOINED WRLD");
+        CHECK(joinWorld(d, cfg.port, "Dan", 7) == "JOINED WRLD");
+        CHECK(joinWorld(e, cfg.port, "Eve", 8).rfind("ERROR world-full ", 0) == 0);   // Ana, Rex and 3 waiters: all 5 places
+        rex.sendLine("LEAVE");
+        CHECK(readUntil(rex, "LEFT").rfind("LEFT", 0) == 0);
+        LineSocket f;
+        CHECK(joinWorld(f, cfg.port, "Fay", 8) == "JOINED WRLD");   // its place is free again
+    }
+
     // a lobby: its owner can't pick a big-map stage while a member's game is 64 MB, and a 64 MB player can't join a lobby on one
     // a watcher loads the stage too: a 64 MB game can't watch the world on a big-map city
     TEST(bigmap_world_refuses_a_64_mb_watcher_on_a_big_map)

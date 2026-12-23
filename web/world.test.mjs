@@ -46,6 +46,9 @@ test('the waiting card tells a watcher it is watching', () => {
   // a member that waits out a fight on the big map it cannot play: it joins the next one
   assert.equal(worldStatusLine({ fighting: true, seats: 3, max: 8, startIn: null, stage: '9', waitBigMap: true }),
     `The fight on now plays the big map of ${cityName('9')}, which this game can't load. You'll join the next fight.`);
+  // a world that does not rotate names no city: the card says a big map
+  assert.equal(worldStatusLine({ fighting: true, seats: 3, max: 8, startIn: null, stage: null, waitBigMap: true }),
+    "The fight on now plays a big map, which this game can't load. You'll join the next fight.");
   assert.equal(worldStatusLine({ rotating: true, fighting: false, seats: 0, max: 8, next: '7', stage: '9' }, { watching: true }), 'The fight is over. Next city: Baytown.');
 });
 
