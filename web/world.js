@@ -81,6 +81,7 @@ export function worldStatusLine(w, { watching = false } = {}) {
   const bots = w.bots === false ? ' Bots off.' : '';
   if (w.rotating && w.joiner) return `${w.joiner} joined. Restarting the fight in ${cityName(w.next)}.`;
   if (w.rotating) return `The fight is over. Next city: ${cityName(w.next)}.`;
+  if (w.fighting && w.waitBigMap) return `The fight on now plays the big map of ${cityName(w.stage)}, which this game can't load. You'll join the next fight.`;
   if (w.fighting) {
     const restart = w.restartIn !== null && w.restartIn !== undefined ? ` Restarting in ${w.restartIn} s.` : '';
     return `The fight is on: ${w.seats} of ${w.max}.${bots}${restart}${you}`;

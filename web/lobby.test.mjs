@@ -497,7 +497,7 @@ test('parseWorld reads the rotation: the city, the time left, the open vote with
     { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, ...noRotation, stage: '9', endsIn: 120 });
   assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=40 vote=1 tally=1:0,4:2,11:1 next=4')),
     { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, rotating: false, stage: '9', endsIn: 40, vote: true, watching: null,
-      bots: true, botsLocked: false, restartIn: null, joiner: null,
+      bots: true, botsLocked: false, restartIn: null, joiner: null, waitBigMap: false,
       tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }], next: '4' });
   const moving = parseWorld(parseLine('WORLD WRLD rotating stage=9 next=4'));
   assert.equal(moving.rotating, true);

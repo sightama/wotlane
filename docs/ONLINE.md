@@ -495,7 +495,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   own is not refused anything for it: it plays the city's stock version. The world never moves off a big-map city for it: a fight on one
   plays the big version only when every fighter seated in it can play that (a 128 MB game, and a 30 Hz device only on the copy's stream);
   otherwise it plays the city's stock version, with no `bigmap=1` for anyone and no `WOTM_BIGMAP` for the copy (`startMatch`,
-  `Match::bigMap`). So a 64 MB client is refused only a fight that is running on the big version, and joins the next one; the rotation
+  `Match::bigMap`). So no player is refused for a big map: one that comes while a fight runs on the big version joins the world without a seat
+  (its `WORLD` lines say `wait=bigmap`, and the page says it waits for the next fight), then joins the next one after the rotation; the rotation
   and the vote go to a big-map city like any other. A fight on the big version whose last fighter that can play it leaves rotates at once
   (a watcher's game does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
   that said `ram=128` or more: only builds that know big maps say `ram=`, so the field needs no wire level, and the page warms its 128 MB
@@ -603,7 +604,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [bots=0] [locked=1] [restart_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
   goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
   that rotates; `bots=0` appears while bots are off, `locked=1` during a restart countdown, `restart_in` while joiners wait out the
-  restart cooldown; bots-on lines carry none of these). `WORLD <code> rotating stage=<city> next=<city> [joiner=<name>]`
+  restart cooldown; bots-on lines carry none of these). A member with no seat in a fight on the city's big version, which its game
+  can't play, gets `wait=bigmap` on its own lines (the others' lines do not carry it). `WORLD <code> rotating stage=<city> next=<city> [joiner=<name>]`
   is the end of a fight (`joiner` when a player joined a bots-off fight and restarted the same city). Members at level 5 also get `watching=<n>`, the
   watchers (below).
 
