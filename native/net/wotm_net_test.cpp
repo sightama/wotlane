@@ -7554,25 +7554,6 @@ namespace
         CHECK(match.at("stage") == "9" && !match.count("bigmap"));
     }
 
-    // a 128 MB and a 64 MB fighter in one fight on a big-map city: the fight plays the stock version for both, and its copy too (no
-    // WOTM_BIGMAP): one version for the whole fight
-    TEST(bigmap_world_fight_with_a_64_mb_fighter_plays_the_stock_version_everywhere)
-    {
-        CopyStarts starts;
-        ServerConfig cfg = thinPlayerConfig(starts);
-        cfg.worldStages = "1,4";
-        cfg.bigMapStages = "1";
-        cfg.worldStartWaitMs = 1500;
-        RunningServer rs(cfg);
-        LineSocket big, small;
-        CHECK(joinWorld(big, cfg.port, "Ana", 3, "b1", "thin=1 ram=128") == "JOINED WRLD");
-        CHECK(joinWorld(small, cfg.port, "Bia", 4) == "JOINED WRLD");
-        const Due due = worldMatchDue(cfg);
-        const auto bm = worldMatch(big, due), sm = worldMatch(small, due);
-        CHECK(bm.at("stage") == "1" && sm.at("stage") == "1" && !bm.count("bigmap") && !sm.count("bigmap"));
-        CHECK(!starts.wait().count("WOTM_BIGMAP"));
-    }
-
     // a 128 MB game plays the big-map city; a 64 MB one that comes while it is there is refused, with the reason
     TEST(bigmap_world_refuses_a_64_mb_player_while_a_128_mb_one_plays_a_big_map)
     {
@@ -14218,6 +14199,25 @@ namespace
         const auto env = starts.wait();
         CHECK(env.count("WOTM_PAST16") && env.at("WOTM_PAST16") == "1");
         CHECK(env.at("WOTM_MATCH") == match.at("monsters") + "," + match.at("stage"));
+    }
+
+    // a 128 MB and a 64 MB fighter in one fight on a big-map city: the fight plays the stock version for both, and its copy too (no
+    // WOTM_BIGMAP): one version for the whole fight
+    TEST(bigmap_world_fight_with_a_64_mb_fighter_plays_the_stock_version_everywhere)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket big, small;
+        CHECK(joinWorld(big, cfg.port, "Ana", 3, "b1", "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(joinWorld(small, cfg.port, "Bia", 4) == "JOINED WRLD");
+        const Due due = worldMatchDue(cfg);
+        const auto bm = worldMatch(big, due), sm = worldMatch(small, due);
+        CHECK(bm.at("stage") == "1" && sm.at("stage") == "1" && !bm.count("bigmap") && !sm.count("bigmap"));
+        CHECK(!starts.wait().count("WOTM_BIGMAP"));
     }
 
     // the copy plays the version the players' MATCH names: WOTM_BIGMAP=1 when it says bigmap=1 (the same configuration hash), and no
