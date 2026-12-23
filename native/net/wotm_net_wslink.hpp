@@ -165,6 +165,8 @@ namespace wotm_net
                         {
                             rttMs_ = static_cast<uint32_t>((now - sent + 500) / 1000);
                             measured_ = true;
+                            ++pongs_;
+                            lastPongSentUs_ = sent;
                         }
                     }
                     break;
@@ -222,6 +224,9 @@ namespace wotm_net
             sendFrame(ws::kPing, b, sizeof b);
         }
         uint32_t rttMs() const { return rttMs_; }
+        // the pongs that came back, and when the last one's ping was sent (micros())
+        uint64_t pongs() const { return pongs_; }
+        uint64_t lastPongSentUs() const { return lastPongSentUs_; }
         int pingMs() const override { return measured_ ? static_cast<int>(rttMs_) : -1; }
 
         // Sends the WebSocket Close frame and shuts down writing (TCP FIN once flushed), keeping the socket open so pump() drains
@@ -293,6 +298,7 @@ namespace wotm_net
         std::chrono::steady_clock::time_point acceptedAt_{};
         std::string closeWhy_;
         uint32_t rttMs_ = 0;
+        uint64_t pongs_ = 0, lastPongSentUs_ = 0;
         bool measured_ = false;
     };
 }

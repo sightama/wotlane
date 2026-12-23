@@ -1032,6 +1032,7 @@ namespace wotm_net
         s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
         s.repairable = c.repair;
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
+        s.rttGate = {}, s.pongsSeen = 0;
         s.noDonor = false;
         if (s.away)
             setAway(m, seat, false);
@@ -1794,6 +1795,9 @@ namespace wotm_net
         if (part.total != copy->total || part.offset != copy->bytes.size())
             return;
         copy->bytes.insert(copy->bytes.end(), part.data.begin(), part.data.end());
+        if (si >= 0 && static_cast<size_t>(si) < m.slots.size())   // its connection carried part of the state (RttGate)
+            m.slots[static_cast<size_t>(si)].rttGate.carried(
+                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
         if (copy->bytes.size() < copy->total)
             return;
         copy->complete = true;
@@ -1922,6 +1926,8 @@ namespace wotm_net
                 s->hasState = t.complete && s->stateSent == t.total;
                 if (s->hasState)   // the state it loads, and only that one, says whether a copy started mid-fight may referee
                     s->stateTrusted = t.trusted;
+                if (s->hasState)   // its connection carried the state until now (RttGate), even if it all went between two ticks
+                    s->rttGate.carried(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
             }
             left = left || !s->hasState;
         }
@@ -3247,9 +3253,9 @@ namespace wotm_net
                 continue;
             const uint32_t rtt = rttOf(s.peer);
             char stats[280];
-            std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f hold_behind_max=%u away=%d rb_budget=%u", rtt,
+            std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f hold_behind_max=%u away=%d rb_budget=%u state_kb=%u", rtt,
                           rttHighOf(s.peer), s.rtt.riseLevel(), w.packets, w.packets ? w.gapSumMs / w.packets : 0.0, w.gapMaxMs, w.behindMax,
-                          w.behindSamples ? w.behindSum / w.behindSamples : 0.0, w.holdBehindMax, s.away ? 1 : 0, s.budget);
+                          w.behindSamples ? w.behindSum / w.behindSamples : 0.0, w.holdBehindMax, s.away ? 1 : 0, s.budget, s.stateSent / 1024u);
             std::string clockStats;   // on the clock: how far its game trails the sealed frames (frames), and its proposals' slack
             if (m.clock.on && m.clock.moving && !s.bot)
             {
@@ -4443,7 +4449,9 @@ namespace wotm_net
             else if (!ownStart)
                 return;
         }
-        // a round trip measured while the connection carries a state transfer, or soon after, is our own bytes' (RttGate): left out
+        // a round trip measured while the connection carries a state transfer, or soon after, is our own bytes' (RttGate): left out.
+        // The gate hears of a browser's pongs; an ENet peer is not gated (ENet times each command from when it goes out, and its
+        // window bounds what is in flight, so our queued state does not stretch its round trip the way it does a WebSocket ping)
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
@@ -4451,7 +4459,14 @@ namespace wotm_net
             if (!s.peer || s.gone)
                 continue;
             const uint32_t high = rttHighOf(s.peer);
-            const bool counts = s.rttGate.counts(carriesTransfer(m, i), high, nowMs);
+            if (carriesTransfer(m, i))
+                s.rttGate.carried(nowMs);
+            if (s.peer.ws && s.peer.ws->link->pongs() != s.pongsSeen)
+            {
+                s.pongsSeen = s.peer.ws->link->pongs();
+                s.rttGate.pong(static_cast<int64_t>(s.peer.ws->link->lastPongSentUs() / 1000u));
+            }
+            const bool counts = !s.peer.ws || s.rttGate.counts();
             if (m.paceWarmedUp || s.warmedUp)
             {
                 if (counts)

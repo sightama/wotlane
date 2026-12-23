@@ -408,6 +408,7 @@ namespace wotm_net
             uint32_t lastAckOwn = 0;
             proto::RttWindow rtt;            // recent round trips (sampled every paceMs)
             RttGate rttGate;                 // which of them count after a state transfer on its connection (#590)
+            uint64_t pongsSeen = 0;          // its WebSocket's pongs the gate has been told of
             uint32_t advised = 0;            // the delay last sent to this player (Start or Pace)
             uint32_t path = 0;               // the delay its round trips call for, before the rollback cut (advised = path less the cut)
             uint32_t budget = 0;             // rollback: the frames this PC can run past its newest confirmed input (Window; 0: none)

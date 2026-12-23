@@ -824,52 +824,53 @@ namespace
 
     // a member on a longer path to the server trails by its extra one-way time in frames even on a healthy device: that much is not
     // counted against it (so a whole match slowed by something else doesn't name the highest ping)
-    // The round trips the delay advice takes from a connection that carried a state transfer (#590): none while it carries one (a ping
-    // waits behind our own state), none from a ping sent before it ended, and not the first from one sent after; then every one, however
-    // long. A connection that never carried one counts every reading. Readings come every tick; a new value is a new pong, whose ping
-    // was sent its value before it was first seen
-    TEST(rtt_gate_ignores_round_trips_our_own_transfer_inflated)
+    // The round trips the delay advice takes from a WebSocket that carried a state transfer (#590): none from when it carries part of
+    // one until two pongs have come back whose pings went out after the last moment it did; then every one. Never carried: every one
+    TEST(rtt_gate_counts_after_two_pongs_of_pings_sent_after_the_transfer)
     {
         wotm_net::RttGate g;
-        CHECK(g.counts(false, 20, 0) && g.counts(false, 22, 500));   // never carried one: every reading
-        CHECK(!g.counts(true, 22, 1000) && !g.counts(true, 3000, 1500) && !g.counts(true, 9013, 2000));   // carrying: none
-        CHECK(!g.counts(false, 9013, 2100));    // ended at 2100: the standing reading came from a ping sent at 2000 - 9013, before the end
-        CHECK(!g.counts(false, 6000, 2400));    // a ping sent at 2400 - 6000, during the transfer: still none
-        CHECK(!g.counts(false, 30, 2700));      // the first ping sent after the end (2700 - 30): not yet
-        CHECK(!g.counts(false, 30, 2800));      // the same reading, still standing
-        CHECK(g.counts(false, 25, 3200));       // the second one sent after the end: counted
-        CHECK(g.counts(false, 25, 3300) && g.counts(false, 900, 3700));   // and every one after, however long
-        CHECK(!g.counts(true, 900, 4000));      // a second transfer: none again
+        CHECK(g.counts());
+        g.pong(0);
+        CHECK(g.counts());
+        g.carried(100);
+        g.carried(400);   // the last part
+        CHECK(!g.counts());
+        g.pong(300);      // its ping waited behind our bytes (9013 ms): ours, however late it comes back
+        CHECK(!g.counts());
+        g.pong(450);      // the first sent after the end: not yet
+        CHECK(!g.counts());
+        g.pong(550);
+        CHECK(g.counts());
+        g.carried(700);   // a second transfer: none again
+        CHECK(!g.counts());
+        g.pong(650);
+        CHECK(!g.counts());
     }
 
-    // #612 review, finding 1: a link at 1 ms whose pings sent during the transfer are still stuck behind our bytes gives no new reading
-    // for seconds; the standing 1 ms must not open the gate, or the stuck ping's 9013 ms counts when it comes back
+    // #612 review, finding 1: a link at 1 ms whose pings sent during the transfer are stuck behind our bytes gives no pong for seconds;
+    // nothing opens the gate meanwhile, and the stuck ping's pong (9013 ms) does not count when it comes back
     TEST(rtt_gate_a_standing_reading_does_not_open_it_while_a_ping_is_stuck)
     {
         wotm_net::RttGate g;
-        CHECK(g.counts(false, 1, 0));
-        CHECK(!g.counts(true, 1, 100) && !g.counts(true, 1, 400));
-        CHECK(!g.counts(false, 1, 500));
-        CHECK(!g.counts(false, 1, 1550));
-        CHECK(!g.counts(false, 9013, 9313));
+        g.pong(0);
+        g.carried(100);
+        g.carried(400);
+        CHECK(!g.counts());   // 1 s, 9 s later: no pong, still closed
+        g.pong(300);          // the stuck ping, back at 9313
+        CHECK(!g.counts());
     }
 
-    // a link that is truly slow is not hidden: once the transfer is over its long round trips count again, both when they vary (from the
-    // second ping sent after the end) and when they hold one value (once the end is more than that value and two ping gaps behind, a ping
-    // sent after the end has come back with it)
+    // a link that is truly slow is not hidden: the gate never looks at the value, so two pongs sent after the end open it however long
+    // they took, and every one after counts
     TEST(rtt_gate_does_not_hide_a_link_that_is_truly_slow)
     {
-        wotm_net::RttGate varying;
-        CHECK(!varying.counts(true, 800, 0) && !varying.counts(true, 1500, 400));
-        CHECK(!varying.counts(false, 1500, 500));   // the end: a reading from before it
-        CHECK(!varying.counts(false, 810, 1400));   // the first sent after the end (1400 - 810 = 590)
-        CHECK(varying.counts(false, 805, 1900) && varying.counts(false, 820, 2400));
-        wotm_net::RttGate steady;
-        CHECK(steady.counts(false, 800, 0));
-        CHECK(!steady.counts(true, 800, 100) && !steady.counts(true, 800, 600));
-        CHECK(!steady.counts(false, 800, 700));     // the end: the standing 800 was first seen at 0, before it
-        CHECK(!steady.counts(false, 800, 2400));    // 1700 after the end: not yet more than 800 + 1000
-        CHECK(steady.counts(false, 800, 2600));     // 1900 after: counted, still 800
+        wotm_net::RttGate g;
+        g.carried(1000);
+        g.pong(1100);   // sent after the end, back 900 ms later
+        g.pong(1200);
+        CHECK(g.counts());
+        g.pong(1300);
+        CHECK(g.counts());
     }
 
     TEST(holdback_latency_frames_are_the_extra_one_way_time)
@@ -9138,6 +9139,57 @@ namespace
         const double sendWaitMs = std::chrono::duration<double, std::milli>(LineSocket::kSendWait).count();
         CHECK(longest < sendWaitMs / 2.0);
         CHECK(!ana->failed);
+    }
+
+    // #590: a joiner's round trip while the room's state is on its way to it is our own transfer's, and its delay does not rise for it.
+    // The joiner reads nothing, so the 12 MB state stays on its way for the whole test; its round trip reads 5 s (setTestRtt). Without
+    // the gate (or with carriesTransfer never true) the advice raises its delay within a few seconds (event=delay player=Bia)
+    TEST(world_joiner_delay_does_not_rise_for_the_state_on_its_way)
+    {
+        const fs::path dir = tempDir("joinerrtt");
+        ServerConfig cfg = worldConfig();
+        cfg.wsPort = freePort();
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 500;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight, {}, 12u << 20);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        const auto mb = worldMatch(b);
+        wotm_net::WsLink w;   // connects and joins, then never reads
+        std::string err;
+        CHECK(w.connect(wsUrl(cfg, "/match"), 2000, err));
+        p::Join j;
+        j.token = mb.at("token"), j.buildId = "b1", j.configHash = "cfg", j.name = "Bia";
+        std::vector<uint8_t> packet{p::kControl};
+        const std::vector<uint8_t> body = p::encode(j);
+        packet.insert(packet.end(), body.begin(), body.end());
+        CHECK(w.sendPacket(packet));
+        // part of the state has gone out to Bia (her diag line's state_kb): from here her connection carries it. Before that her round
+        // trips are clean ones and count
+        const auto sentToBia = [&] {
+            std::istringstream lines(readDiagDir(dir));
+            for (std::string line; std::getline(lines, line);)
+                if (line.find(" player=Bia slot=") != std::string::npos && line.find(" state_kb=") != std::string::npos &&
+                    line.find(" state_kb=0") == std::string::npos)
+                    return true;
+            return false;
+        };
+        CHECK(waitFor(sentToBia, 15000));
+        rs.server.setTestRtt(5000, std::stoi(mb.at("you")));   // hers only: her delay also covers the path to Ana
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        rs.server.setTestRtt(0);
+        ana->halt();
+        const std::string diag = readDiagDir(dir);
+        CHECK(diag.find(" player=Bia slot=") != std::string::npos);   // its seat was in the match all along
+        int raised = 0;   // her delay moved to cover 5 s (15 frames at most; anything from 10 is that, not her path to Ana)
+        std::istringstream lines(diag);
+        for (std::string line; std::getline(lines, line);)
+            if (const size_t at = line.find("event=delay player=Bia "); at != std::string::npos)
+                if (const size_t to = line.find(" to=", at); to != std::string::npos && std::atoi(line.c_str() + to + 4) >= 10)
+                    ++raised;
+        CHECK(raised == 0);
     }
 
     // a joiner that gives up before its takeover (its device can't catch up) closes its match connection: it leaves the world's lobby
