@@ -13,6 +13,7 @@ namespace wotm_net
         stop();
         cfg_ = c;
         net_ = makeTransport(c.host);
+        net_->setPingAnswer(c.pingAnswer);
         {
             std::lock_guard<std::mutex> lk(mu_);
             ordered_ = net_->ordered();

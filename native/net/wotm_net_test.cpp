@@ -9,6 +9,7 @@
 #include "wotm_net_scenezip.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_judging.hpp"
+#include "wotm_net_pinglate.hpp"
 #include "wotm_net_rttgate.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
@@ -12766,6 +12767,36 @@ namespace
 
     using wotm_net::StatePacer;
 
+    // PingLateness: the base is the fastest answer of the last kBaseMs; how late the connection runs is the newest answer over it, or the
+    // oldest ping still unanswered (its age so far) over it, whichever is more; a pong answers its own ping and every earlier one
+    TEST(ping_lateness_reads_the_queue_over_the_base_round_trip)
+    {
+        using wotm_net::PingLateness;
+        using C = PingLateness::Clock;
+        const C::time_point t0{};
+        const auto ms = [](int n) { return std::chrono::milliseconds(n); };
+        PingLateness p;
+        CHECK(p.baseMs() == 0u && p.lateMs(t0) == 0u);   // nothing answered: nothing known
+        p.sent(1, t0);
+        p.answered(1, t0 + ms(40));
+        CHECK(p.baseMs() == 40u && p.lateMs(t0 + ms(40)) == 0u);
+        p.sent(2, t0 + ms(100));
+        p.answered(2, t0 + ms(240));   // 140 ms: 100 behind a queue
+        CHECK(p.baseMs() == 40u && p.lateMs(t0 + ms(240)) == 100u);
+        p.sent(3, t0 + ms(300));   // unanswered: late by its age so far, once that passes the newest answer's
+        CHECK(p.lateMs(t0 + ms(320)) == 100u && p.lateMs(t0 + ms(800)) == 460u);
+        p.sent(4, t0 + ms(310)), p.sent(5, t0 + ms(320));
+        p.answered(5, t0 + ms(400));   // the newest only (a WebSocket may answer just that one): 3 and 4 are answered too
+        CHECK(p.lateMs(t0 + ms(900)) == 40u);   // 80 ms over the base of 40; nothing left unanswered
+        p.answered(2, t0 + ms(950));   // an old pong again changes nothing
+        CHECK(p.lateMs(t0 + ms(950)) == 40u);
+        // the base is only the last kBaseMs: a slower path is the base once the fast answers are older
+        const C::time_point later = t0 + PingLateness::kBaseMs + ms(1000);
+        p.sent(6, later);
+        p.answered(6, later + ms(70));
+        CHECK(p.baseMs() == 70u && p.lateMs(later + ms(70)) == 0u);
+    }
+
     // StatePacer: the window grows by the parts confirmed while the inputs cross as fast as the fastest one did (no queue), shrinks by
     // a quarter when an input comes back slower than that by more than kQueueTarget (once per queue: inputs sent before the shrink
     // neither shrink it again nor grow it), and never lets out more than it holds
@@ -13112,7 +13143,7 @@ namespace
         uint32_t inputGapMs = 0, takeoverMs = 0, rttHighMs = 0;
         bool ok = false;
     };
-    JoinerLegResult joinerLeg(const char *tag, int kbit, int rttMs)
+    JoinerLegResult joinerLeg(const char *tag, int kbit, int rttMs, int pingAnswer = 0, size_t stateBytes = 4u * 1024u * 1024u, bool pace = true)
     {
         const fs::path dir = tempDir(tag);
         ServerConfig cfg = hostedCopyConfig(dir);
@@ -13120,12 +13151,13 @@ namespace
         cfg.worldStartWaitMs = 600;
         cfg.wsPort = freePort();
         cfg.diagEveryMs = 250;
+        cfg.paceJoinerState = pace;
         RunningServer rs(cfg);
         LinkThrottle link(cfg.wsPort, 0, kbit, rttMs);
         std::vector<std::unique_ptr<LineSocket>> lines;
         auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
         WorldMember *ana = ms[0].get();
-        ana->state.assign(4u * 1024u * 1024u, 0);
+        ana->state.assign(stateBytes, 0);
         for (size_t i = 0; i < ana->state.size(); ++i)
             ana->state[i] = static_cast<uint8_t>(i * 2654435761u >> 24);
         ana->play();
@@ -13138,6 +13170,7 @@ namespace
         cy->joiner = true;
         ClientConfig cc = joinerConfig(cfg, worldMatch(c, worldMatchDue(cfg)));
         cc.host = "ws://127.0.0.1:" + std::to_string(link.port) + "/match";
+        cc.pingAnswer = pingAnswer;   // ClientConfig::pingAnswer: which of the server's pings it answers
         std::string err;
         CHECK(cy->client.start(cc, err) && waitStartedRunning(cy->client, 5000));
         cy->play();
@@ -13160,8 +13193,8 @@ namespace
         r.rttHighMs = maxDiagField(readDiagDir(dir / "diag"), "Cy", "rtt_high_ms");
         r.ok = cy->client.takeoverFrame() != MatchClient::kNoFrame && ana->client.status() == MatchClient::Status::Running && !ana->failed &&
                !cy->failed;
-        std::printf("  joiner pacing at %d kbit/s, %d ms round trip: worst wait between Cy's inputs %u ms, takeover %u ms after its start, worst round trip %u ms\n",
-                    kbit, rttMs, r.inputGapMs, r.takeoverMs, r.rttHighMs);
+        std::printf("  joiner %s at %d kbit/s, %d ms round trip, %.1f MiB: takeover %u ms after its start, worst round trip %u ms (Cy's inputs: worst wait %u ms)\n",
+                    pace ? "paced" : "unpaced", kbit, rttMs, static_cast<double>(stateBytes) / (1024.0 * 1024.0), r.takeoverMs, r.rttHighMs, r.inputGapMs);
         return r;
     }
 
@@ -13173,7 +13206,9 @@ namespace
     {
         const JoinerLegResult r = joinerLeg(tag, kbit, rttMs);
         CHECK(r.ok);
-        CHECK(r.inputGapMs > 0u && r.inputGapMs <= 150u);   // a frame (33 ms) and about 50 ms of state, with room for a loaded machine
+        // the joiner acknowledges no input before it has loaded the state, so what waits behind the state is read on the server's own
+        // 500 ms ping to it: at most its link's round trip and about 50 ms of state, with room for a frame and a loaded machine
+        CHECK(r.rttHighMs > 0u && r.rttHighMs <= static_cast<uint32_t>(rttMs) + 150u);
         CHECK(r.takeoverMs <= joinBeforeMs * 11u / 10u);
     }
     TEST(clock_joiner_inputs_do_not_wait_behind_its_state) { checkJoinerLeg("joinerpacing", 20000, 0, 2968u); }
@@ -13181,6 +13216,35 @@ namespace
     TEST(clock_joiner_inputs_do_not_wait_behind_its_state_at_100_ms) { checkJoinerLeg("joinerpacing100", 20000, 100, 2946u); }
     TEST(clock_joiner_inputs_do_not_wait_behind_its_state_at_200_ms) { checkJoinerLeg("joinerpacing200", 20000, 200, 3067u); }
     TEST(clock_joiner_inputs_do_not_wait_behind_its_state_on_a_slow_link) { checkJoinerLeg("joinerpacing5", 5000, 100, 8076u); }
+    // a joiner (or a proxy in front of it) that answers none of the pings behind its state still gets it: after kStatePongWaitMs the
+    // rest goes unpaced, as before the pacing (its join takes up to that much longer)
+    TEST(clock_joiner_that_answers_no_ping_still_gets_its_state)
+    {
+        const JoinerLegResult r = joinerLeg("joinernoping", 20000, 0, 1);
+        CHECK(r.ok);
+        CHECK(r.takeoverMs <= 2968u * 11u / 10u + 2000u);
+    }
+    // one that answers only the newest of the pings that reached it together (as a WebSocket may) is paced the same: a pong says every
+    // part before its ping arrived
+    TEST(clock_joiner_that_answers_only_the_newest_ping_is_paced)
+    {
+        const JoinerLegResult r = joinerLeg("joinernewest", 20000, 40, 2);
+        CHECK(r.ok);
+        CHECK(r.rttHighMs > 0u && r.rttHighMs <= 40u + 150u);
+        CHECK(r.takeoverMs <= 2916u * 11u / 10u);
+    }
+    // measurement, only with WOTM_NET_TEST_MEASURE=1 (minutes): a joiner's join and worst round trip with its state unpaced and paced,
+    // for the 1.2 MiB of a compressed state and the 4 MiB of today's, over the five links of the tests above
+    TEST(measure_joiner_state_pacing_table)
+    {
+        if (!std::getenv("WOTM_NET_TEST_MEASURE"))
+            return;
+        const struct { int kbit, rttMs; } links[] = {{20000, 0}, {20000, 40}, {20000, 100}, {20000, 200}, {5000, 100}};
+        for (const size_t bytes : {static_cast<size_t>(1258291), static_cast<size_t>(4u * 1024u * 1024u)})
+            for (const auto &l : links)
+                for (const bool pace : {false, true})
+                    CHECK(joinerLeg("joinertable", l.kbit, l.rttMs, 0, bytes, pace).ok);
+    }
 #endif
 
     // a member sending the fight's state on a slow uplink sends no proposals while the state fills it (prod, 2026-12-15: a donor 7.9 s

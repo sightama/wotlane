@@ -36,6 +36,9 @@ namespace wotm_net
         // everything sent arrives in the order it was sent, on every channel (one stream: a WebSocket), so a message the other side has
         // acknowledged proves every one sent before it arrived too
         virtual bool ordered() const { return false; }
+        // tests: which of the server's pings this side answers (0 every one, 1 none, 2 the newest of those that came together); only a
+        // WebSocket has them
+        virtual void setPingAnswer(int) {}
         // leaves politely (the server sees the player go at once) and frees everything
         virtual void close() = 0;
     };

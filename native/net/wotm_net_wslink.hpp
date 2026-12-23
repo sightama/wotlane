@@ -5,6 +5,7 @@
 #include "wotm_net_socket.hpp"
 #include "wotm_net_ws.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -152,7 +153,10 @@ namespace wotm_net
                     packets_.push_back(std::move(f.payload));
                     break;
                 case ws::kPing:
-                    sendFrame(ws::kPong, f.payload.data(), f.payload.size());
+                    if (pingAnswer_ == PingAnswer::Every)
+                        sendFrame(ws::kPong, f.payload.data(), f.payload.size());
+                    else if (pingAnswer_ == PingAnswer::Newest)
+                        heldPing_ = std::move(f.payload), haveHeldPing_ = true;
                     break;
                 case ws::kPong:
                     if (f.payload.size() == 8)
@@ -169,6 +173,12 @@ namespace wotm_net
                             lastPongSentUs_ = sent;
                         }
                     }
+                    else if (f.payload.size() == 5 && f.payload[4] == kStatePingTag)   // a state ping's (statePing): never a round trip
+                    {
+                        const uint32_t seq = static_cast<uint32_t>(f.payload[0]) << 24 | static_cast<uint32_t>(f.payload[1]) << 16 |
+                                             static_cast<uint32_t>(f.payload[2]) << 8 | f.payload[3];
+                        stateAnswered_ = std::max(stateAnswered_, seq + 1u);
+                    }
                     break;
                 case ws::kClose:
                     noteClose(f.payload.size() >= 2 ? "the page closed it (code " + std::to_string(f.payload[0] << 8 | f.payload[1]) + ")"
@@ -180,6 +190,8 @@ namespace wotm_net
                     break;
                 }
             }
+            if (haveHeldPing_)   // PingAnswer::Newest: the newest ping of what came together, once
+                sendFrame(ws::kPong, heldPing_.data(), heldPing_.size()), haveHeldPing_ = false;
             if (!alive)
                 noteClose("the connection ended without a close frame");
             return alive && sock_.open();
@@ -227,6 +239,24 @@ namespace wotm_net
         // the pongs that came back, and when the last one's ping was sent (micros())
         uint64_t pongs() const { return pongs_; }
         uint64_t lastPongSentUs() const { return lastPongSentUs_; }
+
+        // A ping sent behind a saved state's part (the server pacing a joiner's state, #590): it carries a sequence number, not a send
+        // time, so its pong neither gives a round trip nor counts in pongs(); returns its number. stateAnswered(): every state ping
+        // below it was answered (a pong answers its own ping and, on this one ordered stream, says the ones before it arrived too)
+        uint32_t statePing()
+        {
+            const uint32_t seq = statePings_++;
+            const uint8_t b[5] = {static_cast<uint8_t>(seq >> 24), static_cast<uint8_t>(seq >> 16), static_cast<uint8_t>(seq >> 8),
+                                  static_cast<uint8_t>(seq), kStatePingTag};
+            sendFrame(ws::kPing, b, sizeof b);
+            return seq;
+        }
+        uint32_t stateAnswered() const { return stateAnswered_; }
+        uint32_t statePingsSent() const { return statePings_; }   // the number the next state ping will carry
+
+        // tests: which pings this side answers (a client or proxy that answers none, or only the newest of those that came together)
+        enum class PingAnswer { Every, None, Newest };
+        void setPingAnswer(PingAnswer a) { pingAnswer_ = a; }
         int pingMs() const override { return measured_ ? static_cast<int>(rttMs_) : -1; }
 
         // Sends the WebSocket Close frame and shuts down writing (TCP FIN once flushed), keeping the socket open so pump() drains
@@ -299,6 +329,11 @@ namespace wotm_net
         std::string closeWhy_;
         uint32_t rttMs_ = 0;
         uint64_t pongs_ = 0, lastPongSentUs_ = 0;
+        static constexpr uint8_t kStatePingTag = 'S';   // the last byte of a state ping's payload (statePing)
+        uint32_t statePings_ = 0, stateAnswered_ = 0;
+        PingAnswer pingAnswer_ = PingAnswer::Every;
+        std::vector<uint8_t> heldPing_;
+        bool haveHeldPing_ = false;
         bool measured_ = false;
     };
 }

@@ -210,6 +210,9 @@ namespace wotm_net
         // both the frames moving and its own first frame
         bool serverClock = false;
         int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
+        // a WebSocket joiner's state goes paced by state pings behind its parts, so its inputs and the server's pings wait behind little of
+        // it (#590); false: as fast as its connection takes it
+        bool paceJoinerState = true;
         // --private-clock: with serverClock, a private lobby's match runs on the clock too (its members all at proto::kWireClock), so one
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
         bool privateClock = false;
@@ -404,6 +407,12 @@ namespace wotm_net
             // inputs and the server's pings never wait behind much of the state (#590); stateQueuedWhole: the last part is in it
             StatePacer statePacer;
             bool stateQueuedWhole = false;
+            // the state pings that pace it (WsLink::statePing): bytes sent since the last one, when it went, when a pong last moved
+            // stateAnswered on, and whether the joiner answers none (2 s with none: its state goes unpaced, as before)
+            size_t statePingBytes = 0;
+            Clock::time_point statePingAt{}, statePongAt{};
+            uint32_t stateAnsweredSeen = 0;
+            bool stateUnpaced = false;
             bool hasState = false;           // a joiner: the whole state was sent to it
             // a stream-first joiner (Conn::promote): seated as a thin player, its game takes the state all the same and catches up
             // hidden; its Promote makes the seat one that runs the game, a joiner again until its hashes match the room's (checkJoiner)
@@ -845,6 +854,10 @@ namespace wotm_net
         // true; false: it is taken out as before
         bool demote(Match &m, size_t si, double behindS);
         static constexpr int kRedemoteMs = 30000;
+        // the state pings that pace a WebSocket joiner's state (Server transfer, #590): at most one per kStatePingBytes sent and per
+        // kStatePingMs, whichever is later; no pong for kStatePongWaitMs and the rest goes unpaced
+        static constexpr size_t kStatePingBytes = 32u * 1024u;
+        static constexpr int kStatePingMs = 20, kStatePongWaitMs = 2000;
         static constexpr uint32_t kReadyLag = 12;
         // and the server seats it only on what it checked itself: its newest hash that matched the room's is this close to that frame
         static constexpr uint32_t kReadyCheckedLag = 64;

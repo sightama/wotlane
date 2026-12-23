@@ -61,18 +61,6 @@ namespace wotm_net
                 s += (i ? sep : "") + v[i];
             return s;
         }
-
-        // the newest input frame of a receiver's per-player frames (what was sent to it, or what it has: Slot::sent, Slot::need), the
-        // mark its state's parts are paced by (StatePacer); a player it is not attached to yet (Server::kNoFrame) counts for none
-        constexpr uint32_t kNotAttached = 0xFFFFFFFFu;   // Server::kNoFrame (private to it)
-        uint32_t inputMark(const std::vector<uint32_t> &frames)
-        {
-            uint32_t mark = 0;
-            for (const uint32_t f : frames)
-                if (f != kNotAttached)
-                    mark = std::max(mark, f);
-            return mark;
-        }
     }
 
     namespace
@@ -1987,10 +1975,20 @@ namespace wotm_net
             // as fast as the receiver's connection takes it (no send waits on a peer: what the system can't take now waits in its link)
             if (s->repairing && s->loadBy == Clock::time_point{})   // the state is whole: it has repairLoadMs to take and load it (onRepaired)
                 s->repairFrame = t.frame, s->loadBy = Clock::now() + std::chrono::milliseconds(cfg_.repairLoadMs);
-            if (s->peer.ws)   // one ordered stream with its inputs: paced (statePacer); the rest as before
+            // On a WebSocket the state shares one ordered stream with the joiner's inputs and the server's pings, and what left the
+            // server's queue may still wait in the kernel, a proxy or the joiner's link. Its parts go through statePacer, whose marks are
+            // state pings sent behind them (WsLink::statePing: at most one per kStatePingBytes and per kStatePingMs, whichever is later):
+            // a pong says every part before its ping arrived and times the crossing. A joiner that answers none for kStatePongWaitMs gets
+            // the rest unpaced, as before (#590). The joiner itself acknowledges no input before it has loaded the state
+            if (s->peer.ws && cfg_.paceJoinerState)
             {
+                WsLink &link = *s->peer.ws->link;
+                const Clock::time_point now = Clock::now();
                 if (s->stateSent == 0)   // a new state for it: what an earlier one left goes, and its window starts small again
-                    s->statePacer.clear(), s->stateQueuedWhole = false;
+                {
+                    s->statePacer.clear(), s->stateQueuedWhole = false, s->stateUnpaced = false;
+                    s->statePingBytes = 0, s->statePingAt = s->statePongAt = now, s->stateAnsweredSeen = link.stateAnswered();
+                }
                 while (s->stateSent < t.bytes.size() || (t.complete && !s->stateQueuedWhole))
                 {
                     proto::SnapshotPart p;
@@ -2001,9 +1999,40 @@ namespace wotm_net
                     s->stateSent = static_cast<uint32_t>(end);
                     s->stateQueuedWhole = t.complete && s->stateSent == t.total;
                 }
+                if (const uint32_t answered = link.stateAnswered(); answered != s->stateAnsweredSeen)
+                    s->stateAnsweredSeen = answered, s->statePongAt = now;
+                s->statePacer.confirm(s->stateAnsweredSeen, now);
+                if (!s->stateUnpaced && link.statePingsSent() > s->stateAnsweredSeen && now - s->statePongAt > std::chrono::milliseconds(kStatePongWaitMs))
+                {
+                    s->stateUnpaced = true;
+                    log("lobby %s: %s answers no ping behind its state: the rest goes unpaced", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
+                        s->name.c_str());
+                }
                 std::vector<uint8_t> part;
-                while (caughtUp(s->peer) && s->statePacer.next(inputMark(s->sent), Clock::now(), part))
+                while (caughtUp(s->peer))
+                {
+                    if (s->stateUnpaced)   // every part counts as arrived: the window never holds one back
+                        s->statePacer.confirm(0xFFFFFFFFu, now);
+                    if (!s->statePacer.next(link.statePingsSent(), now, part))
+                        break;
                     send(s->peer, proto::kControl, part, true);
+                    s->statePingBytes += part.size();
+                    if (!s->stateUnpaced && s->statePingBytes >= kStatePingBytes && now - s->statePingAt >= std::chrono::milliseconds(kStatePingMs))
+                    {
+                        if (link.statePingsSent() == s->stateAnsweredSeen)   // none waiting: its wait for a pong starts now
+                            s->statePongAt = now;
+                        s->statePacer.inputSent(link.statePing() + 1u, now);
+                        s->statePingBytes = 0, s->statePingAt = now;
+                    }
+                }
+                // parts sent with no ping behind them yet (the window is full, or the last of the state): one now, or they would wait
+                if (!s->stateUnpaced && s->statePingBytes > 0 && now - s->statePingAt >= std::chrono::milliseconds(kStatePingMs))
+                {
+                    if (link.statePingsSent() == s->stateAnsweredSeen)
+                        s->statePongAt = now;
+                    s->statePacer.inputSent(link.statePing() + 1u, now);
+                    s->statePingBytes = 0, s->statePingAt = now;
+                }
                 if (!s->hasState && s->stateQueuedWhole && s->statePacer.done())
                 {
                     s->hasState = true;
@@ -4776,7 +4805,6 @@ namespace wotm_net
                     return;
                 for (size_t q = 0; q < in.acks.size() && q < r->need.size(); ++q)
                     r->need[q] = std::max(r->need[q], in.acks[q]);
-                r->statePacer.confirm(inputMark(r->need), Clock::now());
                 r->lastInput = Clock::now();
                 r->dirty = true;   // ack again (the packet may be a resend because the ack was lost)
             }
@@ -4911,7 +4939,6 @@ namespace wotm_net
                 s.sceneHeld = false;
             for (size_t q = 0; q < in.acks.size() && q < s.need.size(); ++q)
                 s.need[q] = std::max(s.need[q], in.acks[q]);
-            s.statePacer.confirm(inputMark(s.need), arrived);
             if (m->clock.on)   // a proposal: it waits for its frame's seal
             {
                 onProposals(*m, si, in.own);
@@ -5850,8 +5877,6 @@ namespace wotm_net
         send(s.peer, proto::kInputs, proto::encode(out), false);
         s.lastAckOwn = out.ackOwn;
         s.lastSend = Clock::now();
-        if (s.peer.ws)   // its state's pacer times the inputs carrying frames it was not sent before (StatePacer::inputSent ignores the rest)
-            s.statePacer.inputSent(inputMark(s.sent), s.lastSend);
         s.dirty = false;
     }
 

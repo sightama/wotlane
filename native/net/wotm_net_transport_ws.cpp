@@ -75,6 +75,7 @@ namespace wotm_net
 
             uint32_t rttMs() const override { return link_.rttMs(); }
             bool ordered() const override { return true; }
+            void setPingAnswer(int a) override { link_.setPingAnswer(a == 1 ? WsLink::PingAnswer::None : a == 2 ? WsLink::PingAnswer::Newest : WsLink::PingAnswer::Every); }
 
             void close() override { link_.close(); }
 
