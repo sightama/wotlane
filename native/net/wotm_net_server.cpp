@@ -2003,7 +2003,7 @@ namespace wotm_net
     wotm::worldstages::BigMapPlay Server::bigMapNextFight(const Conn &c, const Lobby &l, const std::string &stage, bool watcher) const
     {
         namespace ws = wotm::worldstages;
-        if (!ws::isBigMap(bigMapList_, stage))
+        if (!l.world || !ws::isBigMap(bigMapList_, stage))   // a lobby of its own plays the stock version
             return ws::BigMapPlay::plays;
         // as thinPlayerFor and thinFor will judge it at the fight's first frame, with a copy that can start
         ws::BigMapFacts f;
@@ -3533,6 +3533,7 @@ namespace wotm_net
         for (int ci : l.members)
             if (conns_[static_cast<size_t>(ci)]->watcher)
                 watching.push_back(ci);
+        m->bigMap = bigMapFight(l);
         m->past16 = cfg_.worldBigMapMonsters > 0 && l.world && bigMapFight(l) && m->dropIn && !m->parked && m->clock.on &&
                     std::all_of(m->slots.begin(), m->slots.begin() + humans, [](const Slot &s) { return s.thin; }) &&
                     std::all_of(seated.begin(), seated.end(), knows) && std::all_of(watching.begin(), watching.end(), knows) &&
@@ -3635,6 +3636,8 @@ namespace wotm_net
             env.push_back("WOTM_NETJOIN=1");
         if (m.past16)   // the AIs past slot 16 on the past-16 tables, as the players' MATCH says (past16=1)
             env.push_back("WOTM_PAST16=1");
+        if (m.bigMap)   // the stage's big-map version, as the players' MATCH says (bigmap=1)
+            env.push_back("WOTM_BIGMAP=1");
         if (cfg_.thinStream && cfg_.spectateDelayMs == 0)   // it records its drawing for the thin spectators (none with a spectate delay)
             env.push_back("WOTM_THIN_STREAM=1");
         if (!cfg_.simIso.empty())
@@ -4201,7 +4204,8 @@ namespace wotm_net
         }
     }
 
-    bool Server::bigMapFight(const Lobby &l) const { return wotm::worldstages::isBigMap(bigMapList_, l.stage); }
+    // the big-map list is the world's: a lobby of its own always plays a city's stock version
+    bool Server::bigMapFight(const Lobby &l) const { return l.world && wotm::worldstages::isBigMap(bigMapList_, l.stage); }
     bool Server::copyCanStart() const { return cfg_.simStart || !cfg_.simExe.empty() || copyHost_ >= 0; }
 
     bool Server::thinPlayerFor(const Match &m, const Conn &c, size_t seat, bool midFight, bool bigMap) const
@@ -4503,8 +4507,8 @@ namespace wotm_net
                " mods=" + l.mods + " monsters=" + join(m.monsters, ",") + " names=" + join(names, ",") + " seed=" + std::to_string(m.seed) +
                " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") + (m.parked ? " park=" + std::to_string(m.gamePlayers) : "") +
                (m.clock.on ? " clock=1 rbk=" + std::to_string(cfg_.rollbackDefer) : "") +
-               // a big-map stage: the page loads its 128 MB build and the game arms the big-map gate (WOTM_BIGMAP)
-               (wotm::worldstages::isBigMap(bigMapList_, l.stage) ? " bigmap=1" : "") +
+               // the stage's big-map version (Match::bigMap): the page loads its 128 MB build and the game arms the gate (WOTM_BIGMAP)
+               (m.bigMap ? " bigmap=1" : "") +
                // monsters past 16 (ServerConfig::worldBigMapMonsters): the game forms the fight on the past-16 tables (WOTM_PAST16)
                (m.past16 ? " past16=1" : "") +
                " you=" + std::to_string(seat) +
