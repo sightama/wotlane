@@ -159,7 +159,7 @@ namespace wotm_net::load
                 b.name = o.prefix + std::to_string(group) + "r" + std::to_string(round) + (b.watcher ? "w" : "n") + std::to_string(i);
                 if (!b.lobby.connect(o.host, o.port, 5000))
                     return "can't connect to " + o.host + ":" + std::to_string(o.port);
-                const bool wire = o.world || o.watchers > 0;   // WATCH needs the lobby's wire level
+                const bool wire = o.world || o.watchers > 0 || o.thin || o.ramMb > 0;   // WATCH, thin=1 and ram= need the lobby's wire level
                 b.lobby.sendLine("HELLO " + std::to_string(proto::kProtocol) + " " + o.build + (wire ? " wire=" + std::to_string(proto::kWire) : "") +
                                  (o.thin ? " thin=1" : "") + (o.ramMb > 0 ? " ram=" + std::to_string(o.ramMb) : ""));
                 if (readUntil(b.lobby, "WELCOME", 5000).rfind("WELCOME", 0) != 0)
@@ -225,7 +225,7 @@ namespace wotm_net::load
                 c.bots = proto::seatList(b->match["bots"], std::atoi(b->match["players"].c_str()));
                 c.watch = b->match["watch"] == "1";
                 c.lateJoin = b->match["join"] == "1";
-                c.clock = b->match["clock"] == "1";   // a fight on the server clock: proposals (a thin bot's samples go out only then: sampleDue)
+                c.clock = o.thin && b->match["clock"] == "1";   // thin bots propose on the server clock (their samples go out only then: sampleDue)
                 std::string err;
                 if (!clients.back()->start(c, err))
                     return fail(b->name + ": " + err);
@@ -237,33 +237,38 @@ namespace wotm_net::load
             {
                 const auto t0 = std::chrono::steady_clock::now();
                 const auto end = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(o.seconds));
+                // a joiner says it is ready each 15 frames it moves on, and every 250 ms while it does not, until its takeover
                 std::vector<uint32_t> readyAt(clients.size(), MatchClient::kNoFrame);
-                uint32_t samples = 0;
+                std::vector<std::chrono::steady_clock::time_point> readySaid(clients.size());
+                std::vector<uint32_t> samples(clients.size(), 0u);   // each bot's samples sent (a watcher sends none)
                 while (std::chrono::steady_clock::now() < end)
                 {
                     bool any = false;
+                    const auto now = std::chrono::steady_clock::now();
                     for (size_t i = 0; i < clients.size(); ++i)
                     {
                         MatchClient &c = *clients[i];
                         if (c.status() != MatchClient::Status::Running)
                             return fail(bots[i]->name + ": " + c.message());
-                        if (bots[i]->match["join"] == "1" && c.takeoverFrame() == MatchClient::kNoFrame && c.firstMissing() / 15u != readyAt[i])
-                            c.ready(c.firstMissing()), readyAt[i] = c.firstMissing() / 15u;
+                        if (bots[i]->watcher)
+                            continue;
+                        if (bots[i]->match["join"] == "1" && c.takeoverFrame() == MatchClient::kNoFrame &&
+                            (c.firstMissing() / 15u != readyAt[i] || now - readySaid[i] >= std::chrono::milliseconds(250)))
+                            c.ready(c.firstMissing()), readyAt[i] = c.firstMissing() / 15u, readySaid[i] = now;
                         if (!c.sampleDue())
                             continue;
                         PadState s;
-                        s.buttons = buttonsOf(samples);
+                        s.buttons = buttonsOf(samples[i]++);
                         c.pushSample(s);
                         any = true;
                     }
-                    if (any)
-                        ++samples;
-                    else
+                    if (!any)
                         std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 }
                 std::lock_guard<std::mutex> lk(mu);
                 ++r.matchesStarted;
-                r.frames += static_cast<uint64_t>(samples) * static_cast<uint64_t>(o.bots);
+                for (const uint32_t n : samples)
+                    r.frames += n;
                 for (auto &c : clients)
                     r.rttMs.push_back(c->rttMs());
                 return;
@@ -305,6 +310,17 @@ namespace wotm_net::load
                 if (!bots[i]->watcher)
                     r.rttMs.push_back(clients[i]->rttMs());
         }
+    }
+
+    // why these options cannot run (empty: they can): a lobby holds 8 bots, more is the world's; only a thin bot says it is ready, so a
+    // drop-in needs --thin
+    inline std::string optionsError(const Options &o)
+    {
+        if (!o.world && o.bots > 8)
+            return "--bots past 8 needs --world (a lobby holds 8)";
+        if (o.dropIn && !o.thin)
+            return "--drop-in needs --thin (only a thin bot says it is ready for its takeover)";
+        return {};
     }
 
     // groups play in parallel (one thread each); each plays `rounds` matches, its bots leaving between them

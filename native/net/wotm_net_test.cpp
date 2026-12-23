@@ -14279,6 +14279,21 @@ namespace
         CHECK(readUntil(*members.front(), "WORLD").find(" fighting seats=16/20") != std::string::npos);
     }
 
+    // the load tool refuses what cannot run: more than 8 bots in a lobby, and a drop-in without --thin (only a thin bot says it is ready)
+    TEST(load_options_refuse_a_drop_in_without_thin_and_a_crowded_lobby)
+    {
+        wotm_net::load::Options o;
+        CHECK(wotm_net::load::optionsError(o).empty());
+        o.bots = 9;
+        CHECK(wotm_net::load::optionsError(o).find("--world") != std::string::npos);
+        o.world = true;
+        CHECK(wotm_net::load::optionsError(o).empty());
+        o.dropIn = true;
+        CHECK(wotm_net::load::optionsError(o).find("--thin") != std::string::npos);
+        o.thin = true;
+        CHECK(wotm_net::load::optionsError(o).empty());
+    }
+
     // thin load bots (wotm_net_load --thin --ram 128) fill a big-map world past 16: 16 start the fight, which seats 30
     // (--world-bigmap-seats), and a second run with --drop-in takes seats past 16 in the fight in progress, each saying it is ready
     // until its takeover; the copy is told to draw those seats for them

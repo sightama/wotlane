@@ -21,7 +21,7 @@ namespace
                     "  more when real games that load the stage play beside the bots). --config-file: the game configuration the bots send\n"
                     "  is the first word of this file, which they wait for (a harness writes the one a real game logged); default \"load\".\n"
                     "  --thin: thin players (HELLO thin=1): each sends a pad sample whenever one is due and waits for no frame; --ram <MB> the game RAM\n"
-                    "  its HELLO says (128 plays a big-map world). --drop-in: with --world, a seat in the fight in progress (MATCH join=1) is played,\n"
+                    "  its HELLO says (128 plays a big-map world). --drop-in: with --world and --thin, a seat in the fight in progress (MATCH join=1) is played,\n"
                     "  the bot saying it is ready until its takeover, instead of leaving for a fresh fight. --prefix: the bots' names start with it\n"
                     "  (default L; two runs into one world need different ones).\n"
                     "  Prints one summary line: matches played and failed, and the frame wait and round trip percentiles. Exit 0 when\n"
@@ -73,9 +73,9 @@ int main(int argc, char **argv)
         else
             return usage();
     }
-    if (!o.world && o.bots > 8)   // a lobby holds 8 (wotm_net::Server::kMaxLobbyPlayers); more is the world's
+    if (const std::string why = wotm_net::load::optionsError(o); !why.empty())
     {
-        std::fprintf(stderr, "wotm_net_load: --bots past 8 needs --world (a lobby holds 8)\n");
+        std::fprintf(stderr, "wotm_net_load: %s\n", why.c_str());
         return 2;
     }
     if (o.world)
