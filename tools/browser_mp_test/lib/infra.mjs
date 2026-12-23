@@ -181,6 +181,10 @@ export function refuseUnsafeLaunch(engine, opts) {
     throw new Error(`refusing to start the installed Chrome or Brave (${opts.channel ?? opts.executablePath}): it can take the focus while Lane is ` +
       'at the Mac (Lane\'s rule: headless, no windows, mouse or focus). Use --browser firefox (Playwright\'s Firefox, on the real graphics ' +
       'card) or --browser chromium (Playwright\'s Chromium, which draws in software); set WOTM_LANE_AWAY=1 only when Lane is away');
+  if (opts.executablePath)
+    throw new Error(`refusing to start a browser outside Playwright's own (${engine}: ${opts.executablePath}): it can take the focus while ` +
+      'Lane is at the Mac (Lane\'s rule: headless, no windows, mouse or focus). Leave out executablePath so Playwright starts its own ' +
+      'headless build; set WOTM_LANE_AWAY=1 only when Lane is away');
   if (opts.headless === false)
     throw new Error(`refusing to open a visible browser window (${engine}): it takes the screen and the focus while Lane is at the Mac ` +
       '(Lane\'s rule: headless, no windows, mouse or focus). Run headless (leave out --headed); set WOTM_LANE_AWAY=1 only when Lane is away');
