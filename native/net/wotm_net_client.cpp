@@ -137,6 +137,15 @@ namespace wotm_net
             if (!unpacker_.start(unpacking_.data(), unpacking_.size(), proto::kMaxSnapshot, why))
                 return finishUnpack({}, why);
         }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (unpackingGen_ != snapshotGen_)   // started over meanwhile (another donor, a repair): no use finishing this one
+            {
+                unpackingActive_ = false;
+                unpacking_.clear(), unpacking_.shrink_to_fit();
+                return;
+            }
+        }
         switch (unpacker_.step(kUnpackStepBytes))
         {
         case statezip::Unpacker::Step::More:

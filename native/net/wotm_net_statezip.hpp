@@ -43,6 +43,8 @@ namespace wotm_net::statezip
         bool start(const uint8_t *data, size_t n, size_t maxRaw, std::string &why)
         {
             in_ = {data, n, 0}, raw_.clear(), raw_.shrink_to_fit(), at_ = 0, why_.clear();
+            if (n < 4 || (uint32_t(data[0]) | uint32_t(data[1]) << 8 | uint32_t(data[2]) << 16 | uint32_t(data[3]) << 24) != ZSTD_MAGICNUMBER)
+                return fail("not a packed state", why);   // (a skippable frame, any other magic: no state)
             const unsigned long long size = ZSTD_getFrameContentSize(data, n);
             if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN)
                 return fail("not a packed state", why);
@@ -65,11 +67,11 @@ namespace wotm_net::statezip
             const bool moved = in_.pos != inBefore || out.pos != at_;
             at_ = out.pos;
             if (ZSTD_isError(r))
-                return why_ = std::string("a corrupt packed state (") + ZSTD_getErrorName(r) + ")", Step::Failed;
+                return failed(std::string("a corrupt packed state (") + ZSTD_getErrorName(r) + ")");
             if (r == 0)   // the frame ended: all of it, checksum checked
-                return at_ == raw_.size() && in_.pos == in_.size ? Step::Done : (why_ = "a packed state of the wrong size", Step::Failed);
+                return at_ == raw_.size() && in_.pos == in_.size ? Step::Done : failed("a packed state of the wrong size");
             if (!moved)   // all the input was given at the start: a step that takes none and makes none will never end the frame
-                return why_ = "a packed state cut short", Step::Failed;
+                return failed("a packed state cut short");
             return Step::More;
         }
         std::vector<uint8_t> take() { return std::move(raw_); }
@@ -78,6 +80,11 @@ namespace wotm_net::statezip
 
     private:
         bool fail(std::string w, std::string &why) { why_ = w, why = std::move(w); return false; }
+        Step failed(std::string w)   // what it made is let go at once (up to the 16 MB limit)
+        {
+            why_ = std::move(w), raw_.clear(), raw_.shrink_to_fit(), at_ = 0;
+            return Step::Failed;
+        }
         ZSTD_DStream *d_;
         ZSTD_inBuffer in_{};
         std::vector<uint8_t> raw_;

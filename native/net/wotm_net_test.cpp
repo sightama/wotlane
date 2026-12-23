@@ -2417,6 +2417,19 @@ namespace
         const std::vector<uint8_t> notOne = {'W', 'D', 'I', '2', 0, 0, 0, 0};
         why.clear();
         CHECK(unpackAll(notOne, wotm_net::proto::kMaxSnapshot, why).empty() && !why.empty());
+        const std::vector<uint8_t> skippable = {0x50, 0x2A, 0x4D, 0x18, 0, 0, 0, 0};   // a zstd skippable frame: no state in it
+        why.clear();
+        CHECK(unpackAll(skippable, wotm_net::proto::kMaxSnapshot, why).empty() && why == "not a packed state");
+        {
+            wotm_net::statezip::Unpacker failed;   // what a failed unpacking made is let go at once
+            std::vector<uint8_t> corrupt2 = packed;
+            corrupt2[corrupt2.size() / 2] ^= 0x5A;
+            CHECK(failed.start(corrupt2.data(), corrupt2.size(), wotm_net::proto::kMaxSnapshot, why));
+            auto s = wotm_net::statezip::Unpacker::Step::More;
+            while (s == wotm_net::statezip::Unpacker::Step::More)
+                s = failed.step(64 * 1024);
+            CHECK(s == wotm_net::statezip::Unpacker::Step::Failed && failed.madeBytes() == 0);
+        }
         wotm_net::statezip::Unpacker u;   // a size past the limit: refused at the start, nothing made
         why.clear();
         CHECK(!u.start(packed.data(), packed.size(), raw.size() - 1, why) && !why.empty() && u.madeBytes() == 0);
