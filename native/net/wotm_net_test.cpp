@@ -16070,7 +16070,12 @@ namespace
             ClientConfig c = joinerConfig(cfg, watchThin(cfg, w, "Wes"));
             c.watch = true;
             std::string err;
-            CHECK(wes.start(c, err) && wes.waitStarted(5000));
+            const bool wesStarted = wes.start(c, err) && wes.waitStarted(5000);
+            if (!wesStarted)   // #619: what each side said (the server's log alone does not show why the copy left before Wes started)
+                std::fprintf(stderr, "  Wes did not start: status %d, \"%s\" (%s); the copy: status %d, \"%s\", failed %d at frame %u; Ana at frame %u\n",
+                             static_cast<int>(wes.status()), wes.message().c_str(), err.c_str(), static_cast<int>(copy->client.status()),
+                             copy->client.message().c_str(), static_cast<int>(copy->failed.load()), copy->frame.load(), ana->frame.load());
+            CHECK(wesStarted);
             CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
             CHECK(tia.client.start(joinerConfig(cfg, worldMatch(t)), err) && tia.client.waitStarted(5000));
             tia.play(tia.client.firstMissing());
