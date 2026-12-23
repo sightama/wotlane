@@ -4,11 +4,11 @@
 import { writeFileSync } from 'node:fs';
 import { chromiumOptions, loadPlaywright, muted } from './lib/infra.mjs';
 
-const USAGE = `Usage: node tools/browser_mp_test/dustcheck.mjs <chrome|firefox|brave> <page url> [secs] [--log <file>] [--headless]
+const USAGE = `Usage: node tools/browser_mp_test/dustcheck.mjs <firefox|chrome|brave> <page url> [secs] [--log <file>] [--headed]
   page url    a served page (python3 tools/serve_web.py --site <dist> --data <disc folder>), e.g. http://localhost:8080/
   secs        how long to collect after the fight starts (default 40)
   --log       writes the page's whole log there
-  --headless  no window (the browser may then draw with software GL instead of the real GPU)
+  --headed    a visible window (WOTM_LANE_AWAY=1 only); headless Firefox draws on the real GPU, a headless Chrome may use software GL
 Prints the regenerations checked, the worst difference in levels and the texels over 2; exit 1 when a texel is over 2, no
 [dustcheck] line came (the GPU path did not run) or the fight did not start within 180 s.`;
 
@@ -16,9 +16,9 @@ const args = process.argv.slice(2);
 if (args.includes('-h') || args.includes('--help')) { console.log(USAGE); process.exit(0); }
 const li = args.indexOf('--log');
 const logFile = li >= 0 ? args.splice(li, 2)[1] : null;
-const hi = args.indexOf('--headless');
-const headed = hi < 0;
-if (!headed) args.splice(hi, 1);
+const hi = args.indexOf('--headed');
+const headed = hi >= 0;
+if (headed) args.splice(hi, 1);
 const [which, url, secs = '40'] = args;
 if (!['chrome', 'firefox', 'brave'].includes(which) || !url) { console.error(USAGE); process.exit(2); }
 
