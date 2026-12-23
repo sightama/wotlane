@@ -648,8 +648,9 @@ public:
         if (!parseStreamHeader(head.data(), hd)) return log("[snd] LSN %u is not .VPK/.VAG\n", lsn), 0u;
         std::lock_guard<std::mutex> g(m_);
         std::shared_ptr<StreamLoad> load;
+        const StreamName place{lsn, hd.start, hd.perCh, hd.inter, hd.nch};
         for (const auto &l : loads_)   // a stream started again while it loads (a frame run again by a rollback) shares the samples being loaded
-            if (l->lsn == lsn && l->perCh == hd.perCh && l->nch == hd.nch) load = l;
+            if (samePlace(l->place(), place)) load = l;
         if (!load) {
             load = std::make_shared<StreamLoad>();
             load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
@@ -871,6 +872,11 @@ private:
     struct StreamName {
         u32 lsn = 0, start = 0, perCh = 0, inter = 0, nch = 0;
     };
+    // A load is a stream's only when all five values of its place are the same (a state from another player may name the same lsn and
+    // sizes with another start or turn: that is other samples). The one test of it, wherever a load is looked up
+    static bool samePlace(const StreamName &a, const StreamName &b) {
+        return a.lsn == b.lsn && a.start == b.start && a.perCh == b.perCh && a.inter == b.inter && a.nch == b.nch;
+    }
     struct StreamData {
         std::array<rollback::Blob, 2> data;
         std::array<s32, 2> vol{{127, 127}}, pan{{0, 0}};
@@ -888,6 +894,7 @@ private:
     // again (a replayed frame, the next round) finds its samples
     struct StreamLoad {
         u32 lsn = 0, start = 0, perCh = 0, inter = 0, nch = 0;
+        StreamName place() const { return {lsn, start, perCh, inter, nch}; }
         Reader read;
         std::array<std::shared_ptr<std::vector<u8>>, 2> bytes;
         std::array<std::atomic<u32>, 2> filled{};
@@ -901,7 +908,7 @@ private:
     // with the stage's own. Frame locked (online) that is kMusicLoadFrames game frames after it starts; not frame locked (single player, no
     // frame is counted) a delay from its start that the stage's last loads fit in. A desktop build reads at once, as does a voice, a short stream or music whose first read came at once (cached)
     static constexpr size_t kMusicBytes = 2u << 20;
-    static constexpr size_t kMaxNamedLoadBytes = 128u << 20;   // the most the new loads of one restored state may ask for in all
+    static constexpr size_t kMaxNamedLoadBytes = 128u << 20;   // the most the new loads of one restored state may read from the disc in all
     static constexpr int kAtOnceMs = 100;   // a stream's first read faster than this was not a download
     static constexpr u32 kFadeSamples = 2400;   // 50 ms: the fade-in of music whose samples came late
     static constexpr u32 kMusicLoadFrames = 30;
@@ -1394,6 +1401,14 @@ private:
     // The values a stream's load works from, as a header may give them and as a restored state names them (StreamName: it may come from
     // another player's machine): 1 or 2 channels, at most 64 MB of samples in all from within the file's first 64 MB, and channel
     // turns of whole blocks (fillStream divides by them; their pair stays within 32 bits on every build)
+    // The sectors fillStream reads for a stream of that place (from the one holding byte `start` to the one holding its data region's
+    // last byte), and whether its last one is within 32 bits of sectors from its lsn. For a place streamInRange accepts
+    static uint64_t readSectors(const StreamName &n) {
+        const uint64_t pair = uint64_t(n.inter) * n.nch, turns = (uint64_t(n.perCh) + n.inter - 1) / n.inter;
+        const uint64_t total = (turns - 1) * pair + uint64_t(n.nch - 1) * n.inter + (uint64_t(n.perCh) - (turns - 1) * n.inter);
+        return (uint64_t(n.start) + total + 2047) / 2048 - n.start / 2048;
+    }
+    static bool placeOnDisc(const StreamName &n) { return uint64_t(n.lsn) + n.start / 2048 + readSectors(n) <= (uint64_t(1) << 32); }
     static bool streamInRange(u32 start, u32 perCh, u32 inter, u32 nch) {
         constexpr u32 kMax = 64u << 20;
         if (nch < 1 || nch > 2 || perCh == 0 || perCh > kMax / nch || start > kMax) return false;
@@ -1953,24 +1968,19 @@ inline void Engine::loadState(rollback::Reader &r) {
                 if (blobs[size_t(2 * s + int(c))]->size() != n.perCh) { r.ok = false; return; }
             continue;
         }
-        if (n.lsn == 0) { r.ok = false; return; }
+        if (n.lsn == 0 || !placeOnDisc(n)) { r.ok = false; return; }
         named.push_back(s);
     }
     // a named stream gets this PC's own load of that place: the one it has (a second restore, a rollback while it loads) or a new one,
     // queued once the state is known good. Its values come with the state: nothing is read here, on the game's thread. The new loads'
     // total is known, and held to kMaxNamedLoadBytes, before any of them is made
-    const auto same = [](const StreamLoad &l, const StreamName &n) {
-        return l.lsn == n.lsn && l.start == n.start && l.perCh == n.perCh && l.inter == n.inter && l.nch == n.nch;
-    };
     std::vector<StreamName> fresh;
-    size_t newBytes = 0;
+    uint64_t newBytes = 0;   // what the new loads will read from the disc (fillStream), never less than what they keep
     for (int s : named) {
         const StreamName &n = names[size_t(s)];
-        if (std::any_of(loads_.begin(), loads_.end(), [&](const auto &l) { return same(*l, n); })) continue;
-        if (std::any_of(fresh.begin(), fresh.end(), [&](const StreamName &f) {
-                return f.lsn == n.lsn && f.start == n.start && f.perCh == n.perCh && f.inter == n.inter && f.nch == n.nch; }))
-            continue;
-        newBytes += size_t(n.perCh) * n.nch;
+        if (std::any_of(loads_.begin(), loads_.end(), [&](const auto &l) { return samePlace(l->place(), n); })) continue;
+        if (std::any_of(fresh.begin(), fresh.end(), [&](const StreamName &f) { return samePlace(f, n); })) continue;
+        newBytes += uint64_t(readSectors(n)) * 2048u;
         if (newBytes > kMaxNamedLoadBytes) { r.ok = false; return; }
         fresh.push_back(n);
     }
@@ -1986,9 +1996,9 @@ inline void Engine::loadState(rollback::Reader &r) {
         const StreamName &n = names[size_t(s)];
         std::shared_ptr<StreamLoad> load;
         for (const auto &l : loads_)
-            if (same(*l, n)) load = l;
+            if (samePlace(l->place(), n)) load = l;
         for (const auto &l : newLoads)
-            if (same(*l, n)) load = l;
+            if (samePlace(l->place(), n)) load = l;
         for (u32 c = 0; c < n.nch; ++c) blobs[size_t(2 * s + int(c))] = load->bytes[c];
     }
     // the banks the snapshot had loaded: the ones loaded now, or the ones the game unloaded since

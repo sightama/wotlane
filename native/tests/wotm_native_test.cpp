@@ -3441,6 +3441,95 @@ namespace
         e.setReader(nullptr);
     }
 
+    // a load is one stream's only when all five values of its place match (lsn, start, perCh, inter, nch): a restored state's name of the
+    // same lsn and sizes but another start (another player's machine) gets a load of its own, and a stream this PC starts later does not
+    // share that one
+    TEST(sound_engine_shares_a_load_only_for_the_same_place_in_all_its_values)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream(6);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 580 || lsn > 584 || sectors * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        CHECK(e.playStream(580, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot saved;
+        st.save(saved, 0);
+        loadOtherStreams(e, 581);
+        rb::Snapshot named = withoutRemadeBlobs(saved);
+        const uint32_t start = 0x30 + 2048;   // the header's start is 0x30: the same lsn and sizes, another place
+        std::memcpy(named.bytes.data() + named.bytes.size() - 24u + 4u, &start, 4);
+        CHECK(st.load(named));
+        rb::Snapshot elsewhere;
+        st.save(elsewhere, 0);
+        CHECK(elsewhere.blobs.size() == 1u && elsewhere.blobs[0]);
+        e.waitStreams();
+        e.stopAll();
+        CHECK(e.playStream(580, 0x400, 0, 1) != 0);   // the header's own place
+        rb::Snapshot own;
+        st.save(own, 0);
+        CHECK(own.blobs.size() == 1u && own.blobs[0] && own.blobs[0].get() != elsewhere.blobs[0].get());
+        e.waitStreams();
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // the new loads of a restored state are held to kMaxNamedLoadBytes by what the loader will read from the disc, not by the samples they
+    // keep (a stereo stream of 128 bytes a channel whose turns are 32 MB reads 32 MB), and a place whose last sector is past 32 bits of
+    // sectors is refused
+    TEST(sound_engine_holds_named_loads_to_what_they_read_and_refuses_a_place_past_the_disc)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> mono = testStream(6);
+        const uint32_t start = 0x800, pair = 0x40, perCh = 4 * (pair / 2);
+        std::vector<uint8_t> stereo(2048 * 2, 0);
+        std::memcpy(stereo.data(), " KPV", 4);
+        const uint32_t fields[5] = {perCh, start, pair, 24000, 2};
+        std::memcpy(stereo.data() + 4, fields, sizeof fields);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn >= 590 && lsn < 595 ? stereo : mono;
+            if (lsn < 590 || lsn > 600 || sectors * 2048u > f.size())
+                return false;
+            std::memcpy(dst, f.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        for (uint32_t lsn = 590; lsn < 595; ++lsn)
+            CHECK(e.playStream(lsn, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot saved;
+        st.save(saved, 0);
+        CHECK(saved.blobs.size() == 10u);
+        loadOtherStreams(e, 596);
+        const rb::Snapshot named = withoutRemadeBlobs(saved);
+        CHECK(st.load(named));   // as they are: a few KB each
+        e.waitStreams();
+        loadOtherStreams(e, 596);
+        // each stereo stream's name and its two blob indices are the piece's last 5 * 28 bytes: lsn, start, perCh, inter, nch
+        rb::Snapshot wide = named;   // turns of 32 MB: each reads 32 MB for 256 bytes of samples, 160 MB in all
+        const uint32_t inter = 32u << 20;
+        for (int k = 0; k < 5; ++k)
+            std::memcpy(wide.bytes.data() + wide.bytes.size() - size_t(5 - k) * 28u + 12u, &inter, 4);
+        CHECK(!st.load(wide));
+        rb::Snapshot far = named;   // the first stream's lsn where its sectors run past 32 bits
+        const uint32_t lsn = 0xFFFFFFFFu;   // its one sector (byte 0x800 on) is lsn + 1: past 32 bits
+        std::memcpy(far.bytes.data() + far.bytes.size() - 5u * 28u, &lsn, 4);
+        CHECK(!st.load(far));
+        e.waitStreams();
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // a joiner whose read of a named stream fails (a disc chunk that never comes) plays it silent to the same end as the donor's
     TEST(sound_engine_named_stream_whose_read_fails_ends_as_the_donors_does)
     {
