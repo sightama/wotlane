@@ -80,7 +80,7 @@ PRESENTATION = (
 NOT_IN_GAME = (
     'native/fmvplay.cpp', 'native/monview.cpp', 'native/sndplay.cpp', 'native/sndgolden.cpp', 'native/viewer.cpp', 'native/tests', 'native/assets',
     'native/build.bat', 'native/wotm.ico', 'native/wotm.rc',
-    'native/net/wotm_net_test.cpp', 'native/net/wotm_net_probe.cpp', 'native/net/wotm_net_load.cpp', 'native/net/wotm_net_load.hpp',
+    'native/net/wotm_net_test.cpp', 'native/net/wotm_net_probe.cpp', 'native/net/wotm_statezip_bench.cpp', 'native/net/wotm_net_load.cpp', 'native/net/wotm_net_load.hpp',
     'native/net/wotm_lobby.cpp', 'native/net/wotm_lobby_client.cpp', 'native/net/wotm_lobby_client.hpp',
 )
 
@@ -109,7 +109,7 @@ SIMULATION = (
     'native/net/wotm_lockstep.hpp', 'native/net/wotm_modifiers.hpp', 'native/net/wotm_monsters.hpp', 'native/net/wotm_net_client.cpp',
     'native/net/wotm_net_client.hpp', 'native/net/wotm_net_proto.hpp', 'native/net/wotm_net_socket.hpp', 'native/net/wotm_net_transport.hpp',
     'native/net/wotm_net_transport_enet.cpp', 'native/net/wotm_net_transport_web.cpp', 'native/net/wotm_net_transport_ws.cpp',
-    'native/net/wotm_net_ws.hpp', 'native/net/wotm_net_wslink.hpp', 'native/net/wotm_prediction.hpp', 'native/net/wotm_promote.hpp', 'native/net/wotm_repair.hpp', 'native/net/wotm_net_scenezip.hpp',
+    'native/net/wotm_net_ws.hpp', 'native/net/wotm_net_wslink.hpp', 'native/net/wotm_prediction.hpp', 'native/net/wotm_promote.hpp', 'native/net/wotm_repair.hpp', 'native/net/wotm_net_scenezip.hpp', 'native/net/wotm_net_statezip.hpp',
     'native/third_party/zstd',   # the compressor the thin spectators' frames come packed with, linked into wotm_net
     'native/runtime/wotm_ai.inc', 'native/runtime/wotm_arcade.inc', 'native/runtime/wotm_bigfight.inc', 'native/runtime/wotm_bigmap.inc', 'native/runtime/wotm_coop.inc',
     'native/runtime/wotm_creator.inc', 'native/runtime/wotm_custom.inc', 'native/runtime/wotm_dropin.inc', 'native/runtime/wotm_foto.inc', 'native/runtime/wotm_freecam.inc',
