@@ -49,17 +49,42 @@ The release check's 5.6 to 8.5 Mbit/s ran without an area of interest and with f
 Quantized palettes need no wire level (every thin client reads both layouts); coord PR #46 turns them on with the big-map list. A
 smaller area of interest is visible: objects past 800 units vanish.
 
-**Particles as motion, measured and dropped.** A prototype sent each particle RAM range's positions as the residual from the particle's
-last two positions and its velocities from the last one, planar, packed the same way (commit `96e42b21`, `WOTM_THIN_MOTIONPROTO`, kept
-on the local branch `sightama/thin-wire-breakdown`, not merged). Chase seats (5 to 30, 37024 frames): particles 4.87 to 4.27 Mbit/s,
-12% less; encode and decode 0.05 to 0.10 ms median a frame, 0.16 p95; every frame decoded back the same. It is under the 40% a wire
-change must save, so it was not built. The particle part is mostly not positions and velocities: raw it is 147 KB median a frame, of
-which positions and velocities are about 26 KB at 1600 particles (16 and 10 bytes each). The rest is the systems and the other RAM
-ranges their drawing reads, sent as they are.
+**The particle part by range kind** (`WOTM_THIN_FXPARTS`, commit `c315a2f5` on the local branch `sightama/thin-wire-breakdown`, not
+merged; chase seats 5 to 30, 26676 frames; each kind packed alone against its own the frame before; "unchanged": raw bytes equal to that
+seat's frame before; "same as seat 1": equal to seat 1's frame of that instant):
+
+| kind | Mbit/s (mean) | share | raw median KB | unchanged | same as seat 1 |
+|---|---|---|---|---|---|
+| positions | 2.64 | 54% | 26.1 | 23% | 34% |
+| velocities | 1.04 | 21% | 15.8 | 54% | 34% |
+| system fields (from uvI on, 928 bytes a system) | 0.42 | 8% | 40.3 | 9% | 37% |
+| packets (0x400 bytes before pos) | 0.41 | 8% | 44.4 | 4% | 37% |
+| shared tables (textures, matrices, dust inputs) | 0.26 | 5% | 6.1 | 47% | 99% |
+| ages, color tables, previous view matrices, the systems' list and camera | 0.16 | 3% | 9.0 | | |
+
+What is the same for every seat saves nothing per seat (each seat's stream is packed on its own); it only says the server could share
+work.
+
+**Particles as motion, measured and dropped.** A prototype sent each range's positions as the residual from the particle's last two
+positions and its velocities from the last one, planar, packed the same way (`WOTM_THIN_MOTIONPROTO`, `native/wotm_fxmotion.hpp`,
+commits `96e42b21` and `9488ce82` on the same local branch). Predicting only ranges whose particle count matched the frame before
+gave 12% less (4.87 to 4.27 Mbit/s): emitting systems change their count every frame. Predicting each particle the frame before had
+gave 20% less (4.70 to 3.77 Mbit/s, 0.93 Mbit/s a seat); encode 0.05 to 0.12 ms median a frame, decode 0.05 to 0.11; every frame
+decoded back the same. A wire change must save 40% of the particle bytes or about 1.5 Mbit/s a seat, so it was not built.
+
+**Particles the page could work out itself: no.** The only combination that reached the bar on paper was positions as motion, with the
+velocities derived from the positions and the packets rebuilt by the page (about 2.0 Mbit/s, 43%). Read in the code, both fail:
+
+- The drawing uses the game's velocities: a line's tail is the position less its velocity and the wind, through the previous view
+  matrix (`wotm_fx.hpp` `lineVu`, checked against VU1 within 0.05 px); a stretched quad is oriented by its velocity (`forEachQuad`);
+  and `vel.w` is not a velocity at all but the particle's place in its color table (`quadColor`, `lineVu`), which the positions do not
+  hold. A velocity derived from two positions also misses the gravity the game adds after the move.
+- The packet before pos is what each type's `*PacketBuild` writes in the game's `particlePrepDraw` on the copy: per-type headers
+  (wake, arc, sprine), the sprite tables, the wind a line's tail uses. A thin page's game is stopped at the fight, so it has none of it.
+
+So the particle part stays as it is.
 
 ## Open
 
-- The particle part by range kind (systems, positions, velocities, ages, packets, shared tables), how much of each is unchanged since
-  the frame before and how much is the same for every seat: that names the next cut.
-- Palettes as change from the frame before, measured on its own.
+- Palettes as change from the frame before, measured against the quantized palettes (what a big-map world sends since coord #46).
 - A particles-only radius of 800 (monsters and buildings kept to 1500): a screenshot pair on a phone viewport for Lane to judge.
