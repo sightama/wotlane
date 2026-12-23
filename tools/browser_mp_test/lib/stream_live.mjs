@@ -37,7 +37,8 @@ export class PageLog {
 // --shot: a screenshot of the thin spectator's page, which only the join scenario opens. Returns why the run is refused, or '' when it
 // may go on
 export function shotRefusal({ scenario, shot }) {
-  if (!shot) return '';
+  if (shot === undefined) return '';
+  if (!shot) return '--shot needs a .png path after it';
   if (scenario !== 'join') return `--shot is taken from the thin spectator, which only --check join opens (not ${scenario})`;
   if (!/\.png$/i.test(shot)) return `--shot writes a PNG: give it a .png path (got ${shot})`;
   return '';

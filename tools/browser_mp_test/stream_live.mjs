@@ -57,7 +57,7 @@ if (!['join', 'demote', 'repair', 'repair-twice', 'bots-off', 'seats-full', 'par
 }
 const site = new URL(arg('--url', 'https://playwotm.com/'));
 site.searchParams.set('world', '1');
-const shot = arg('--shot');
+const shot = argv.includes('--shot') ? argv[argv.indexOf('--shot') + 1] ?? '' : undefined;   // given with no path: '' (refused)
 const refusal = lobbyRefusal({ scenario, url: site.href, serverLog, lobby }) || shotRefusal({ scenario, shot });
 if (refusal) {
   console.log(`error: ${refusal}`);
@@ -217,7 +217,7 @@ try {
       mkdirSync(dirname(shot), { recursive: true });
       await spectator.page.screenshot({ path: shot });
       return existsSync(shot) ? '' : 'no file written';
-    })().catch((e) => e.message.split('\n')[0]);
+    })().catch((e) => (e?.message || String(e)).split('\n').find(Boolean) || 'the screenshot failed');
     await sleep(joinAfter * 1000);
     const joinAt = Date.now();
     const joiner = await joinWorld(`J-${tag}`, '1', { query: '&WOTM_STREAMFIRST=1&WOTM_REPAIR=1' });

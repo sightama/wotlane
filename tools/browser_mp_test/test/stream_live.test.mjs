@@ -62,3 +62,8 @@ test('--shot is taken from the thin spectator, so only the join scenario takes o
   assert.match(shotRefusal({ scenario: 'demote', shot: 'out/stock.png' }), /join/);
   assert.match(shotRefusal({ scenario: 'join', shot: 'out/stock.jpg' }), /\.png/);
 });
+
+test('--shot given with no path, or an empty one, is refused (it would end with no picture and pass)', () => {
+  assert.match(shotRefusal({ scenario: 'join', shot: '' }), /path/);
+  assert.match(shotRefusal({ scenario: 'join', shot: '--vm' }), /\.png/);
+});
