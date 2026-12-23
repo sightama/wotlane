@@ -6,14 +6,15 @@ import { mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
-import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
+import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO, softwareRenderer, webglRenderer } from './lib/infra.mjs';
 import { envInit } from './lib/player.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
   --members N          players in the world before the join (1 to 4: the joiner takes a bot's seat among 5 to the world's seats; default 2)
   --firefox K          the last K members in Firefox (the rest in --browser)    --joiner chromium|firefox (default firefox)
   --browser B          the other members' browser: firefox (Playwright's, on the GPU; default), chromium (Playwright's, software GL,
-                       which renders 8 monsters too slowly to keep a fight at 30 frames a second), or chrome or brave (WOTM_LANE_AWAY=1)
+                       which renders 8 monsters too slowly to keep a fight at 30 frames a second), chromium-gpu (Playwright's Chromium
+                       on the graphics card; the run fails if it draws in software), or chrome or brave (WOTM_LANE_AWAY=1)
   --join-after S       seconds of fight before the joiner joins (default 20)    --run-after S  seconds played after its takeover (default 40)
   --joiner-env N=V     a game variable for the joiner only (repeatable; WOTM_FRAMESPIN=<ms> makes its frames slow)
   --member-env N=V     a game variable for every member (repeatable; WOTM_ROLLBACK=2: the members donate with the rollback netcode on)
@@ -102,8 +103,15 @@ try {
   const picks = ['3', '1', '2', '4'];
   // the members join together (their browsers first), so the fight starts with all of them rather than taking the late ones as joiners
   const memberBrowsers = [];
-  for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'));
+  const memberKind = (i) => (i >= members - firefoxMembers ? 'firefox' : v.browser);
+  for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(memberKind(i) === 'firefox' ? 'firefox' : 'chromium'));
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], i === 0 ? [...v['member-env'], ...v['first-member-env']] : v['member-env']))));
+  // which browser and renderer each member drew with, in the log; Chromium asked onto the graphics card must not draw in software
+  const renderers = await Promise.all(players.map((p) => webglRenderer(p.page)));
+  players.forEach((p, i) => {
+    console.log(`${p.name}: ${memberKind(i)}, WebGL renderer ${renderers[i] || '(none)'}`);
+    if (memberKind(i) === 'chromium-gpu') check(`${p.name} (chromium-gpu) draws on the graphics card`, !softwareRenderer(renderers[i]), renderers[i] || 'no WebGL');
+  });
   // the fight starts on its own (--world-wait) and runs a while before the join
   const fight = Date.now() + 600000;
   while (Date.now() < fight && !new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`).test(serverLog())) await sleep(1000);
@@ -185,7 +193,7 @@ try {
   // the server takes out a member that holds the match back (too slow, or in the background): its line says who and why
   const dropped = [...end.matchAll(/lobby WRLD: (\S+) held the match back \(([^)]*)\): taken out/g)].map((m) => `${m[1]} (${m[2]})`);
   check('the server took nobody out of the fight', dropped.length === 0, dropped.join('; '));
-  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), delay: Number(v.delay), browser: v.browser, members, firefoxMembers, joiner: v.joiner, joinAfter,
+  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), delay: Number(v.delay), browser: v.browser, renderers: Object.fromEntries(players.map((p, i) => [p.name, renderers[i]])), members, firefoxMembers, joiner: v.joiner, joinAfter,
     takeover: t?.slice(1), state: state?.slice(1), restored: restored?.slice(1),
     caught: caught?.slice(1), sent, waits, joinS: Math.round((takenAt - joinedAt) / 1000), foughtS: Math.round((joinedAt - ranFrom) / 1000) };
   console.log(JSON.stringify(summary));
