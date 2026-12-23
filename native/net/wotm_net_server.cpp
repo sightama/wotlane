@@ -3367,9 +3367,9 @@ namespace wotm_net
             if (s.gone || !s.peer)
                 continue;
             const uint32_t rtt = rttOf(s.peer);
-            char stats[240];
-            std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f away=%d rb_budget=%u", rtt,
-                          rttHighOf(s.peer), s.rtt.riseLevel(), w.packets, w.packets ? w.gapSumMs / w.packets : 0.0, w.gapMaxMs, w.behindMax,
+            char stats[280];
+            std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u out_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f away=%d rb_budget=%u", rtt,
+                          rttHighOf(s.peer), s.rtt.riseLevel(), w.packets, w.outPackets, w.packets ? w.gapSumMs / w.packets : 0.0, w.gapMaxMs, w.behindMax,
                           w.behindSamples ? w.behindSum / w.behindSamples : 0.0, s.away ? 1 : 0, s.budget);
             std::string clockStats;   // on the clock: how far its game trails the sealed frames (frames), and its proposals' slack
             if (m.clock.on && m.clock.moving && !s.bot)
@@ -4718,10 +4718,13 @@ namespace wotm_net
                 proto::Input in;
                 if (!proto::decode(data, in))
                     return;
+                bool acked = false;
                 for (size_t q = 0; q < in.acks.size() && q < r->need.size(); ++q)
-                    r->need[q] = std::max(r->need[q], in.acks[q]);
+                    if (in.acks[q] > r->need[q])
+                        r->need[q] = in.acks[q], acked = true;
                 r->lastInput = Clock::now();
-                r->dirty = true;   // ack again (the packet may be a resend because the ack was lost)
+                if (acked)   // its acks moved on: the next inputs go at once (one that brings nothing is not answered: see the seats' Input)
+                    r->dirty = true;
             }
             else if (t == proto::Type::Hash && m->started)
             {
@@ -4852,12 +4855,19 @@ namespace wotm_net
             notePlay(*m, s, in.own.states);
             if (!in.own.states.empty())   // its first sample: its game is at the fight and draws
                 s.sceneHeld = false;
+            bool acked = false;   // its acks moved on: what it has now lets the next inputs go at once
             for (size_t q = 0; q < in.acks.size() && q < s.need.size(); ++q)
-                s.need[q] = std::max(s.need[q], in.acks[q]);
+                if (in.acks[q] > s.need[q])
+                    s.need[q] = in.acks[q], acked = true;
+            // A packet that brings nothing (no own input, its acks where they were) is not answered: answering every packet made a
+            // joiner catching up and the server trade them as fast as the line went, each taking the other's for a resend. What is
+            // lost is still repaired: the server resends every 16 ms while a receiver is behind, and a client resends its own
+            // input until it is acknowledged, which is answered (below)
             if (m->clock.on)   // a proposal: it waits for its frame's seal
             {
                 onProposals(*m, si, in.own);
-                s.dirty = true;   // ack it
+                if (!in.own.states.empty() || acked)
+                    s.dirty = true;   // ack it
                 break;
             }
             const uint32_t before = m->inputs.nextMissing(si);
@@ -4870,8 +4880,8 @@ namespace wotm_net
             if (m->inputs.nextMissing(si) != before)
                 for (Slot &o : m->slots)
                     o.dirty = true;
-            else
-                s.dirty = true;   // ack again (the packet may be a resend because the ack was lost)
+            else if (!in.own.states.empty() || acked)
+                s.dirty = true;   // ack again (its own input again: a resend because the ack was lost)
             break;
         }
         case proto::Type::Hash:
@@ -5851,6 +5861,7 @@ namespace wotm_net
             out.runs.push_back(std::move(r));
         }
         send(s.peer, proto::kInputs, proto::encode(out), false);
+        ++s.window.outPackets;
         s.lastAckOwn = out.ackOwn;
         s.lastSend = Clock::now();
         s.dirty = false;

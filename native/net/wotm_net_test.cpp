@@ -15186,6 +15186,61 @@ namespace
         }
     }
 
+    // the largest value of `field` (key=number) on the diag lines naming `player`
+    uint32_t maxDiagField(const std::string &diag, const std::string &player, const std::string &field)
+    {
+        uint32_t most = 0;
+        std::istringstream in(diag);
+        for (std::string line; std::getline(in, line);)
+            if (line.find(" player=" + player + " ") != std::string::npos)
+                if (const size_t at = line.find(" " + field + "="); at != std::string::npos)
+                    most = std::max(most, static_cast<uint32_t>(std::stoul(line.substr(at + field.size() + 2))));
+        return most;
+    }
+
+    // A joiner that waits for its state while the fight runs (its upload takes 4 s here) gets the room's inputs and sends its acks at the
+    // fight's pace, never faster: no packet that brings nothing new is answered with another, which made a waiting joiner and the server
+    // trade packets as fast as the line went (a Windows CI run: 53475 of its packets in one diag window, 226 to 302 from the others).
+    // Counted both ways on the server's diag lines (in_pkts, out_pkts), on ENet and on a WebSocket
+    void checkCatchUpPackets(bool ws)
+    {
+        const fs::path dir = tempDir(ws ? "echows" : "echoenet");
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.diagDir = (dir / "diag").string();
+        cfg.diagEveryMs = 1000;
+        if (ws)
+            cfg.wsPort = freePort();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(4000);   // the joiner waits for its state, the fight running
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        auto bia = std::make_unique<WorldMember>();
+        bia->joiner = true;
+        ClientConfig cc = joinerConfig(cfg, worldMatch(b, worldMatchDue(cfg)));
+        if (ws)
+            cc.host = "ws://127.0.0.1:" + std::to_string(cfg.wsPort) + "/match";
+        std::string err;
+        CHECK(bia->client.start(cc, err) && waitStartedRunning(bia->client, 5000));
+        bia->play();
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // the diag window it waited in is written
+        const std::string diag = readDiagDir(dir / "diag");
+        const uint32_t biaIn = maxDiagField(diag, "Bia", "in_pkts"), anaIn = maxDiagField(diag, "Ana", "in_pkts");
+        const uint32_t biaOut = maxDiagField(diag, "Bia", "out_pkts"), anaOut = maxDiagField(diag, "Ana", "out_pkts");
+        std::printf("  %s: Bia's packets in a diag window at most %u in, %u out; Ana's %u in, %u out\n", ws ? "WebSocket" : "ENet", biaIn, biaOut, anaIn,
+                    anaOut);
+        CHECK(anaIn > 0 && biaIn <= 2u * anaIn + 30u);
+        CHECK(anaOut > 0 && biaOut <= 2u * anaOut + 30u);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+    TEST(catch_up_joiner_and_server_answer_no_packet_with_another_enet) { checkCatchUpPackets(false); }
+    TEST(catch_up_joiner_and_server_answer_no_packet_with_another_websocket) { checkCatchUpPackets(true); }
+
     // ...and one whose first sample comes while a state of a frame before its inputs' start is on its way to another joiner waits for
     // that one to end, then gets one of its own (it cannot run from a frame before its ThinStart)
     TEST(state_at_fight_joiner_does_not_share_an_older_transfer)
