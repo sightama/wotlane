@@ -221,7 +221,8 @@ namespace wotm_net
         // a ping carrying the send time; the pong gives rttMs() (the server measures each browser this way, for the input delay)
         void ping() override
         {
-            const uint64_t now = micros();
+            const uint64_t now = std::max(micros(), lastPingUs_ + 1);   // always rising: each ping's pong names it alone (SendLag)
+            lastPingUs_ = now;
             uint8_t b[8];
             for (int i = 0; i < 8; ++i)
                 b[i] = static_cast<uint8_t>(now >> ((7 - i) * 8));
@@ -239,6 +240,7 @@ namespace wotm_net
         uint32_t rttMs() const { return rttMs_; }
         // how late what this connection already carries is, past its base round trip (from its pings: SendLag)
         uint64_t lateUs() const { return lag_.lateUs(micros()); }
+        uint64_t lagBaseUs() const { return lag_.baseUs(); }   // the base round trip lateUs counts from
         int pingMs() const override { return measured_ ? static_cast<int>(rttMs_) : -1; }
 
         // Sends the WebSocket Close frame and shuts down writing (TCP FIN once flushed), keeping the socket open so pump() drains
@@ -312,6 +314,7 @@ namespace wotm_net
         uint32_t rttMs_ = 0;
         SendLag lag_;   // its pings and pongs: how late what it carries is
         std::deque<uint64_t> pacePings_;   // the send times of the pace pings not answered yet
+        uint64_t lastPingUs_ = 0;   // the last ping's send time (each next one is later)
         bool measured_ = false;
     };
 }

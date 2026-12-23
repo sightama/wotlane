@@ -1,5 +1,5 @@
 // ABOUTME: How late what the server sent on one ordered connection is: each ping that follows the data comes back only after the other
-// ABOUTME: end read what went before it, so a ping still out past the link's base round trip says how long the data waits. Server only.
+// ABOUTME: end read what went before it, so a ping still out past the link's base round trip says how long the data waits (WsLink).
 #pragma once
 
 #include <algorithm>

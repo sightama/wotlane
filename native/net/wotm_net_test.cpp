@@ -56,6 +56,7 @@
 #endif
 #include <limits>
 #include <thread>
+#include <tuple>
 #include <functional>
 #include <string>
 #include <vector>
@@ -14306,6 +14307,7 @@ namespace
         double fps = 0, ageMed = 0, ageP95 = 0, kbit = 0;
         uint32_t delay = 0, lead = 0;
         double otherFps = 0, otherAgeMed = 0, otherAgeP95 = 0;
+        std::vector<double> stretchAgeP95;   // with stretches: each one's frame age p95
     };
 
     double percentile(std::vector<double> v, double q)
@@ -14320,11 +14322,28 @@ namespace
     // the server paces their frames when `pace` (--thin-pace).
     // The copy sends the recorded frames, 30 a second, for every seat followed. Over `seconds` after 5 s: the frames each one draws a
     // second, how old a frame is when it opens (from the copy's send), Tia's input delay and lead, and the bytes she got a second
-    LinkRow thinThroughLink(const RecordedFrames &rec, int kbit, int rttMs, int seconds, bool pace)
+    // `stretchS` > 0: also prints, for each stretch of that many seconds, Tia's frames a second, frame age, and the base round trip and
+    // lateness the server judged her frames by (its diag lines, pace_base_ms and pace_late_ms, every 2 s)
+    LinkRow thinThroughLink(const RecordedFrames &rec, int kbit, int rttMs, int seconds, bool pace, int stretchS = 0)
     {
         using SC = std::chrono::steady_clock;
         CopyStarts starts;
         ServerConfig cfg = thinPlayerConfig(starts);
+        std::mutex diagMu;
+        std::vector<std::tuple<SC::time_point, int, int>> paceDiag;   // (when, base ms, late ms) of Tia's diag lines
+        if (stretchS > 0)
+        {
+            cfg.diagEveryMs = 2000;
+            cfg.logSink = [&](const std::string &line) {
+                TestLog::get().add(line);
+                const size_t b = line.find(" pace_base_ms="), l = line.find(" pace_late_ms=");
+                if (line.find(" player=Tia ") != std::string::npos && b != std::string::npos && l != std::string::npos)
+                {
+                    std::lock_guard<std::mutex> lk(diagMu);
+                    paceDiag.emplace_back(SC::now(), std::atoi(line.c_str() + b + 14), std::atoi(line.c_str() + l + 14));
+                }
+            };
+        }
         cfg.worldStartWaitMs = 600;
         cfg.wsPort = freePort();
         cfg.thinPace = pace;
@@ -14375,7 +14394,7 @@ namespace
         const SC::time_point from = SC::now() + std::chrono::seconds(5), until = from + std::chrono::seconds(seconds);
         struct Seen
         {
-            std::vector<double> ages;
+            std::vector<double> ages, at;   // each frame's age, and when it opened (seconds into the measure)
         } seen[2];
         auto watch = [&](ThinPlayer &pl, Seen &s) {
             uint32_t frame = 0;
@@ -14387,7 +14406,8 @@ namespace
                     const SC::time_point now = SC::now();
                     std::lock_guard<std::mutex> lk(mu);
                     if (now >= from && sentAt.count(frame))
-                        s.ages.push_back(std::chrono::duration<double, std::milli>(now - sentAt.at(frame)).count());
+                        s.ages.push_back(std::chrono::duration<double, std::milli>(now - sentAt.at(frame)).count()),
+                            s.at.push_back(std::chrono::duration<double>(now - from).count());
                 }
                 else
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -14407,6 +14427,26 @@ namespace
         r.delay = tia.client.delay(), r.lead = tia.lead;
         r.otherFps = static_cast<double>(seen[1].ages.size()) / seconds;
         r.otherAgeMed = percentile(seen[1].ages, 0.5), r.otherAgeP95 = percentile(seen[1].ages, 0.95);
+        for (int k = 0; stretchS > 0 && k * stretchS < seconds; ++k)
+        {
+            std::vector<double> ages;
+            for (size_t i = 0; i < seen[0].ages.size(); ++i)
+                if (seen[0].at[i] >= k * stretchS && seen[0].at[i] < (k + 1) * stretchS)
+                    ages.push_back(seen[0].ages[i]);
+            int base = -1, late = 0;
+            {
+                std::lock_guard<std::mutex> lk(diagMu);
+                for (const auto &[when, b, l] : paceDiag)
+                {
+                    const double t = std::chrono::duration<double>(when - from).count();
+                    if (t >= k * stretchS && t < (k + 1) * stretchS)
+                        base = b, late = std::max(late, l);
+                }
+            }
+            std::fprintf(stderr, "    %3d-%3d s: %.1f fps, age %.0f / %.0f ms, base %d ms, late at most %d ms\n", k * stretchS, (k + 1) * stretchS,
+                         static_cast<double>(ages.size()) / stretchS, percentile(ages, 0.5), percentile(ages, 0.95), base, late);
+            r.stretchAgeP95.push_back(percentile(ages, 0.95));
+        }
         return r;
     }
 
@@ -14429,6 +14469,25 @@ namespace
         const LinkRow r = thinThroughLink(rec, 0, 150, 8, true);
         std::fprintf(stderr, "  no limit, 150 ms, paced: %.1f fps, age %.0f / %.0f ms\n", r.fps, r.ageMed, r.ageP95);
         CHECK(r.fps >= 25.0);
+    }
+
+    // A long run (WOTM_THINLINK_LONG=1; a timing test, kept out of CI): 5 Mbit/s at 40 ms and 2 Mbit/s at 150 ms, paced, 60 s each in 10 s
+    // stretches, on WOTM_THINLINK_FRAMES's recorded frames when given (synthetic ones otherwise): the base round trip must not climb on a
+    // link that stays busy, nor the frames' age with it (each stretch's age p95 within 1.5 times the first's, plus 50 ms)
+    TEST(thinlink_long_run_keeps_its_base)
+    {
+        const char *on = std::getenv("WOTM_THINLINK_LONG");
+        if (!on || std::string(on) != "1")
+            return;
+        const char *path = std::getenv("WOTM_THINLINK_FRAMES");
+        const RecordedFrames rec = path && *path ? RecordedFrames(path, 600) : RecordedFrames::synthetic(300, 24 * 1024);
+        for (const auto &[kbit, rtt] : {std::pair{5000, 40}, std::pair{2000, 150}})
+        {
+            std::fprintf(stderr, "  %d Mbit/s, %d ms, paced, 60 s:\n", kbit / 1000, rtt);
+            const LinkRow r = thinThroughLink(rec, kbit, rtt, 60, true, 10);
+            for (double p95 : r.stretchAgeP95)
+                CHECK(p95 <= 1.5 * r.stretchAgeP95.front() + 50.0);
+        }
     }
 
     // The table: a thin player through 8, 5, 3 and 2 Mbit/s at 40 and 150 ms and no limit at 40, 150 and 250 ms, paced and not, with the

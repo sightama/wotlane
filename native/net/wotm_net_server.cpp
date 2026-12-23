@@ -3387,8 +3387,12 @@ namespace wotm_net
                     clockStats += c;
                 }
             }
+            std::string paceStats;   // --thin-pace: the base round trip its frames are judged against, and how late they are now
+            if (cfg_.thinPace && s.thin && s.peer.ws)
+                paceStats = " pace_base_ms=" + std::to_string(s.peer.ws->link->lagBaseUs() / 1000u) + " pace_late_ms=" +
+                            std::to_string(s.peer.ws->link->lateUs() / 1000u);
             diagEvent(l, "player=" + s.name + " slot=" + std::to_string(i) + " transport=" + (s.peer.ws ? "ws" : "enet") + " hz=" +
-                             std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats + clockStats);
+                             std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats + clockStats + paceStats);
         }
         if (Slot *copy = refereeOf(m); copy && copy->peer)   // how the copy keeps up (on another machine: its hop)
         {
