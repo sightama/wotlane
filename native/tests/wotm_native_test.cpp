@@ -957,7 +957,8 @@ namespace
         const std::vector<std::string> want = {"WOTM_MATCH",     "WOTM_PLAYERS", "WOTM_AIVSAI", "WOTM_RATEMIN",    "WOTM_FIXEDSTEP",
                                                "WOTM_SEED",      "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                                "WOTM_SAVEJSON",  "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                               "WOTM_NETBOTS",   "WOTM_NETPARK", "PS2X_NOOP",    "WOTM_SHADOWGUARD"};
+                                               "WOTM_NETBOTS",   "WOTM_NETPARK", "PS2X_NOOP",    "WOTM_SHADOWGUARD",
+                                               "WOTM_BIGMAP"};
         const std::vector<std::string> got(std::begin(wotm_net::confighash::kVars), std::end(wotm_net::confighash::kVars));
         CHECK(got == want);
     }
@@ -14418,6 +14419,8 @@ TEST(bigmap_relocate_tree_moves_the_child_slots_the_ptr_list_leaves_out)
     CHECK(bm::relocateTree(r, img, size, uint32_t(ram.size())) == 0u);   // nothing left in the old range
 }
 
+// The big-map version of a stage only when the match asks for it (WOTM_BIGMAP=1, from MATCH bigmap=1 or the copy's environment):
+// without it every game, 64 or 128 MB, plays the stock stage, whatever its level patch says
 TEST(bigmap_stage_choice_takes_the_level_patch_then_the_test_variables)
 {
     const bm::View env = bm::View::parse("9000", "1500,8000");
@@ -14433,7 +14436,9 @@ TEST(bigmap_stage_choice_takes_the_level_patch_then_the_test_variables)
     info.fogMin = 0.f;
     info.fogMax = 10000.f;
     info.fogMaxVal = 255.f;
-    c = bm::choose(&info, false, env);
+    c = bm::choose(&info, false, env);   // the match did not ask: the stock stage, no gate and none of the patch's view
+    CHECK(!c.wanted && c.view.farClip == 0.f && c.view.fogMax == 0.f);
+    c = bm::choose(&info, true, env);
     CHECK(c.wanted && c.view.farClip == 12000.f && c.view.fogMin == 0.f && c.view.fogMax == 10000.f && c.view.fogMaxVal == 255.f);
     // a patch with a view but no bigMap: no gate (the view applies only under it)
     info.bigMap = false;
@@ -14441,8 +14446,21 @@ TEST(bigmap_stage_choice_takes_the_level_patch_then_the_test_variables)
     // a patch that asks for the big map with no view: the variables' view (a test run's far clip and fog)
     wotm::levelpatch::StageInfo bare;
     bare.bigMap = true;
-    c = bm::choose(&bare, false, env);
+    c = bm::choose(&bare, true, env);
     CHECK(c.wanted && c.view.farClip == 9000.f && c.view.fogMin == 1500.f);
+    CHECK(!bm::choose(&bare, false, env).wanted);
+}
+
+// A level patch that asks for the big map is applied only to a load with the big map on (the match asked and the gate armed);
+// otherwise the stage loads stock, with none of its copies in a 64 MB arena. A patch that asks for nothing applies to every load
+TEST(levelpatch_a_big_map_patch_applies_only_on_a_big_map_load)
+{
+    wotm::levelpatch::StageInfo big;
+    big.bigMap = true;
+    CHECK(!wotm::levelpatch::appliesTo(big, false));
+    CHECK(wotm::levelpatch::appliesTo(big, true));
+    const wotm::levelpatch::StageInfo stock;
+    CHECK(wotm::levelpatch::appliesTo(stock, false) && wotm::levelpatch::appliesTo(stock, true));
 }
 
 TEST(bigmap_rollback_range_holds_every_moved_table_and_the_marker_only_while_on)
