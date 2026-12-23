@@ -7665,7 +7665,7 @@ namespace
         LineSocket b, c, d, e, f;
         CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");   // 4 waiters and Ana: all 5 places
         CHECK(joinWorld(c, cfg.port, "Cai", 5) == "JOINED WRLD");
-        CHECK(joinWorld(d, cfg.port, "Dan", 7) == "JOINED WRLD");
+        CHECK(joinWorld(d, cfg.port, "CPU2", 7) == "JOINED WRLD");   // a bot seat's name: it still counts as a waiter
         CHECK(joinWorld(e, cfg.port, "Eve", 8) == "JOINED WRLD");
         CHECK(joinWorld(f, cfg.port, "Fay", 9).rfind("ERROR world-full ", 0) == 0);
     }
