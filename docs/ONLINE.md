@@ -556,7 +556,11 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. A sound
      stream (the stage's music) the first frame already held travels as its place in that frame, never as its samples: a joiner
      restores the state while its own download of the music goes on (the samples are only what the fight sounds like; the room's
-     hashes cover the game's RAM), and a donor encodes once its own streams are in, so that every donor sends the same bytes. The
+     hashes cover the game's RAM), and a donor encodes once its own streams are in, so that every donor sends the same bytes. It
+     travels packed with zstd (`wotm_net_statezip.hpp`, level 3, a quarter of its size or less): the donor's `MatchClient::sendSnapshot`
+     packs it on the game's encoder thread, the receiver's network thread unpacks it a step at a time between its polls, never on the
+     game's thread, its size held to the raw limit (`proto::kMaxSnapshot`) before anything is made for it, and the server relays and
+     keeps the packed bytes as they are. Every donor packs the same state to the same bytes (one fixed setting of the vendored zstd). The
      server relays only bytes two donors sent alike: a state comes from another player's machine, and the joiner's game would load
      it. When they differ, one more member is asked with them at a new frame and two of three must agree; with nobody left to ask,
      the joiners are refused. A world with a single member takes that member's state alone. A donor that drops, or has not sent
