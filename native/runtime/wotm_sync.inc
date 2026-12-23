@@ -1064,10 +1064,10 @@ namespace wotm_sync
         g_stepBase = g_fixedStep;
         if (const char *e = std::getenv("WOTM_STEP_AT"); e && *e && g_fixedStep == 1)
         {
-            const long at = std::atol(e);
+            const long long at = std::atoll(e);   // (64-bit: a long is 32 bits on Windows, where 0xFFFFFFFF does not fit)
             if (const char *net = std::getenv("WOTM_NET"); net && *net)   // a network match switches at the server's Step only
                 std::fprintf(stderr, "[sync] WOTM_STEP_AT is for offline runs: ignored in a network match\n");
-            else if (at > 0 && at < static_cast<long>(kNoStepSwitch))
+            else if (at > 0 && at < static_cast<long long>(kNoStepSwitch))
                 switchStep(static_cast<uint32_t>(at), 2);
         }
         if (g_fixedStep || g_hashFile || !g_dumpAt.empty())
@@ -1188,9 +1188,11 @@ namespace wotm_sync
         cpuAt = cpu;
     }
 
-    // A network match: the server's Step, taken once. The server picks its frame past every member's delay and rollback window and holds
-    // back the inputs of that frame until the member said StepSeen (Server::switchToHalfRate, stepHold), so no game has run it yet; one
-    // that did anyway would run its frames on another step than the others: the match stops here, rather than desync
+    // A network match: the server's Step, taken once, at the end of each frame (g_index: the frame ending, its step already chosen). The
+    // server picks its frame past every member's delay and the most a rollback window can be, and holds back every input from that frame
+    // less kMaxClockWindow + 1 until the member said StepSeen (Server::switchToHalfRate, stepHold): no game can start the frame before
+    // the switch one before it has the Step. One that ran the switch frame or a later one anyway (the frame ending included) would run
+    // it on another step than the others: the match stops here, rather than desync
     void takeStep()
     {
         if (g_stepFrom != kNoStepSwitch || !g_net)
@@ -1199,7 +1201,7 @@ namespace wotm_sync
         const uint32_t from = g_net->stepFrom(to);
         if (from == wotm_net::MatchClient::kNoFrame || (to != 1u && to != 2u))
             return;
-        if (g_levelLoaded && from <= g_indexTop)
+        if (g_levelLoaded && from <= std::max(g_indexTop, g_index))
             return netFail("the match's switch to 30 Hz came after this game ran its frame (" + std::to_string(from) + "): it cannot go on");
         switchStep(from, to);
     }
