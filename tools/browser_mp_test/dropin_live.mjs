@@ -2,7 +2,7 @@
 // ABOUTME: joins it; passes only when the joiner restored a donor's state and its log says it took its seat over, with no desync.
 // Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser chrome|firefox|chromium]
 //                                                   [--out <folder>] [--server-log <file>]
-//   --browser: chrome (default, the installed one) and firefox (Playwright's) draw on the real GPU, so a joiner can catch up; chromium
+//   --browser: firefox (default, Playwright's) and chrome (the installed one, WOTM_ALLOW_INSTALLED_CHROME=1) draw on the real GPU, so a joiner can catch up; chromium
 //   (Playwright's) draws with SwiftShader
 //   The joiner takes its seat over the classic way ("[dropin] seat N is this player's") or, with stream-first joins (the page's default),
 //   by promoting from the copy's stream ("[dropin] stream-first: promoted"); the server's journal says "takes seat N over" and "runs the
@@ -24,7 +24,7 @@ const tag = Math.random().toString(16).slice(2, 6);
 const out = resolve(arg('--out', '') || mkdtempSync(joinPath(tmpdir(), 'dropin-live-')));
 mkdirSync(out, { recursive: true });
 const pw = await loadPlaywright();
-const [browser] = await launchBrowsers(pw, { n: 3, browser: arg('--browser', 'chrome'), unlockFrames: true });   // headless, muted; chrome: the GPU, so a joiner can catch up
+const [browser] = await launchBrowsers(pw, { n: 3, browser: arg('--browser', 'firefox'), unlockFrames: true });   // headless, muted; firefox: the GPU, so a joiner can catch up
 const pages = [];
 const serverLog = arg('--server-log', '');
 const logOf = (p) => p.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '');

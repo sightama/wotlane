@@ -15,7 +15,7 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder>
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city)
   --join     thin: the page opens with ?thin=1 and only draws the copy's frames; stream: the page's default join (stream-first: it
              draws the copy's frames while its own game catches up hidden, then switches to the game)
-  --browser  chrome (the installed Chrome on its GPU; default), chromium (Playwright's, software GL: a slow drawing device), firefox or
+  --browser  chromium (Playwright's, software GL: a slow drawing device; default), chrome (the installed Chrome on its GPU; WOTM_ALLOW_INSTALLED_CHROME=1), firefox or
              webkit (Playwright's, Safari's engine, in a persistent profile for OPFS)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
   --server   the wotm_server to run (default native/net/build/wotm_server): another commit's, to measure a join rule against
@@ -40,7 +40,7 @@ P1, one headless muted page of the --big site, joins it as --join says and is me
 Prints one summary line and writes --json. Run it under heavy-run; headless and muted.`;
 
 function args() {
-  const o = { site: '', mods: '', join: '', browser: 'chrome', seconds: 90, out: '', json: '', server: '', phone: false, phoneSize: false, bigmapPhone: false, cpuThrottle: 1, deviceMemory: 0 };
+  const o = { site: '', mods: '', join: '', browser: 'chromium', seconds: 90, out: '', json: '', server: '', phone: false, phoneSize: false, bigmapPhone: false, cpuThrottle: 1, deviceMemory: 0 };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };

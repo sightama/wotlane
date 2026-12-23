@@ -8,13 +8,13 @@ repo=$(cd "$here/../.." && pwd)
 usage() {
     cat <<EOF
 usage: sh tools/browser_mp_test/private_clock_ab.sh --site <web_dist> --data <web_data> [--rounds 1] [--secs 60] [--rtt 40,40,1500]
-                                                     [--browser chrome] [--firefox 0] [--software-gl 0]
+                                                     [--browser chromium] [--firefox 0] [--software-gl 0]
                                                      [--server <wotm_server>] [--out <dir>] [--exclusive] [--dry-run]
   A private match of as many players as --rtt has values (the last one the bad link), run as today (lockstep), then with
   --server-clock --private-clock, --rounds times each (off and on in turn). Each run is latency.mjs (muted).
   --site, --data   the web build and the disc files the tabs load (latency.mjs --site/--data)
-  --browser        the tabs' browser, headless as latency.mjs runs it: chrome (default; the real GPU), brave, or chromium (Playwright's,
-                   software GL)
+  --browser        the tabs' browser, headless as latency.mjs runs it: chromium (default; Playwright's, software GL), or chrome or
+                   brave (the real GPU; WOTM_ALLOW_INSTALLED_CHROME=1)
   --firefox K      the last K tabs in Playwright's Firefox (latency.mjs --firefox)
   --software-gl K  the K tabs before those in a headless Chromium drawing with software GL: a slow device (latency.mjs --software-gl)
   --dry-run        print the latency.mjs commands, run nothing
@@ -26,7 +26,7 @@ EOF
 }
 
 site= data= rounds=1 secs=60 rtt=40,40,1500 server=$repo/native/net/build/wotm_server out= exclusive=
-browser=chrome firefox=0 softgl=0 dry=
+browser=chromium firefox=0 softgl=0 dry=
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) usage; exit 0 ;;

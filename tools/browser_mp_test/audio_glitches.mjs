@@ -11,12 +11,12 @@ const USAGE = `usage: node tools/browser_mp_test/audio_glitches.mjs --site DIR [
   --stall MS/EVERY  blocks the page's main thread MS ms every EVERY ms (default 30/250; 0/1 for none): a loaded device
   --match SPEC    direct fight (WOTM_MATCH, default 3,1,1)   --fixed   fixed step 60 Hz, as an online match (default: free-running, as offline)
   --break-worklet   the worklet's module fails to load: the engine must fall back to raylib's audio (opened then, not at startup)
-  --data DIR      game.iso and SCUS_971.97 (default <runtime>/web_data)   --browser chrome|chromium (default chrome)
+  --data DIR      game.iso and SCUS_971.97 (default <runtime>/web_data)   --browser chromium|chrome (default chromium; chrome: WOTM_ALLOW_INSTALLED_CHROME=1)
 Prints one line per run: dropouts counted by the audio thread (the worklet's underruns) or, for a build that still uses raylib's
 ScriptProcessorNode, the callbacks that came later than 1.5 buffers; then the totals per site.`;
 
 function args() {
-  const o = { sites: [], runs: 3, seconds: 40, warmup: 15, stall: [30, 250], match: '3,1,1', fixed: false, breakWorklet: false, data: '', browser: 'chrome' };
+  const o = { sites: [], runs: 3, seconds: 40, warmup: 15, stall: [30, 250], match: '3,1,1', fixed: false, breakWorklet: false, data: '', browser: 'chromium' };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => a[++i];

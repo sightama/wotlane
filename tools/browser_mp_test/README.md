@@ -78,7 +78,9 @@ logs only (the server-side DESYNC and "left the match" checks are local only).
   describes all tabs. CPU: cumulative CPU time of every browser process (`SystemInfo.getProcessInfo`) over the play window; `perf` says
   when the machine itself is the limit (fps under 50 with the browser using over 75% of the cores).
 - Chromium (headless shell, software GL) is the default; `--browser chrome` uses the installed Chrome with the GPU, `--headed` shows the
-  windows. `--isolation browser` starts one browser per player. `--firefox K` makes the last K players of every lobby use Playwright's Firefox
+  windows. The installed Chrome and Brave (any `channel: 'chrome'` or `executablePath` launch) are refused unless
+  `WOTM_ALLOW_INSTALLED_CHROME=1`: a headless one took Lane's focus while Lane was at the Mac (`refuseInstalledChrome` in `lib/infra.mjs`,
+  which `muted()` calls for every Chromium launch). Without it, use `--browser firefox` (the real GPU) or `--browser chromium` (software GL). `--isolation browser` starts one browser per player. `--firefox K` makes the last K players of every lobby use Playwright's Firefox
   (a mixed lobby; needs a build with Firefox support). The lobby gets its own window height (`--lobby-height`; the card is taller than 400 px with 8
   members and scrolls) and the game its own size (`--height`).
 - `PS2X_PAD` scripted pads are not used: the page address doesn't pass `PS2X_PAD` to the game (`web/pageenv.js` allowlist), and the harness drives the keyboard. In the browser build a script's seconds count from the first pad read (`g_ps2PadClock`, `native/runtime/wotm_pad.inc`), because raylib's `GetTime()` is a wall-clock time there.

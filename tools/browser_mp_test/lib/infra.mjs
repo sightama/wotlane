@@ -147,12 +147,29 @@ async function loginCookies(base, password) {
 export const MUTE_ARGS = ['--mute-audio'];
 export const MUTE_PREFS = { 'media.volume_scale': '0.0' };
 
-// `opts` for playwright[engine].launch(), muted: chromium (Chrome and Brave included) and firefox; webkit has no switch for it
+// The installed Chrome (and Brave, Edge or any browser binary of the machine's) took Lane's focus from a headless check while Lane
+// was at the Mac, so the checks start only Playwright's own browsers unless WOTM_ALLOW_INSTALLED_CHROME=1 (Lane away)
+export function refuseInstalledChrome(opts) {
+  const installed = /^(chrome|msedge)/.test(opts.channel ?? '') || !!opts.executablePath;
+  if (installed && process.env.WOTM_ALLOW_INSTALLED_CHROME !== '1')
+    throw new Error(`refusing to start the installed Chrome or Brave (${opts.channel ?? opts.executablePath}): it can take the focus while Lane is ` +
+      'at the Mac (Lane\'s rule: headless, no windows, mouse or focus). Use --browser firefox (Playwright\'s Firefox, on the real graphics ' +
+      'card) or --browser chromium (Playwright\'s Chromium, which draws in software); set WOTM_ALLOW_INSTALLED_CHROME=1 only when Lane is away');
+}
+
+// `opts` for playwright[engine].launch(), muted: chromium (Chrome and Brave included) and firefox; webkit has no switch for it. Every
+// Chromium-family launch goes through here, so this is also where the installed Chrome is refused (refuseInstalledChrome)
 export function muted(engine, opts = {}) {
   if (engine === 'firefox') return { ...opts, firefoxUserPrefs: { ...(opts.firefoxUserPrefs ?? {}), ...MUTE_PREFS } };
-  if (engine === 'chromium') return { ...opts, args: [...(opts.args ?? []), ...MUTE_ARGS] };
+  if (engine === 'chromium') {
+    refuseInstalledChrome(opts);
+    return { ...opts, args: [...(opts.args ?? []), ...MUTE_ARGS] };
+  }
   return opts;
 }
+
+// a --browser name whose pages speak the DevTools protocol (CPU throttling, profiles, thread stacks): the Chromium family
+export const cdpBrowser = (browser) => ['chromium', 'chrome', 'brave'].includes(browser);
 
 // launch options of a Chromium-family browser: Playwright's Chromium (software GL), the installed Chrome or Brave (the real GPU)
 export function chromiumOptions({ browser = 'chromium', headed = false, unlockFrames = false }) {

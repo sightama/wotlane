@@ -8,7 +8,7 @@ import { loadPlaywright, startLocal, startLive, chromiumOptions, firefoxOptions,
 import { sleep } from './lib/player.mjs';
 
 const HELP = `Usage: node tools/browser_mp_test/prefetch_probe.mjs [options]
-  --browser chrome|brave|chromium|firefox   (default chrome)
+  --browser firefox|chromium|chrome|brave   (default firefox; chrome and brave: WOTM_ALLOW_INSTALLED_CHROME=1)
   --mbps N        Chromium family only: throttle the page's network to N Mbit/s down (DevTools network emulation; 0 = none)
   --site <dir>    the web dist (default <repo>/runtime/web_dist)   --data <dir>  the disc (default <repo>/runtime/web_data)
   --fight M,M,S   the direct fight measured (WOTM_MATCH, default 5,7,8: neither the boot's chunks nor a lobby's)
@@ -34,7 +34,7 @@ cache like a real one: a throwaway context's cache lives in memory and drops the
 const args = process.argv.slice(2);
 if (args.includes('-h') || args.includes('--help')) { console.log(HELP); process.exit(0); }
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
-const browserName = opt('browser', 'chrome');
+const browserName = opt('browser', 'firefox');
 const mbps = Number(opt('mbps', '0'));
 const site = opt('site', join(REPO, 'runtime/web_dist'));
 const data = opt('data', join(REPO, 'runtime/web_data'));

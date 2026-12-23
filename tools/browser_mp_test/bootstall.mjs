@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { loadavg } from 'node:os';
-import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
+import { REPO, cdpBrowser, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
 import { sleepWatch } from './lib/sleepclock.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bootstall.mjs --site <web_dist> [options]
@@ -12,7 +12,7 @@ const USAGE = `usage: node tools/browser_mp_test/bootstall.mjs --site <web_dist>
   --boots N       boots (default 20), each a fresh page in the same browser
   --stall S       a boot without a fight frame after S seconds is a stall (default 60)
   --match SPEC    direct fight (default 3,1,1)    --step 1|2   fixed step (default 1)
-  --browser B     chrome (default), firefox or webkit; the threads' stacks in a stall dump need chrome (DevTools protocol)
+  --browser B     firefox (default), chromium, chrome (WOTM_ALLOW_INSTALLED_CHROME=1) or webkit; the threads' stacks in a stall dump need chromium or chrome (DevTools protocol)
   --mobile        a phone held sideways (844 x 390, DPR 3, touch, and in Chrome and WebKit isMobile)
   --throttle K    the page's main thread K times slower (CDP; the game thread is not slowed)
   --env K=V       game environment (repeatable)
@@ -22,7 +22,7 @@ it stopped. A boot during which the machine slept is reported apart, not as a st
 Run it under heavy-run (it starts one browser).`;
 
 function args() {
-  const o = { browser: 'chrome', site: '', data: '', boots: 20, stall: 60, match: '3,1,1', step: 1, mobile: false, throttle: 1, env: {}, out: '' };
+  const o = { browser: 'firefox', site: '', data: '', boots: 20, stall: 60, match: '3,1,1', step: 1, mobile: false, throttle: 1, env: {}, out: '' };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -152,7 +152,7 @@ async function boot(o, n, port, browser) {
     };
     page.on('requestfinished', (r) => finish(r, 'ok'));
     page.on('requestfailed', (r) => finish(r, `failed: ${r.failure()?.errorText ?? '?'}`));
-    if (o.throttle !== 1 && o.browser === 'chrome') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
+    if (o.throttle !== 1 && cdpBrowser(o.browser)) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
     // the page server takes a moment to listen; past the document's first bytes, a load that stops is the stall check's to report
     // (a server that never listens, or any other navigation error, ends the run: that's not the page's stall)
     for (let t = 0; ; t++) {
@@ -187,7 +187,7 @@ async function boot(o, n, port, browser) {
       const pageState = () => within(page.evaluate(() => ({ visibility: document.visibilityState, frames: window.wotmFrames ?? null, status: document.getElementById('status')?.textContent ?? '' })).catch((e) => ({ error: String(e) })),
         3000, () => ({ error: 'no answer in 3 s: the main thread is blocked' }));
       const state = await pageState();
-      const stacks = o.browser === 'chrome' ? await threadStacks(context, page) : [];
+      const stacks = cdpBrowser(o.browser) ? await threadStacks(context, page) : [];
       await sleep(2000);
       const later = await pageState();
       const dump = [`boot ${n}: no fight frame after ${o.stall} s`, `page state: ${JSON.stringify(state)}`, `and 2 s after the stacks: ${JSON.stringify(later)}`,
@@ -216,7 +216,7 @@ async function main() {
   const pw = await loadPlaywright();
   const browser = o.browser === 'firefox' ? await pw.firefox.launch(firefoxOptions({}))
     : o.browser === 'webkit' ? await pw.webkit.launch({ headless: true })
-    : (await launchBrowsers(pw, { n: 1, browser: 'chrome', unlockFrames: true }))[0];
+    : (await launchBrowsers(pw, { n: 1, browser: o.browser, unlockFrames: true }))[0];
   const results = [];
   try {
     for (let n = 1; n <= o.boots; n++) {

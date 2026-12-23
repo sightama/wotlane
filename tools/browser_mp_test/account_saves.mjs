@@ -1,13 +1,13 @@
 // ABOUTME: Optional sign-in check in real browsers, without the game: the accounts service with its dev identity, web/ served as the site
 // ABOUTME: through serve_web.py --api, two muted browser profiles of one account. Sign in, saves sync by themselves, a conflict, sign out, delete.
 // Usage: node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox] [--headed] [--keep-shots <dir>]
-//   headless and muted by default; chrome is the installed Google Chrome, firefox Playwright's Firefox (media.volume_scale 0)
+//   headless and muted by default; chrome is the installed Google Chrome (WOTM_ALLOW_INSTALLED_CHROME=1 only), firefox Playwright's Firefox (media.volume_scale 0)
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
-import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
+import { REPO, freePort, loadPlaywright, muted } from './lib/infra.mjs';
 
 const { values: args } = parseArgs({ options: { browser: { type: 'string', default: 'chromium' }, headed: { type: 'boolean', default: false }, 'keep-shots': { type: 'string' } } });
 if (!['chromium', 'chrome', 'firefox'].includes(args.browser)) { console.error('--browser is chromium, chrome or firefox'); process.exit(2); }
@@ -50,7 +50,7 @@ try {
   const pw = await loadPlaywright();
   const browser = args.browser === 'firefox'
     ? await pw.firefox.launch({ headless: !args.headed, firefoxUserPrefs: { 'media.volume_scale': '0.0' } })
-    : await pw.chromium.launch({ headless: !args.headed, args: ['--mute-audio'], ...(args.browser === 'chrome' ? { channel: 'chrome' } : {}) });
+    : await pw.chromium.launch(muted('chromium', { headless: !args.headed, ...(args.browser === 'chrome' ? { channel: 'chrome' } : {}) }));
   const open = async (name) => {
     const page = await (await browser.newContext({ viewport: { width: 520, height: 900 } })).newPage();
     page.on('pageerror', (e) => pageErrors.push(`${name}: ${e.message}`));

@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox, firefoxPref } from './lib/infra.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/synctest.mjs [options]
-  --browser chrome|chromium|firefox   default chrome (the real one, its GPU)
+  --browser firefox|chromium|chrome   default firefox (Playwright's, the real GPU); chrome: WOTM_ALLOW_INSTALLED_CHROME=1
   --back N        frames back at every frame (WOTM_SYNCTEST, 1 to 15, default 2)
   --match SPEC    direct fight (WOTM_MATCH, default 3,1,1; 8 monsters: 3,1,2,4,5,7,8,9,1)
   --step 1|2      fixed step in fields (WOTM_FIXEDSTEP, default 1 = 60 Hz; 2 = 30 Hz)
@@ -19,7 +19,7 @@ const USAGE = `usage: node tools/browser_mp_test/synctest.mjs [options]
 Exit status 1 when the game logged a mismatch or no check ran.`;
 
 function args() {
-  const o = { browser: 'chrome', back: 2, match: '3,1,1', step: 1, minutes: 3, site: '', data: '', env: {}, prefs: {}, out: '', headed: false };
+  const o = { browser: 'firefox', back: 2, match: '3,1,1', step: 1, minutes: 3, site: '', data: '', env: {}, prefs: {}, out: '', headed: false };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => a[++i];
