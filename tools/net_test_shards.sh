@@ -26,6 +26,7 @@ fi
 
 "$exe" --list ${only:+"$only"} >"$dir/tests.list" || { echo "$exe --list failed" >&2; exit 1; }
 expected=$(grep -c . "$dir/tests.list")
+rm -f "$dir"/test.*.end   # an earlier run's (with more shards, some would stay and mislead)
 pids=
 k=1
 while [ "$k" -le "$n" ]; do
@@ -42,8 +43,10 @@ for pid in $pids; do
     log=$dir/test.$k.log
     echo "shard $k/$n took $(($(cat "$dir/test.$k.end" 2>/dev/null || date +%s) - start)) s"
     grep -v '^ok ' "$log" | sed "s|^|[shard $k/$n] |"
-    # the last such line (a test may print its own), CR left out (a Windows build ends its lines with CR LF)
-    ran=$(tr -d '\r' <"$log" | sed -n 's/^\([0-9][0-9]*\) test(s) run$/\1/p' | tail -1)
+    # its own summary: the log's last two lines, "<n> test(s) run" then the totals (a test may print such a line of its own earlier, and
+    # a shard that stops after it has no summary); CR left out (a Windows build ends its lines with CR LF)
+    ran=$(tr -d '\r' <"$log" | grep . | tail -2 | sed -n '1s/^\([0-9][0-9]*\) test(s) run$/\1/p')
+    tr -d '\r' <"$log" | grep . | tail -1 | grep -qE '^[0-9]+ checks, [0-9]+ failure\(s\)$' || ran=""
     if [ -z "$ran" ]; then
         # the test it stopped in: the first of its share of the list that its log does not end
         stopped=$("$exe" --list --shard "$k/$n" ${only:+"$only"} | tr -d '\r' | while read -r t; do

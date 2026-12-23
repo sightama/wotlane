@@ -43,10 +43,12 @@ out "$ran checks, 0 failure(s)"
 
 
 class NetTestShards(unittest.TestCase):
-    def run_shards(self, shards, env=None, only=None):
+    def run_shards(self, shards, env=None, only=None, before=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = tmp.name
+        if before:
+            before(Path(d))
         exe = Path(d) / 'fake_test'
         exe.write_text(FAKE, newline='\n')   # LF on any machine: sh reads CR as part of each line
         exe.chmod(0o755)
@@ -110,6 +112,21 @@ class NetTestShards(unittest.TestCase):
         status, out, _ = self.run_shards(2, env={'FAKE_EARLY': '1'})
         self.assertEqual(status, 0, out)
         self.assertIn('7 tests in 2 shards', out)
+
+    def test_a_crash_after_a_stray_tests_run_line_still_names_its_test(self):
+        # a test printed its own "99 test(s) run", then the shard crashed: no summary of its own ends the log, so the test is named
+        status, out, _ = self.run_shards(3, env={'FAKE_EARLY': '1', 'FAKE_CRASH': 't5'})
+        self.assertNotEqual(status, 0)
+        self.assertIn('shard 2/3 printed no result (status 139); it stopped in t5 (log:', out)
+
+    def test_an_earlier_runs_end_files_go_before_the_shards_start(self):
+        # a 4-shard run left test.3.end and test.4.end: a 2-shard run in the same folder must not keep them
+        def leftovers(d):
+            for k in (3, 4):
+                (d / f'test.{k}.end').write_text('1\n')
+        status, out, d = self.run_shards(2, before=leftovers)
+        self.assertEqual(status, 0, out)
+        self.assertEqual(sorted(p.name for p in d.glob('test.*.end')), ['test.1.end', 'test.2.end'])
 
     def test_a_bad_shard_count_is_refused(self):
         for bad in ('0', 'x', '17'):
