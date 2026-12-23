@@ -126,6 +126,34 @@ came from a browser cache, memory or disk; Firefox's requests are not seen). `--
 whole set from the script instead, and reports the storage quota and what `persist()` answers. The local server sends the page with
 `no-store`, so locally every visit downloads the wasm again; `--live` gives the real caching. Muted like every check here.
 
+## A tab left open across a deploy (a web dist before a release)
+
+`node tools/browser_mp_test/world_build_reload.mjs --site <web_dist> --data <runtime>/web_data [--browser firefox]` lays the dist out as
+the live site is (`deploy_web.sh`): its `entry.html` at `/`, sending the browser on to the build under `b/<page id>/`. Two sites:
+- the new one, whose `/` goes to the dist's build, plus a copy at `b/<old page>/` whose `version.json` names another simulation id
+  (a tab left open on the last release);
+- a stale one, whose `/` goes to that old build (the server moved, the site's page not yet).
+
+A local `wotm_server --world` is pinned to the dist's id. The run checks the page's own reload for the world's build refusal (`web/builds.js` `worldBuildReload`):
+- a player and a watcher on the old page come back after one reload, onto `/` and on to the new build, with the same name and choice;
+- every line of the waiting card leads with "The game was updated.", also after its countdown rewrites it;
+- the page's settings are untouched;
+- on the stale site the page reloads once, then the refusal's own sentence stays.
+
+It fails at once when its server or a web server does not come up, and stops them on Ctrl-C or SIGTERM. Headless and muted; run it
+under heavy-run.
+
+## Joining the world
+
+`node tools/browser_mp_test/join_probe.mjs --browser chromium|firefox --runs N` times a first visitor's join of a local world with a
+fight in progress, behind one throttled line (`--help`): each mark from the navigation to the first stream frame and the promotion,
+the bytes over the line by each, and the worst frame gaps (the visitor's on the stream and on its own game, the keeping member's over
+the visit). `node tools/browser_mp_test/state_at_fight_ab.mjs` runs it with `wotm_server --state-at-fight` off and on, in turn, in
+Firefox and Chromium, and decides from the visits whether the flag goes on, by a rule it prints and writes to `rule.txt` before the
+first run (`lib/ab_stats.mjs`, tested in `test/ab_stats.test.mjs`). It is a timing measurement: run it alone through
+`heavy-run --exclusive`. It refuses to start while the Teamfight Tactics client or `gaming_mode.sh` runs, and `--dry-run` checks
+the guards and what the runs need, and runs the report on made-up visits (which keep the flag off: the decision fails closed on anything that is not a whole measurement), with no browser.
+
 ## Fight screenshot (a web dist before a deploy)
 
 `node tools/browser_mp_test/fightshot.mjs chromium|chrome|firefox|brave <page url> <png> [secs] [--log <file>]` opens an AI vs AI fight

@@ -8,6 +8,7 @@
 #include "wotm_monsters.hpp"
 #include "wotm_net_clock.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_rttgate.hpp"
 #include "wotm_net_pacewatch.hpp"
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
@@ -187,6 +188,9 @@ namespace wotm_net
         // joiner, a demoted member) stay and run it once they say so, and only the seats that have no game (thin players) go with it
         bool copyStallKeepsSeats = false;
         int copyLostMs = 20000;
+        // --state-at-fight: a stream-first joiner's state is asked once its game is at the fight (its first sample), not when it joins:
+        // the state does not share the joiner's line with the stage's load, and its game catches up from a fresher frame
+        bool stateAtFight = false;
         // --copy-restart: when the copy leaves a world fight and another can start (a copy host connected, or a local copy), the server
         // starts one at once from a member's state (Server::kCopyRestarts times a fight at most), and the thin seats (spectators and
         // players) wait for its drawing for copyLostMs from the first copy leaving; past that they go
@@ -209,8 +213,8 @@ namespace wotm_net
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
         bool privateClock = false;
         // on the private clock, how long a member may stay behind the server's frames before it is taken out, in place of clockBehindMs:
-        // a stage reloaded mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART) stops a slow device's game that long, and lockstep
-        // waited for it; a private seat has no bot to take it, so the member behind slows nobody else
+        // a stage reloaded mid-match (REBUILD LEVEL) stops a slow device's game that long, and lockstep waited for it; a private seat has
+        // no bot to take it, so the member behind slows nobody else (its seat repeats its last input until then)
         int clockLoadMs = 20000;
         // --clock-own-start: on the clock each member starts at its own delay (clock::adviseDelay of its own round trip) instead of the
         // farthest member's, and its delay advice waits for its own first second only, not every member's (Server::pace): a far or slow
@@ -222,6 +226,28 @@ namespace wotm_net
         // tests only (--test-drop-promote): ignore Promote so stream-first clients exercise the PromoteRetry -> stayThin fallback
         bool dropPromote = false;
     };
+
+    // ServerConfig::stateAtFight: what a stream-first joiner whose game reached the fight does about its state (Server::askStateAtFight),
+    // given the room's transfer, the first frame its inputs reach (`floor`: its ThinStart) and whether a kept state is still being sent
+    // to someone. Share: the transfer on its way is of a frame it reaches; Kept: the kept state is; Wait: one of an earlier frame ends
+    // first (a kept one in use is not cut off under its takers); Begin: a new transfer, also in place of one on its way that nobody
+    // waits for any more (Transfer::unwanted), which a stream-first join does not share either (Server::attachJoiner)
+    enum class AtFightAsk { Wait, Share, Kept, Begin };
+    struct TransferView
+    {
+        bool active = false, complete = false, cached = false, unwanted = false;
+        uint32_t asked = 0;
+    };
+    inline AtFightAsk atFightAsk(const TransferView &t, uint32_t floor, bool keptInUse)
+    {
+        if (t.active && t.unwanted && !t.complete)
+            return AtFightAsk::Begin;
+        if (t.active)
+            return !t.complete && t.asked >= floor ? AtFightAsk::Share : AtFightAsk::Wait;
+        if (t.cached && t.asked >= floor)
+            return AtFightAsk::Kept;
+        return t.cached && keptInUse ? AtFightAsk::Wait : AtFightAsk::Begin;
+    }
 
     class Server
     {
@@ -360,6 +386,10 @@ namespace wotm_net
             // a thin seat taken mid-fight gets none of the copy's drawing until its first sample: till then its game loads the stage and
             // cannot draw, and the frames would only share its line with that download
             bool sceneHeld = false;
+            // ServerConfig::stateAtFight: a stream-first joiner whose state is asked once its game is at the fight, until it is asked
+            // (askStateAtFight: once per join); stateFloor is its first input frame (its ThinStart), the oldest state it can run from
+            bool asksAtFight = false;
+            uint32_t stateFloor = 0;
             std::string config;              // a watcher's config hash, checked against the fight's once that is known
             // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest
             bool bot = false;
@@ -378,6 +408,8 @@ namespace wotm_net
             // player's seat, still promotable) instead of taken out; demoted again within kRedemoteMs of the last time (demotedAt) it
             // stays on the stream for the rest of the fight (promote stays false)
             bool streamable = false;
+            int helloWire = 0;   // its lobby connection's wire level (HELLO wire=, Conn::wire)
+            bool stepSeen = false;   // it said StepSeen for the match's Step (#124): until then it is held back from the switch frame
             Clock::time_point demotedAt{};
             Clock::time_point promoteStateAt{};   // last accepted Promote{kNoFrame} fresh-state request for this demotion
             unsigned promoteStateRetries = 0;     // Promote{kNoFrame} count for this demotion (capped at kMaxPromoteStateRetries)
@@ -406,6 +438,8 @@ namespace wotm_net
             std::vector<uint32_t> sent;   // per player, the first frame not sent to this client yet
             uint32_t lastAckOwn = 0;
             proto::RttWindow rtt;            // recent round trips (sampled every paceMs)
+            RttGate rttGate;                 // which of them count after a state transfer on its connection (#590)
+            uint64_t pongsSeen = 0;          // its WebSocket's pongs the gate has been told of
             uint32_t advised = 0;            // the delay last sent to this player (Start or Pace)
             uint32_t path = 0;               // the delay its round trips call for, before the rollback cut (advised = path less the cut)
             uint32_t budget = 0;             // rollback: the frames this PC can run past its newest confirmed input (Window; 0: none)
@@ -416,6 +450,7 @@ namespace wotm_net
             struct InputWindow
             {
                 uint32_t packets = 0, behindSamples = 0, behindMax = 0;
+                uint32_t holdBehindMax = 0;   // the most frames the Holdback judged it behind by (holdbackTick)
                 double gapSumMs = 0, gapMaxMs = 0, behindSum = 0;
             } window;
             Clock::time_point lastInput{};
@@ -549,6 +584,11 @@ namespace wotm_net
                 std::vector<PadState> last;                // per seat: its newest sealed input (the history may already be trimmed)
                 std::vector<clock::Slack> slack;           // per seat: how early its proposals come
                 std::vector<clock::Pace> pace;             // per seat: whether its game keeps the sealed frames' pace (its slack counts only then)
+                std::vector<clock::RateWatch> rate;        // per seat: whether its game cannot hold the frame rate (#124)
+                // #124: a private match drops to the game's 30 Hz mode (stepTo fields a frame) from stepFrom, once a member's game cannot
+                // hold 60 (Server::switchToHalfRate); kNoFrame: it has not. Down only, once a match
+                uint32_t stepFrom = 0xFFFFFFFFu;
+                int stepBefore = 0, stepTo = 0;
                 std::vector<clock::DelayAdvice> advice;    // per seat: its delay from its own path and its slack
                 // per seat: since when its inputs (proposed or acknowledged) trail the sealed frames by more than clockBehindMs ({}: not)
                 std::vector<Clock::time_point> behindSince;
@@ -564,6 +604,7 @@ namespace wotm_net
                     proposals[i] = clock::Proposals{};
                     slack[i] = clock::Slack{};
                     pace[i] = clock::Pace{};
+                    rate[i] = clock::RateWatch{};
                     advice[i] = clock::DelayAdvice{};
                     behindSince[i] = {};
                     ranSince[i] = {};
@@ -641,7 +682,7 @@ namespace wotm_net
         void rejoinLobby(int c, const std::vector<std::string> &w);
         // the ERROR line that keeps `name` out of lobby `l` (the owner's removals, a match on, a full lobby, another build), or "";
         // `seats`: the places taken (a JOIN counts the ghosts, whose players are coming back; their REJOIN counts only members)
-        std::string admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats);
+        std::string admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats, int monster = -1);
         // the ERROR line for a name or address the owner removed from lobby `l` (the ban still running), or ""
         std::string banError(Lobby &l, const Conn &c, const std::string &name);
         // drops expired ghosts: an owner's passes the lobby on; a lobby with nobody left closes
@@ -677,8 +718,17 @@ namespace wotm_net
         void resetWorld(Lobby &l);
         std::vector<std::string> worldList_;   // cfg_.worldStages, parsed in start()
         std::vector<std::string> bigMapList_;  // cfg_.bigMapStages, parsed in start()
-        bool bigMapRefused(const Conn &c, const std::string &stage) const;   // a big-map stage this client's game can't load
-        bool anyPlaysBigMaps(const Lobby &l) const;                          // someone in the lobby has a game that loads big maps
+        // The three questions a big-map check asks of a client in lobby `l` (each gathers the facts wotm::worldstages::bigMapPlay judges;
+        // plays when the stage is no big map). Every caller asks exactly one (the table in PR #589):
+        // - the NEXT fight on `stage`: none runs yet, a join restarts it, or the world picks its next city
+        wotm::worldstages::BigMapPlay bigMapNextFight(const Conn &c, const Lobby &l, const std::string &stage, bool watcher) const;
+        // - JOINING the running fight now: the seat it would take (`seat`), or watching it
+        wotm::worldstages::BigMapPlay bigMapJoinFight(const Conn &c, const Lobby &l, bool watcher, int seat) const;
+        // - the seat it HOLDS in fight `m` (the running one, or the one startMatch is making): `seat`, or -1 for its own (only in its lobby)
+        wotm::worldstages::BigMapPlay bigMapHeldSeat(const Conn &c, const Lobby &l, const Match &m, int seat) const;
+        // the ERROR line refusing client `c` big-map `stage` for `why`
+        std::string bigMapRefusalFor(const Conn &c, const Lobby &l, const std::string &stage, wotm::worldstages::BigMapPlay why) const;
+        bool anyPlaysBigMaps(const Lobby &l) const;   // someone in the lobby plays the next fight on a big map
         // the city the world plays instead (big maps), never `leaving` (the city a rotation moves off) when there is another
         std::string worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving = "") const;
         void tickWorld();
@@ -830,6 +880,9 @@ namespace wotm_net
         std::chrono::milliseconds stateCacheLife() const;   // stateCacheMs, cut to half the watcher lag limit
         // the slots and watchers still waiting for the room's state (Transfer), joiners first
         std::vector<Slot *> stateWaiters(Match &m);
+        bool carriesTransfer(const Match &m, size_t slot) const;   // its connection carries the room's state now (either way)
+        bool servesAtFight(const Match &m, const Slot &s) const;
+        void askStateAtFight(Match &m);
         // a watcher more than watchBehindMs of frames behind the newest input (its acks) is dropped; the cache expires
         void tickWatchers(Match &m);
         // out of the match (Reject with `why` when its connection is up, or Desync when `desyncFrame` is given) and, in the world, out of
@@ -866,20 +919,25 @@ namespace wotm_net
         // the copy while it referees: started and not out of the fight (until its game reaches the match the judging waits for it, which
         // ServerConfig::copyBehindMs bounds); it donates once its connection is there. Null otherwise
         Slot *refereeOf(Match &m);
+        const Slot *refereeOf(const Match &m) const;
         // a spectator from this connection only draws (ServerConfig::thinStream): it asked, its build knows it, and the fight has its
         // copy live, no spectate delay and room for one more
-        bool thinFor(const Lobby &l, Match &m, const Conn &c);
+        bool thinFor(const Lobby &l, const Match &m, const Conn &c) const;
         // a member from this connection is a thin player (docs/ONLINE.md "Thin players"): it runs no game and holds its seat by its samples
         // alone, so it sends no hashes and takes no state. It asked to only draw (or, on a big-map stage, `bigMap`, to join on the stream
         // first: its own game could not keep a big map's pace, so it stays on the stream), its build knows thin players, and the fight runs on the
         // server clock with the copy drawing (live, for a fight in progress: `midFight`) and no spectate delay, in a seat the copy draws
         // (proto::kSceneSeats)
-        bool thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight, bool bigMap);
+        bool thinPlayerFor(const Match &m, const Conn &c, size_t seat, bool midFight, bool bigMap) const;
         bool bigMapFight(const Lobby &l) const;   // the lobby's stage is one of --bigmap-stages
         bool copyCanStart() const;   // a copy of a fight can start now: in a process here (--sim-exe, or a test's simStart) or on a connected copy host
         // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too
         // keepGames: the seats whose game runs (a stream-first joiner's, a demoted member's: Slot::promote) stay
         void dropThinPlayers(Match &m, const std::string &why, bool keepGames = false);
+        // the server's copy is out, the referee or one started mid-fight that has not refereed yet (Slot::lateCopy)
+        void dropCopy(Match &m, const std::string &why);
+        // ServerConfig::copyRestart: the copy started again cannot draw (it failed to start); its thin seats go as with no restart
+        void copyNotComingBack(Match &m);
         void refereeLate(Match &m, uint32_t frame);   // ServerConfig::copyStallKeepsSeats: the copy's hash is late
         // the thin spectators' and thin players' frames of the copy's drawing, a part at a time as each one's connection takes them
         void sendScenes(Match &m);
@@ -969,7 +1027,13 @@ namespace wotm_net
         int lobbyByCode(const std::string &code) const;
         int openLobbies() const;
         std::string lobbyLine(int i) const;
-        int seatsOf(const Lobby &l) const { return l.world ? cfg_.maxPlayers : std::min(cfg_.maxPlayers, kMaxLobbyPlayers); }
+        // the places a lobby holds: the world's, or a world fight's seats when it seats past them (--world-bigmap-seats)
+        int seatsOf(const Lobby &l) const
+        {
+            if (!l.world)
+                return std::min(cfg_.maxPlayers, kMaxLobbyPlayers);
+            return l.match ? std::max(cfg_.maxPlayers, static_cast<int>(l.match->slots.size())) : cfg_.maxPlayers;
+        }
 
         void updateCounts();
         // the day's visitor count: a browser's lobby connection is counted, and the journal gets the count every hour and when the UTC day ends
@@ -1012,6 +1076,21 @@ namespace wotm_net
         void sealFrame(Match &m);
         // a member's proposals (Input.own): kept for their frame's seal, each one's slack measured
         void onProposals(Match &m, int si, const proto::InputRun &own);
+        // #124: a private match on the clock at 60 Hz whose members and watchers all know the switch (proto::kWireStepSwitch), not
+        // switched yet
+        bool canSwitchStep(const Match &m) const;
+        // #124: seat `si`'s game cannot hold 60 Hz (clock::RateWatch): the match runs at 30 Hz from a frame far enough ahead that no
+        // member has run it (its delay and rollback window, and kStepLeadMs more), told to every member and watcher (proto::Step)
+        void switchToHalfRate(Match &m, size_t si);
+        static constexpr int kStepLeadMs = 500;
+        // #124: the first frame of inputs not to send to `s` while it has not said StepSeen: it could run the switch frame with none
+        // (a rollback window lets a member run that many frames past its inputs: the most one can be, proto::kMaxClockWindow, since a
+        // window it declared may grow before the server hears of it)
+        static uint32_t stepHold(const Match &m, const Slot &s)
+        {
+            const uint32_t f = m.clock.stepFrom, ahead = 1u + (s.watcher ? 0u : proto::kMaxClockWindow);
+            return f == kNoFrame || s.stepSeen ? kNoFrame : f > ahead ? f - ahead : 0u;
+        }
         // what a member is told it may stop resending (Inputs.ackOwn): its proposals received, or in lockstep its inputs received
         static uint32_t ownAck(const Match &m, size_t slot);
         // the wire level a client needs to join or watch a fight past 16 monsters: kWirePast16, and kWireSeatsPast16 once it seats past 16
@@ -1025,7 +1104,8 @@ namespace wotm_net
         static uint32_t relayEnd(const Match &m, size_t slot, size_t q)
         {
             const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
-            return q != slot || m.clock.on ? have : std::min(have, m.slots[slot].ownFrom);   // on the clock its own seat comes back sealed
+            const uint32_t end = q != slot || m.clock.on ? have : std::min(have, m.slots[slot].ownFrom);   // on the clock its own seat comes back sealed
+            return std::min(end, stepHold(m, m.slots[slot]));
         }
         void checkHashes(Match &m);
         // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left

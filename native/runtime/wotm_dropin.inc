@@ -68,7 +68,7 @@ namespace wotm_dropin
         std::shared_ptr<rb::Snapshot> state;
         double saveMs = 0.0;
     } g_kept;                                // with rollback: the asked frame's, until that frame is final
-    Saved g_pending;                         // a state to send, until every stream's samples are in and the encoder is free
+    Saved g_pending;                         // a state to send, until the encoder is free
     uint32_t g_lastAsk = wotm_net::MatchClient::kNoFrame;   // the ask g_kept is for
     clk::time_point g_restoredAt;
     clk::time_point g_firstFrameAt;
@@ -131,12 +131,12 @@ namespace wotm_dropin
         k.saveMs = ms(t0, clk::now());
     }
 
-    // a state the room wants: encoded and sent on another thread (one at a time) once every stream's samples are in, since a stream's
-    // hash is of all of them and every donor must send the same state. Checked at each boundary, never waited for: in the browser this
-    // is the main thread, which must not block on the sound engine's loader (nor on an encoder that would)
+    // a state the room wants: encoded and sent on another thread (one at a time). A sound stream travels as its place on the disc, never
+    // as its samples (wotm::dropin::encode), so the state does not wait for this PC's loads of them. Checked at each boundary, never
+    // waited for: in the browser this is the main thread, which must not block on an encoder
     void sendPending()
     {
-        if (!g_pending.state || g_encoder.busy || !wotmSoundStreamsLoaded())
+        if (!g_pending.state || g_encoder.busy)
             return;
         if (g_encoder.thread.joinable())
             g_encoder.thread.join();
@@ -210,7 +210,7 @@ namespace wotm_dropin
                 return "co-op: view map";
         for (const wotm::seats::Seat &s : wotm_multi::g_seats)
             if (s.ai > 1u || s.haveAiDamage > 1u)
-                return "seats 5 to 16: AI or player";
+                return "seats 5 to 30: AI or player";
         return {};
     }
 
@@ -246,7 +246,7 @@ namespace wotm_dropin
         refused("split screen: HUD update paused", saved([] { wotm_split4::g_hudPending.on = true; }), "split screen");
         refused("co-op: views", saved([] { wotm_coop::g_views = 9; }), "co-op: views");
         refused("co-op: view map", saved([] { wotm_coop::g_map[2] = -1; }), "co-op: view map");
-        refused("seats 5 to 16", saved([] { wotm_multi::g_seats[3].ai = 2; }), "seats 5 to 16: AI or player");
+        refused("seats 5 to 30", saved([] { wotm_multi::g_seats[3].ai = 2; }), "seats 5 to 30: AI or player");
         refused("lms: fight book count", [&](rb::Snapshot &bad) {   // its count is private: written over the saved bytes (the last field)
             bad = good;
             for (size_t i = 0; i < st.size(); ++i)

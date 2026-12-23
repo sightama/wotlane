@@ -1,4 +1,4 @@
-// ABOUTME: The chase camera of players 5 to 16 (drawing only): pulls the eye toward its monster until no building blocks, and decides what its
+// ABOUTME: The chase camera of players 5 to 30 (drawing only): pulls the eye toward its monster until no building blocks, and decides what its
 // ABOUTME: scene collects (in view or near the monster). Pure; the caller supplies the blocking test (Scene::segmentBlocked); tested in native/tests.
 #pragma once
 
@@ -6,7 +6,8 @@
 
 namespace wotm::chasecam
 {
-constexpr int kSeats = 12;   // seats 5 to 16 have one (k 0 to 11): the game's AI monsters, TheGame::m_monsters[4 + k]
+constexpr int kSeats = 26;   // seats 5 to 30 have one (k 0 to 25): the game's AI monsters, TheGame::m_monsters[4 + k] (past slot 15 on the
+                             // past-16 table: wotm_bigfight.hpp monsterEntryAddr)
 
 // Moves `eye` along the line to `target` (the monster) until `blocked(target, eye)` is false, then `margin` further in. The eye never
 // ends closer than `minDist` (a wall right at the monster leaves the camera there and the building draws transparent, as with the

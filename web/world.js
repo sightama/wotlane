@@ -145,6 +145,33 @@ export function voteLine(view, { touch = false } = {}) {
 export const REJOIN_TRIES = 10;
 // After a failed try to join the world again: whether to try once more. Only while the world is still emptying (world-busy), up to REJOIN_TRIES,
 // and only while the player has done nothing else (the front panel is showing, no lobby, no join under way)
+// `text` led by the line that tells a page reloaded for a game update (front.js reloadForWorldBuild) why it reloaded: on its join, its
+// waiting card and its fight's start, so the player sees it whether the world waits or a fight takes it at once
+export function withUpdateNote(text, updated) {
+  return updated ? `The game was updated.${text ? ` ${text}` : ''}` : text;
+}
+
+// The update note of a page reloaded for a game update, with one clear end: it leads the join's own lines (a world-busy retry keeps it)
+// and the first screen past the join. A fight that takes the player at once shows it once (shown); the waiting card leads every status
+// line with it (card: the countdown rewrites that line every second) until the card goes (cardGone, or the fight's start). The rejoin
+// giving up or a choice of the player's own ends it (end). Past its end every line is plain, a later fight's and a private lobby's included
+export function updateNote() {
+  let on = false, onCard = false;
+  return {
+    get on() { return on; },
+    begin() { on = true; },
+    joining(text) { return withUpdateNote(text, on); },
+    card(text) {
+      onCard = onCard || on;
+      on = false;
+      return withUpdateNote(text, onCard);
+    },
+    cardGone() { onCard = false; },
+    shown(text) { const line = withUpdateNote(text, on); on = false, onCard = false; return line; },
+    end() { on = false, onCard = false; },
+  };
+}
+
 export function retryWorldJoin({ frontHidden, inLobby, entering, tries, error }) {
   if (frontHidden || inLobby || entering || tries >= REJOIN_TRIES) return false;
   return /^world-busy\b/.test(String(error));
@@ -152,12 +179,12 @@ export function retryWorldJoin({ frontHidden, inLobby, entering, tries, error })
 
 const REJOIN_KEY = 'wotlane.worldRejoin';
 const REJOIN_MS = 60000;
-// `who.watch`: the page was watching, and comes back as a watcher
+// `who.watch`: the page was watching, and comes back as a watcher; `who.updated`: it reloaded for a game update (front.js says so)
 export function storeWorldRejoin(storage, who, now) {
-  try { storage?.setItem(REJOIN_KEY, JSON.stringify({ name: who.name, monster: who.monster, watch: !!who.watch, at: now })); } catch { /* storage refused: the player joins by hand */ }
+  try { storage?.setItem(REJOIN_KEY, JSON.stringify({ name: who.name, monster: who.monster, watch: !!who.watch, updated: !!who.updated, at: now })); } catch { /* storage refused: the player joins by hand */ }
 }
 
-// { name, monster, watch } once, or null: none kept, older than a minute, or not in the forms the server takes
+// { name, monster, watch } once (with updated: true after a reload for a game update), or null: none kept, older than a minute, or not in the forms the server takes
 export function takeWorldRejoin(storage, now) {
   let kept = null;
   try {
@@ -166,8 +193,12 @@ export function takeWorldRejoin(storage, now) {
   } catch {
     return null;
   }
-  const ok = kept && now - kept.at < REJOIN_MS && /^[A-Za-z0-9_-]{1,16}$/.test(kept.name) && typeof kept.monster === 'string' && /^[0-9]+$/.test(kept.monster);
-  return ok ? { name: kept.name, monster: kept.monster, watch: kept.watch === true } : null;
+  // a player's monster is a stock one (the world takes no skins); a watcher's is only the picker's, skin and all (Play instead)
+  const monster = kept?.watch === true ? /^[0-9]+(:[a-z_][a-z0-9_]*)?$/ : /^[0-9]+$/;
+  const ok = kept && now - kept.at < REJOIN_MS && /^[A-Za-z0-9_-]{1,16}$/.test(kept.name) && typeof kept.monster === 'string' && monster.test(kept.monster);
+  if (!ok) return null;
+  return kept.updated === true ? { name: kept.name, monster: kept.monster, watch: kept.watch === true, updated: true }
+                               : { name: kept.name, monster: kept.monster, watch: kept.watch === true };
 }
 
 // The server takes a member out of a world fight when its game falls 7 s behind the server's clock, and a joiner that can't catch up

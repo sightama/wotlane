@@ -57,8 +57,10 @@ fi
 # a worktree's .git names the main clone's git folder: mounted read-only at its own path, so git (the version string) works inside
 common=$(cd "$REPO" && git rev-parse --path-format=absolute --git-common-dir)
 case $common in "$REPO"/*) ;; *) mounts="$mounts -v $common:$common:ro" ;; esac
+# the build's parallel jobs, when set (heavy-run sets them): without it the container's ninja uses every CPU of the VM
+jobs=${CMAKE_BUILD_PARALLEL_LEVEL:+-e CMAKE_BUILD_PARALLEL_LEVEL=$CMAKE_BUILD_PARALLEL_LEVEL}
 # shellcheck disable=SC2086
-docker run --rm --platform linux/amd64 $mounts -w "$REPO" "$image" sh -c "
+docker run --rm --platform linux/amd64 $mounts $jobs -w "$REPO" "$image" sh -c "
     set -e
     git config --global --add safe.directory '*'
     [ -f '$rt/$build/build.ninja' ] || $configure

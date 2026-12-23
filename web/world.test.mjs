@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind } from './world.js';
+import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind, withUpdateNote, updateNote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -55,12 +55,118 @@ test('a page sent away by a rotation while watching comes back as a watcher', ()
   assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3', watch: false });
 });
 
+test('a page reloaded for a game update comes back as it was, and knows it was updated', () => {
+  const kept = new Map();
+  const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };
+  storeWorldRejoin(storage, { name: 'Wes', monster: '3', watch: true, updated: true }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Wes', monster: '3', watch: true, updated: true });
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3', watch: false });
+});
+
+test('a watcher with a skin picked comes back as a watcher with it; a player only with a stock monster, as the world takes', () => {
+  const kept = new Map();
+  const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };
+  storeWorldRejoin(storage, { name: 'Wes', monster: '3:gold_2', watch: true, updated: true }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Wes', monster: '3:gold_2', watch: true, updated: true });
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3:gold_2' }, 1000);
+  assert.equal(takeWorldRejoin(storage, 5000), null);
+  storeWorldRejoin(storage, { name: 'Wes', monster: '3:Gold<b>', watch: true }, 1000);
+  assert.equal(takeWorldRejoin(storage, 5000), null);
+});
+
+test('the update line leads what the player sees while joining and when the fight starts, and only after a reload for an update', () => {
+  assert.equal(withUpdateNote('Joining the world', true), 'The game was updated. Joining the world');
+  assert.equal(withUpdateNote('Starting match...', true), 'The game was updated. Starting match...');
+  assert.equal(withUpdateNote('Joining the world', false), 'Joining the world');
+  assert.equal(withUpdateNote('', true), 'The game was updated.');
+});
+
+test('the update note leads the join, then ends at the first screen that shows it, or when the rejoin gives up', () => {
+  const note = updateNote();
+  assert.equal(note.joining('Joining the world'), 'Joining the world');   // no update: nothing added
+  assert.equal(note.shown('Starting match...'), 'Starting match...');
+  note.begin();
+  assert.equal(note.on, true);
+  assert.equal(note.joining('Joining the world'), 'The game was updated. Joining the world');
+  assert.equal(note.joining('Joining the world'), 'The game was updated. Joining the world');   // a world-busy retry: still on
+  assert.equal(note.shown(''), 'The game was updated.');   // the waiting card shows it: done
+  assert.equal(note.on, false);
+  assert.equal(note.shown('Starting match...'), 'Starting match...');   // the fight after it, or a private lobby's: plain
+  note.begin();
+  assert.equal(note.shown('Watching the fight...'), 'The game was updated. Watching the fight...');   // a fight took the player first
+  assert.equal(note.on, false);
+  note.begin();
+  note.end();   // the rejoin gave up (refused again, or the player chose something else)
+  assert.equal(note.on, false);
+  assert.equal(note.joining('Joining the world'), 'Joining the world');
+});
+
+test('the waiting card leads every status line with the update note until the card goes, and no later screen does', () => {
+  const note = updateNote();
+  assert.equal(note.card('The fight starts in 9 s. 1 of 8 seated.'), 'The fight starts in 9 s. 1 of 8 seated.');   // no reload: plain
+  note.begin();
+  assert.equal(note.card('The fight starts in 9 s. 1 of 8 seated.'), 'The game was updated. The fight starts in 9 s. 1 of 8 seated.');
+  assert.equal(note.card('The fight starts in 8 s. 1 of 8 seated.'), 'The game was updated. The fight starts in 8 s. 1 of 8 seated.');   // a tick
+  assert.equal(note.shown('Starting match...'), 'Starting match...');   // the fight after the card: plain, and the card is gone
+  assert.equal(note.card('The fight starts in 30 s. 1 of 8 seated.'), 'The fight starts in 30 s. 1 of 8 seated.');   // the next card
+  note.begin();
+  note.card('The fight starts in 9 s.');
+  note.cardGone();   // the player left the card
+  assert.equal(note.card('The fight starts in 5 s.'), 'The fight starts in 5 s.');
+  assert.equal(note.shown('Starting match...'), 'Starting match...');
+  note.begin();
+  note.card('The fight starts in 9 s.');
+  note.end();   // a choice of the player's own
+  assert.equal(note.card('The fight starts in 5 s.'), 'The fight starts in 5 s.');
+});
+
+test('a reloaded page leads its join, its waiting card and its fight start with the update note, which rejoinWorld ends on giving up', () => {
+  assert.match(front, /say\(note\.joining\('Joining the world'\)\);/);
+  assert.match(front, /say\(note\.joining\('Joining the world as a watcher'\)\);/);
+  // the card's status line, written on the card's arrival and on every WORLD line, goes through the note; leaving the card ends it
+  assert.match(front, /say\(note\.card\(lastWorld \? worldStatusLine\(lastWorld, \{ watching: spectating \}\)/);
+  assert.match(front, /say\(note\.card\(worldStatusLine\(w, \{ watching: spectating \}\)\)\);/);
+  assert.match(front.slice(front.indexOf('function resetWorldCard('), front.indexOf('function showFreeSpecies(')), /note\.cardGone\(\);/);
+  assert.match(front, /leaveFront\(note\.shown\(watch \? 'Watching the fight\.\.\.' : 'Starting match\.\.\.'\)\);/);
+  assert.equal((front.match(/note\.end\(\);/g) ?? []).length, 3);   // both of rejoinWorld's ways out without the world, and endRejoin
+  // a private lobby chosen during a retry's wait (host, join, its rejoin) ends the note before it connects: its lines are plain
+  const enterLobbyText = front.slice(front.indexOf('async function enterLobby('), front.indexOf('function tabStorage('));
+  assert.ok(enterLobbyText.indexOf('if (!world) endRejoin();') >= 0 &&
+    enterLobbyText.indexOf('if (!world) endRejoin();') < enterLobbyText.indexOf('await enter(lobby)'));
+  // ...and so does a typed WRLD code: every choice of the player's own stops the automatic rejoin (no try after a failed choice)
+  assert.match(front, /if \(join && code === WORLD_CODE\) return byHand\(joinWorld\)\(\);/);
+  // ...and so does Host or Join before any refusal of its own (a code of the wrong form, no name): the rejoin's retry never writes over it
+  assert.match(front, /async function hostOrJoin\(join\) \{\n  if \(entering\) return;\n  endRejoin\(\);/);
+  assert.match(front, /function endRejoin\(\) \{ rejoinAttempt\+\+; note\.end\(\); \}/);
+  // a Join or Watch click of the player's own during a retry's wait ends the automatic rejoin: no further try writes over its
+  // result, and its lines carry no update note
+  assert.match(front, /\$\('joinWorld'\)\.addEventListener\('click', byHand\(joinWorld\)\);/);
+  assert.match(front, /const byHand = \(choose\) => \(\) => \{ endRejoin\(\); return choose\(\); \};/);
+  assert.match(front, /const attempt = \+\+rejoinAttempt;/);
+  assert.match(front, /if \(attempt !== rejoinAttempt \|\| front\.hidden \|\| lobby \|\| entering\) return note\.end\(\);/);
+  // a refusal with no retry ends the note at once, not after the retry's wait (a click meanwhile would show it again)
+  const rejoin = front.slice(front.indexOf('async function rejoinWorld('), front.indexOf('function resetWorldCard('));
+  assert.ok(rejoin.indexOf('return note.end();   // no retry') >= 0 &&
+    rejoin.indexOf('return note.end();   // no retry') < rejoin.indexOf('setTimeout(r, 1500)'));
+  assert.match(front, /settleWorldBuildReload\(tabStorage\(\), pageSim\);/);
+});
+
+test('the world refusing this page\'s build reloads it once onto the current page, from the world\'s join and watch only', () => {
+  // enterLobby's refusal: only for the world (not a private lobby), with the front panel shown (no fight running), the choice kept
+  assert.match(front, /if \(world && !front\.hidden && reloadForWorldBuild\(e\.message, watching\)\) return false;/);
+  assert.match(front, /const watching = spectating;/);
+  assert.match(front, /if \(!worldBuildReload\(tabStorage\(\), message, pageSim\)\) return false;/);
+  assert.match(front, /storeWorldRejoin\(tabStorage\(\), \{ name: myName, monster: myMonster, watch, updated: true \}, Date\.now\(\)\);/);
+  assert.match(front, /location\.replace\(currentPageUrl\(location\)\);/);
+});
+
 test('the front panel has a Watch button that watches the world, and a watcher comes back as one after the rotation', () => {
   assert.match(front, /\$\('watchWorld'\)\.hidden = !worldOn \|\| !world\.watchable;/);
-  assert.match(front, /\$\('watchWorld'\)\.addEventListener\('click', watchWorld\);/);
+  assert.match(front, /\$\('watchWorld'\)\.addEventListener\('click', byHand\(watchWorld\)\);/);
   assert.match(front, /code: await l\.watchWorld\(name\)/);
   assert.match(front, /storeWorldRejoin\(tabStorage\(\), \{ name: myName, monster: myMonster, watch: spectating \}, Date\.now\(\)\);/);
-  assert.match(front, /if \(await \(who\.watch \? watchWorld\(\) : joinWorld\(\)\)\) return;/);
+  assert.match(front, /if \(await \(who\.watch \? watchWorld\(\) : joinWorld\(\)\)\)/);
 });
 
 test('withoutWorld leaves the world out of the open lobbies list', () => {
@@ -84,12 +190,12 @@ test('the world is never remembered as a lobby to come back to', () => {
 });
 
 test('a typed or listed WRLD code takes the world path, not the plain lobby view', () => {
-  assert.match(front, /if \(join && code === WORLD_CODE\) return joinWorld\(\);/);
+  assert.match(front, /if \(join && code === WORLD_CODE\) return byHand\(joinWorld\)\(\);/);
 });
 
 test('the first WORLD line after the join is kept for the card, which shows it as soon as it opens', () => {
-  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) \{\n      say\(worldStatusLine\(w, \{ watching: spectating \}\)\);/);
-  assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld, \{ watching: spectating \}\) : /);
+  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) \{\n      say\(note\.card\(worldStatusLine\(w, \{ watching: spectating \}\)\)\);/);
+  assert.match(front, /say\(note\.card\(lastWorld \? worldStatusLine\(lastWorld, \{ watching: spectating \}\) : /);
 });
 
 test('takenSpecies lists only species four other players already have, never counting your own pick', () => {
