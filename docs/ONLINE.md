@@ -373,7 +373,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   `Promote{kNoFrame}` (its frame looks past the seal), so a newer client against an older server waits out `StateWaitWatch` (25 s) and
   stays on the stream. Level 14 adds monsters past 16 ("Monsters past 16" in "The global world"): `MATCH past16=1`, only in a fight
   whose members and waiting watchers are all at 14. A client below it joins every other fight as before, and keeps a big-map fight
-  at its seats' monsters. Level 15 (`kWireSeatsPast16`, above `kWire`: no client says it while its game holds 16 seats) is for
+  at its seats' monsters. Level 15 (`kWireSeatsPast16`: a game that holds 30 seats, its controllers, pad seats and chase cameras) is for
   seats 17 to 30 ("Seats past 16"). Every per-seat field of the match messages carries up to `proto::kMaxSeats` (30) seats.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
@@ -402,7 +402,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **Seats past 8.** `--players` up to 16 gives the world that many seats (lobbies keep 8, `Server::kMaxLobbyPlayers`). Seats 9 to 16
   are pad AIs of a big fight (`docs/passos/NATIVO.md`, `WOTM_PLAYERS`), so every seat is a monster and every client needs a build
   with 16 controllers and the big-fight tables: the server refuses `--players` past 8 without `--world` and `--world-build`. Humans
-  take seats 1 to 4 first, then 5 to 16; bots past the ten species take the species the fight plays least.
+  take seats 1 to 4 first, then 5 to 16 (to 30 with "Seats past 16"); bots past the ten species take the species the fight plays least.
 - **Monsters past the seats.** `--world-monsters N` (8 to 16, default 8) makes a drop-in world fight `N` monsters: after the seats in
   `MATCH ... monsters=` come `N` minus the seats more, each the stock species the fight plays least (at most four of one,
   `Server::leastUsedSpecies`). At the default 8 nothing is added, whatever `--players` is. They are no seat and nobody's: the game's own
@@ -502,6 +502,20 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   Its page says `ram=128` in the HELLO (its `version.json` names the build), except on a phone, a computer that says it has under 4 GB
   (`navigator.deviceMemory`) or a browser that draws without the graphics card (software rendering: it can't keep a big map's pace).
   Those keep to the 64 MB build, so big maps are refused to them, and the refusal's sentence says why (`web/lobby.js` `bigMapBlock`).
+  A phone's page opened with `?WOTM_BIGMAP_PHONE=1` (off by default, until a real phone shows it holds up) says `ram=128` too, to
+  draw the copy's stream only. The server lets a 30 Hz device (`hz=30` or a phone's User-Agent) onto a big map only where the copy's
+  stream draws it: before a fight, in the world (a lobby of its own has no copy) with the thin stream on, no spectate delay, the server
+  clock for a seat, a copy that can start, and the client asking for the stream (`promote=1`, or `thin=1` to watch); in a fight, where
+  the fight seats it thin (`thinPlayerFor`, `thinFor`) and a copy draws it (live, or restarting). One rule decides it
+  (`wotm::worldstages::bigMapPlay`), asked as one of three questions: the next fight on a stage (`bigMapNextFight`: a waiting world or
+  lobby, a join that restarts the fight, a lobby's stage, the world's next city in the rotation and the vote, the list's `bigmap=1`),
+  joining the running fight now (`bigMapJoinFight`: a drop-in in the seat it would take, a watcher, the watchers waiting as a fight
+  starts) and the seat a fighter holds (`bigMapHeldSeat`: a fight left with no fighter who plays it rotates early; a fight being made
+  moves to a city that is no big map when it would not draw such a fighter, a copy host that left or the clock off). A full or busy
+  world says so first. A refused client gets `bigmap-ram`, which names the stream instead of the RAM when it has the 128 MB game. This holds for a computer measured slow (`hz=30`, `ram=128`) as well, with or without
+  the phone flag. A MATCH that would still have the phone run its own
+  game (no `thin=1`, or `promote=1`) sends the page back to the choice with the same refusal (`phoneOwnGameOnBigMap`).
+  `node tools/browser_mp_test/bigmap_phones.mjs --mods <folder>` checks both ways in an iPhone (WebKit) and an Android phone (Chrome).
   A big-map stage's MATCH carries `bigmap=1`, for which
   the page loads `big/wotm.js` instead of `wotm.js`. Both builds share one simulation id. On a big-map stage the page plays as a thin
   player without `?thin=1`: the server seats a client that asked to join on the stream first (`promote=1`, the page's default) as a
@@ -808,9 +822,11 @@ With `--private-clock` too (`ServerConfig::privateClock`, off by default), a pri
 rule (every member at wire level 6), so one friend's bad link raises only that friend's delay and nobody waits for its inputs. With it
 `--server-clock` needs no copy on the command line (`--sim-exe` or `--copy-secret-file`; `Server::clockArgsError`). What
 differs from a world fight: there is no copy (no referee, no demotion, no repair; a two-member desync ends the match as in lockstep), no
-bot takes a seat, so a member behind the clock is taken out only after `clockLoadMs` (20 s, in place of `clockBehindMs`: a stage
-reloaded mid-match, PLAY AGAIN, REBUILD LEVEL or the pause's RESTART, stops a slow device's game that long, and lockstep waited for it)
-and leaves its seat playing neutral, and a 2-player match seals at 60 Hz. A world (`--world`) on the clock still needs its copy on the
+bot takes a seat, so a member behind the clock is taken out only after `clockLoadMs` (20 s, in place of `clockBehindMs`: REBUILD
+LEVEL loads the stage again mid-match, which stops a slow device's game that long, and lockstep waited for it; PLAY AGAIN does not
+reload) and leaves its seat playing neutral, and a 2-player match seals at 60 Hz. Until then the member's seat repeats its last input
+on every sealed frame: about 25 s for a game that stopped (`clockBehindMs` to fall behind, then `clockLoadMs`), against about 10 s in
+a world fight. A world (`--world`) on the clock still needs its copy on the
 command line.
 
 - **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
@@ -894,7 +910,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   no `join=1` even mid-fight, since it needs no state. A client below level 9, a server without `--thin-stream`, or one with
   `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`. Deploy the
   server before the page: a page at 9 reads the seat in each `ScenePart`, which a server at 8 does not send.
-- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8, Shift + 1 to 8 for seats 9 to 16), and it says so
+- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8, Shift + 1 to 8 for seats 9 to 16, Tab for every seat in turn, the
+  only key for a big-map world's seats 17 to 30), and it says so
   (`SceneSeat`, a seat the fight has); the server tells its copy every seat followed (`SceneSeats`, a mask of 32: `proto::kSceneSeats`). The copy draws seat 1's view always and every followed seat's besides, each `ScenePart`
   naming its seat: seats 2 to 4 from its game views 1 to 3 (the quadrants), each with its own HUD (the hooks keep a followed seat's
   fades, health-icon quads, text and enemy bars apart, moved to the whole screen as that seat's player sees them; from the frame after
@@ -994,7 +1011,11 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   seats it at once, from a frame its delay can reach, as a member outside the quorum. A seat its last holder left starts over for it:
   its frames start alone (none packed against the last holder's). The copy's frames go to a seat taken mid-fight (this join, and a
   stream-first one with `promote=1`) only from its first sample (`Slot::sceneHeld`): until then its game loads the stage and draws
-  nothing, and the frames, 4 to 10 Mbit/s, would share its line with that download.
+  nothing, and the frames, 4 to 10 Mbit/s, would share its line with that download. With `--state-at-fight`
+  (`ServerConfig::stateAtFight`, off by default) the fight's state for a stream-first joiner waits for that first sample too: the
+  4 to 5 MB state stays off its line during the load, and its game catches up from a frame of after the load instead of one of its join.
+  It shares a transfer on its way only when that one's frame is at or past its `ThinStart` (`Slot::stateFloor`); one of an earlier frame
+  ends first, and then it gets its own.
 - **The fight's hashes:** with no member seated that runs the game (bots and thin players only), the copy's hash is the fight's, so a
   joiner that runs the game is checked against it.
 - **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound mixed for it.

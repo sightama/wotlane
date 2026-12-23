@@ -120,7 +120,7 @@ CHECKS = {
     # 1-win target: "vencer" knocks out player 2, dialog 5 opens on both PCs, player 1's X picks PLAY AGAIN; round 2 plays the same on both
     'wins_target': dict(wins=1, extra_env='WOTM_CHEATS=vencer=8', player_env='1:PS2X_PAD=34:0.3:cross|||2:PS2X_PAD=12:0.3:square', secs=60,
                         expect=r'\[dialog\] 5 opened|||round 2 ended'),
-    # REBUILD LEVEL in dialog 5 (down, X): ResetLevel rebuilds the stage without reloading; round 2 plays and ends the same on both
+    # REBUILD LEVEL in dialog 5 (down, X): the stage loads again (Shell::LoadLevelFiles); round 2 plays and ends the same on both
     'rebuild_level': dict(wins=1, extra_env='WOTM_CHEATS=vencer=8', player_env='1:PS2X_PAD=34:0.2:down;35:0.3:cross|||2:PS2X_PAD=12:0.3:square',
                           secs=60, expect=r'\[dialog\] 5 opened|||round 2 ended'),
     # QUIT in dialog 5: on the network the match ends and the game closes on every PC (no second stage load, which would desync)

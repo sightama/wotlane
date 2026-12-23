@@ -5,6 +5,7 @@ import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO, chromiumOptions, launchBrowsers, launchFirefox, loadPlaywright, startLagProxy, startLocal } from './lib/infra.mjs';
+import { browsersToLaunch, tabBrowsers } from './lib/tabs.mjs';
 import { Player, sleep } from './lib/player.mjs';
 import { formLobby, startMatch, waitAll, hasStart, stopped, MONSTER_IDS } from './lib/session.mjs';
 import { latencySummary } from './lib/latency.mjs';
@@ -21,6 +22,8 @@ const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
   --secs 90                seconds of play once every tab has started
   --press-ms 700           mean time between one tab's presses (each a 120 ms tap of Space, the cross button)
   --browser chromium|chrome|brave  --firefox K (the last K tabs use Playwright's Firefox)  --headed  --unlock-frames
+  --software-gl K          the K tabs before the Firefox ones open in a headless Playwright Chromium drawing with software GL (SwiftShader):
+                           a slow device, well under 60 frames a second (local only)
   --site <dir>  --data <dir>  --server <file>   as in run.mjs (defaults: <repo>/runtime/web_dist, <repo>/runtime/web_data,
                                                 native/net/build/wotm_server)
   --env NAME=VALUE         a game environment variable for every tab (repeatable; test only, as run.mjs adds WOTM_PADLOG)
@@ -44,7 +47,7 @@ The game's AI plays every seat (WOTM_AIVSAI=1), so the match runs on its own; li
 the game like any press). Run under caffeinate -dis on a Mac (display sleep freezes tabs).`;
 
 function parseArgs(argv) {
-  const o = { players: 4, rtt: [60], jitter: [15], spikes: [], losses: [], uplinks: [], playerEnv: {}, joinAfter: 0, serverArgs: [], secs: 90, pressMs: 700, browser: 'chromium', firefox: 0, headed: false,
+  const o = { players: 4, rtt: [60], jitter: [15], spikes: [], losses: [], uplinks: [], playerEnv: {}, joinAfter: 0, serverArgs: [], secs: 90, pressMs: 700, browser: 'chromium', firefox: 0, softwareGl: 0, headed: false,
     unlockFrames: false, env: {}, httpMbps: 0, lobbySecs: 0, world: false, clock: false, runtime: join(REPO, 'runtime'), url: '', vm: 'wotlane-server:us-east1-b:heylane-c6002',
     site: join(REPO, 'runtime/web_dist'), data: join(REPO, 'runtime/web_data'), server: join(REPO, 'native/net/build/wotm_server'),
     out: join(REPO, 'runtime/latency', new Date().toISOString().replace(/[:.]/g, '-')) };
@@ -63,6 +66,7 @@ function parseArgs(argv) {
     else if (a === '--press-ms') o.pressMs = Number(v());
     else if (a === '--browser') o.browser = v();
     else if (a === '--firefox') o.firefox = Number(v());
+    else if (a === '--software-gl') o.softwareGl = Number(v());
     else if (a === '--headed') o.headed = true;
     else if (a === '--unlock-frames') o.unlockFrames = true;
     else if (a === '--site') o.site = v();
@@ -82,8 +86,14 @@ function parseArgs(argv) {
     else { console.error(`unknown option ${a}\n${USAGE}`); process.exit(2); }
   }
   if (!(o.players >= 2 && o.players <= 8)) { console.error('--players: 2 to 8'); process.exit(2); }
-  if (o.url && (o.firefox > 0 || o.spikes.length || o.losses.length || o.uplinks.length || o.joinAfter > 0 || o.httpMbps > 0 || o.clock)) {
-    console.error('--url: --firefox, --spike, --loss, --uplink, --join-after, --http-mbps and --clock are local only');
+  try {
+    o.tabs = tabBrowsers({ players: o.players, firefox: o.firefox, softwareGl: o.softwareGl });
+  } catch (e) {
+    console.error(e.message);
+    process.exit(2);
+  }
+  if (o.url && (o.firefox > 0 || o.softwareGl > 0 || o.spikes.length || o.losses.length || o.uplinks.length || o.joinAfter > 0 || o.httpMbps > 0 || o.clock)) {
+    console.error('--url: --firefox, --software-gl, --spike, --loss, --uplink, --join-after, --http-mbps and --clock are local only');
     process.exit(2);
   }
   if (o.joinAfter > 0 && !o.world) { console.error('--join-after needs --world'); process.exit(2); }
@@ -124,7 +134,7 @@ async function main() {
   // a world fight: the server's copy runs it headless (and the clock, with --clock); the countdown leaves every tab time to join
   const rttOf = (i) => o.rtt[Math.min(i, o.rtt.length - 1)];
   const jitterOf = (i) => o.jitter[Math.min(i, o.jitter.length - 1)];
-  let target = null, proxy = null, siteProxy = null, chromium = null, firefox = null;
+  let target = null, proxy = null, siteProxy = null, chromium = null, firefox = null, softwareGl = null;
   const farBrowsers = [], tag = Math.random().toString(16).slice(2, 6);
   const urlOf = [];   // each tab's page
   let far = [];      // live: the players behind a proxy link
@@ -168,13 +178,17 @@ async function main() {
       // one link per tab: link i listens on proxy.ports[i]
       const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: jitterOf(i) }));
       proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, losses: o.losses, uplinks: o.uplinks, logPath: join(o.out, 'proxy.log') });
-      [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
-      firefox = o.firefox > 0 ? await launchFirefox(pw, { headed: o.headed }) : null;
+      const launch = browsersToLaunch(o.tabs);   // only those some tab uses (with every tab in Firefox, no Chromium starts)
+      if (launch.includes('main'))
+        [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
+      firefox = launch.includes('firefox') ? await launchFirefox(pw, { headed: o.headed }) : null;
+      // a slow device: Playwright's Chromium, headless, drawing with SwiftShader (chromiumOptions' default for it, muted as every launch)
+      softwareGl = launch.includes('software-gl') ? await pw.chromium.launch(chromiumOptions({ browser: 'chromium' })) : null;
       for (let i = 0; i < o.players; i++)
         urlOf.push(`http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[i]}&WOTM_AIVSAI=1${o.world ? '&world=1' : ''}`);
     }
     for (let i = 0; i < o.players; i++) {
-      const browser = farBrowsers[i] ?? (i >= o.players - o.firefox ? firefox : chromium);
+      const browser = farBrowsers[i] ?? { main: chromium, firefox, 'software-gl': softwareGl }[o.tabs[i]];
       players.push(await Player.open(browser, { name: o.url ? `P${i + 1}-${tag}` : `P${i + 1}`, index: i, monster: MONSTER_IDS[i], url: urlOf[i], env: { ...o.env, ...(o.playerEnv[i] ?? {}) },
         viewport: { width: 640, height: 900 }, gameViewport: { width: 640, height: 400 } }));
     }
@@ -222,6 +236,7 @@ async function main() {
     }
     await chromium?.close().catch(() => {});
     await firefox?.close().catch(() => {});
+    await softwareGl?.close().catch(() => {});
     for (const b of farBrowsers) await b?.close().catch(() => {});
     proxy?.stop();
     siteProxy?.stop();
