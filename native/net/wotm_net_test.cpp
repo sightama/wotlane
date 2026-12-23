@@ -14685,7 +14685,9 @@ namespace
 
     // A long run (WOTM_THINLINK_LONG=1; a timing test, kept out of CI): 5 Mbit/s at 40 ms and 2 Mbit/s at 150 ms, paced, 3 whole loops of
     // WOTM_THINLINK_FRAMES's recorded frames when given (synthetic ones otherwise), printed by loop and in 10 s stretches: on a link that
-    // stays busy the base round trip must not climb (each loop's within 10 ms of the first's), nor the frames' age with it
+    // stays busy the base round trip must not climb (each loop's within 10 ms of the first's), nor the frames' age with it (each loop's
+    // p95 within 12% of the first's plus 33 ms: the loops measured on the same frames, paced and not, rose at most 6% over the first,
+    // doubled for a loaded machine, and a p95 moves by whole frames, one every 33 ms)
     TEST(thinlink_long_run_keeps_its_base)
     {
         const char *on = std::getenv("WOTM_THINLINK_LONG");
@@ -14700,6 +14702,8 @@ namespace
             CHECK(r.loopAgeP95.size() == 3);
             for (size_t n = 1; n < r.loopBaseMs.size(); ++n)
                 CHECK(r.loopBaseMs[n] <= r.loopBaseMs.front() + 10);
+            for (size_t n = 1; n < r.loopAgeP95.size(); ++n)
+                CHECK(r.loopAgeP95[n] <= 1.12 * r.loopAgeP95.front() + 33.0);
         }
     }
 
