@@ -655,6 +655,7 @@ function stopWatchingLobbies() {
 
 async function hostOrJoin(join) {
   if (entering) return;
+  endRejoin();   // a choice of the player's own, even one refused below (a bad code, no name): the automatic world rejoin stops
   const name = cleanName($('name').value);
   if (!name) return askForName($('name'), say);
   const monster = $('monster').value;   // "<monster>" or "<monster>:<skin id>"

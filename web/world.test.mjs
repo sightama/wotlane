@@ -136,6 +136,8 @@ test('a reloaded page leads its join, its waiting card and its fight start with 
     enterLobbyText.indexOf('if (!world) endRejoin();') < enterLobbyText.indexOf('await enter(lobby)'));
   // ...and so does a typed WRLD code: every choice of the player's own stops the automatic rejoin (no try after a failed choice)
   assert.match(front, /if \(join && code === WORLD_CODE\) return byHand\(joinWorld\)\(\);/);
+  // ...and so does Host or Join before any refusal of its own (a code of the wrong form, no name): the rejoin's retry never writes over it
+  assert.match(front, /async function hostOrJoin\(join\) \{\n  if \(entering\) return;\n  endRejoin\(\);/);
   assert.match(front, /function endRejoin\(\) \{ rejoinAttempt\+\+; note\.end\(\); \}/);
   // a Join or Watch click of the player's own during a retry's wait ends the automatic rejoin: no further try writes over its
   // result, and its lines carry no update note
