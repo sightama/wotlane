@@ -2,7 +2,7 @@
 // ABOUTME: options and Firefox's preferences from lib/infra.mjs. Run: node --test tools/browser_mp_test/test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromiumOptions, firefoxOptions, launchBrowsers, muted, MUTE_ARGS, MUTE_PREFS } from '../lib/infra.mjs';
+import { chromiumOptions, firefoxOptions, launchBrowsers, muted, MUTE_ARGS, MUTE_PREFS, drawsAsAsked, softwareRenderer, webglRenderer } from '../lib/infra.mjs';
 
 // the installed Chrome and Brave, and a visible window, start only with WOTM_LANE_AWAY=1 (launch_guard.test.mjs); these tests only build options
 const allowInstalled = (fn) => {
@@ -66,4 +66,55 @@ test('launchBrowsers starts Playwright Firefox, muted, for browser firefox (the 
 test('launchBrowsers refuses a browser name it does not know instead of falling back to SwiftShader Chromium', async () => {
   const pw = { chromium: { launch: async () => ({}) }, firefox: { launch: async () => ({}) } };
   await assert.rejects(launchBrowsers(pw, { n: 1, browser: 'firfox' }), /unknown browser firfox/);
+});
+
+test("chromium-gpu is Playwright's Chromium in its new headless mode on the graphics card, muted, never refused", async () => {
+  const before = process.env.WOTM_LANE_AWAY;
+  delete process.env.WOTM_LANE_AWAY;
+  try {
+    const opts = chromiumOptions({ browser: 'chromium-gpu', unlockFrames: true });
+    assert.equal(opts.channel, 'chromium');
+    assert.equal(opts.headless, true);
+    assert.ok(!opts.executablePath);
+    assert.ok(opts.args.includes('--mute-audio') && opts.args.includes('--ignore-gpu-blocklist'));
+    assert.ok(!opts.args.some((a) => /swiftshader/.test(a)), opts.args.join(' '));
+    if (process.platform === 'darwin') assert.ok(opts.args.includes('--use-angle=metal'));
+    const calls = [];
+    const pw = { chromium: { launch: async (o) => { calls.push(o); return {}; } }, firefox: { launch: async () => ({}) } };
+    await launchBrowsers(pw, { n: 1, browser: 'chromium-gpu' });
+    assert.equal(calls[0].channel, 'chromium');
+  } finally {
+    if (before !== undefined) process.env.WOTM_LANE_AWAY = before;
+  }
+});
+
+test('a WebGL renderer string tells software drawing from a graphics card', () => {
+  for (const r of ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)', 'llvmpipe (LLVM 15.0.7, 256 bits)',
+    'Google SwiftShader', 'Software Rasterizer', 'softpipe', 'Microsoft Basic Render Driver', '', null, undefined])
+    assert.equal(softwareRenderer(r), true, String(r));
+  for (const r of ['ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Max, Unspecified Version)', 'Apple M1', 'Mesa Intel(R) UHD Graphics 620'])
+    assert.equal(softwareRenderer(r), false, r);
+});
+
+// a page whose evaluate() runs the function against a document whose WebGL2 context is `gl` (null: no WebGL2)
+const pageWithGl = (gl) => ({
+  evaluate: async (fn) => {
+    const before = globalThis.document;
+    globalThis.document = { createElement: () => ({ getContext: () => gl }) };
+    try { return fn(); } finally { globalThis.document = before; }
+  },
+});
+const fakeGl = (unmasked) => ({ RENDERER: 0x1f01, getParameter: (k) => (k === 0x9246 ? unmasked : 'WebKit WebGL'),
+  getExtension: (name) => (name === 'WEBGL_debug_renderer_info' ? (unmasked ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null) : null) });
+
+test('webglRenderer reads the unmasked renderer, and says nothing (\'\') when the browser hides it or has no WebGL2', async () => {
+  assert.equal(await webglRenderer(pageWithGl(fakeGl('ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max)'))), 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max)');
+  assert.equal(await webglRenderer(pageWithGl(fakeGl(null))), '');   // only the masked name ("WebKit WebGL", "Mozilla"): unknown
+  assert.equal(await webglRenderer(pageWithGl(null)), '');
+});
+
+test('drawsAsAsked: chromium-gpu must name a graphics card; the other browsers draw as they do', () => {
+  assert.equal(drawsAsAsked('chromium-gpu', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max)'), true);
+  for (const r of ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)', '']) assert.equal(drawsAsAsked('chromium-gpu', r), false, r);
+  for (const kind of ['chromium', 'firefox', 'chrome']) assert.equal(drawsAsAsked(kind, ''), true, kind);
 });
