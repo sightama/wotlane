@@ -14214,7 +14214,6 @@ namespace
         cfg.worldBigMapSeats = 30;
         cfg.maxPlayers = 16;
         cfg.worldStartWaitMs = 1500;
-        cfg.clockStartWaitMs = 1000;   // the fight moves well inside the stand-in copy's 3 s frame wait (a slow CI machine took the whole 3 s)
         RunningServer rs(cfg);
         wotm_net::load::Options a;
         a.port = cfg.port, a.world = true, a.thin = true, a.ramMb = 128, a.bots = 16, a.seconds = 12, a.build = "b1", a.prefix = "A";
@@ -14241,6 +14240,7 @@ namespace
         polling = false;
         poll.join();
         CHECK(ra.failures.empty() && ra.matchesStarted == 1 && rb.failures.empty() && rb.matchesStarted == 1);
+        CHECK(ra.frames > 0u && rb.frames > 0u);   // the bots played: samples went out on the server clock (sampleDue)
         CHECK((followed.load() & 0xFFFF0000u) != 0u);   // a seat past 16 followed: a joiner's
         CHECK(copyKeptUp);
     }
