@@ -61,6 +61,7 @@
 #include "wotm_ordered_worker.hpp"
 #include "wotm_parallel.hpp"
 #include "wotm_aoi.hpp"
+#include "wotm_matchstage.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
@@ -16177,4 +16178,31 @@ TEST(training_damage_numbers_follow_the_option)
         CHECK(damageNumbersShown(training, true) == true);
         CHECK(damageNumbersShown(training, false) == false);
     }
+}
+
+// An online PC whose WOTM_MATCH stage is not in its mods/ can never play that fight: it refuses itself before joining, with a line that
+// names the stage. Offline (no WOTM_NET), or with the stage found, nothing is refused
+TEST(matchstage_an_online_pc_without_the_stage_refuses_itself)
+{
+    namespace ms = wotm::matchstage;
+    using L = ms::Lookup;
+    CHECK(ms::onlineRefusal(true, L::Found, "t1", false).empty());
+    CHECK(ms::onlineRefusal(false, L::NotFound, "t1", false).empty());
+    CHECK(ms::onlineRefusal(false, L::BaseNotStage, "t1", false).empty());
+    const std::string map = ms::onlineRefusal(true, L::NotFound, "t1", false);
+    CHECK(map == "This match is on the map \"t1\", which is not in your mods folder: you can't join it");
+    const std::string custom = ms::onlineRefusal(true, L::NotFound, "bridge", true);
+    CHECK(custom == "This match is on the custom stage \"bridge\", which is not in your mods folder: you can't join it");
+    const std::string base = ms::onlineRefusal(true, L::BaseNotStage, "t1", false);
+    CHECK(base == "This match is on the map \"t1\", whose base in your mods folder is not a stage: you can't join it");
+}
+
+// The network is on only with both WOTM_NET and WOTM_FIXEDSTEP set (without the fixed step wotm_sync.inc turns it off), so only then
+// can a missing stage be a refusal
+TEST(matchstage_the_network_is_on_with_an_address_and_the_fixed_step)
+{
+    namespace ms = wotm::matchstage;
+    CHECK(ms::networkOn("127.0.0.1:7811", "1"));
+    CHECK(!ms::networkOn("127.0.0.1:7811", nullptr) && !ms::networkOn("127.0.0.1:7811", ""));
+    CHECK(!ms::networkOn(nullptr, "1") && !ms::networkOn("", "1"));
 }
