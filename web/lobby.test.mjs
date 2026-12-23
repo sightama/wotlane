@@ -944,6 +944,29 @@ test('bigMapBlock says why a page keeps to its 64 MB build: no 128 MB build, a p
   assert.equal(bigMapBlock(v, { ...desktop, wotmSoftwareGl: undefined, document: undefined }), '');   // no WebGL to ask: not refused for it
 });
 
+test('a phone opened with WOTM_BIGMAP_PHONE=1 may load big maps (on the stream only); off by default, and the other reasons still hold', async () => {
+  const { bigMapBlock, helloRam } = await import('./lobby.js');
+  const v = { wasm: 'aa', big: { wasm: 'bb', ram: 128 } };
+  const phone = (search, extra = {}) => ({ navigator: { userAgent: 'Mozilla/5.0 (iPhone)', ...extra }, matchMedia: () => ({ matches: true }), location: { search }, wotmSoftwareGl: 0 });
+  assert.equal(bigMapBlock(v, phone('')), 'phone');
+  assert.equal(bigMapBlock(v, phone('?WOTM_BIGMAP_PHONE=0')), 'phone');
+  assert.equal(bigMapBlock(v, phone('?world=1&WOTM_BIGMAP_PHONE=1')), '');
+  assert.equal(helloRam(v, phone('?WOTM_BIGMAP_PHONE=1')), 128);
+  assert.equal(bigMapBlock(v, phone('?WOTM_BIGMAP_PHONE=1', { deviceMemory: 2 })), 'memory');
+  assert.equal(bigMapBlock({ wasm: 'aa' }, phone('?WOTM_BIGMAP_PHONE=1')), 'none');
+});
+
+test('phoneOwnGameOnBigMap: a phone must not run its own game on a big map, only draw the stream (MATCH thin=1)', async () => {
+  const { phoneOwnGameOnBigMap } = await import('./lobby.js');
+  const iphone = { navigator: { userAgent: 'Mozilla/5.0 (iPhone)' }, matchMedia: () => ({ matches: true }) };
+  const mac = { navigator: { userAgent: 'Mozilla/5.0 (Macintosh)' }, matchMedia: () => ({ matches: false }) };
+  assert.equal(phoneOwnGameOnBigMap({ bigmap: '1' }, iphone), true);
+  assert.equal(phoneOwnGameOnBigMap({ bigmap: '1', thin: '1', join: '1' }, iphone), false);
+  assert.equal(phoneOwnGameOnBigMap({ bigmap: '1', thin: '1', promote: '1' }, iphone), true);   // a stream-first seat that would switch to its game
+  assert.equal(phoneOwnGameOnBigMap({ thin: '0' }, iphone), false);   // not a big map
+  assert.equal(phoneOwnGameOnBigMap({ bigmap: '1' }, mac), false);
+});
+
 test('a page with the 128 MB build says ram=128 in its HELLO, and a MATCH on a big map (bigmap=1) asks the game for it (WOTM_BIGMAP)', async () => {
   const { helloRam } = await import('./lobby.js');
   const desktop = { navigator: { userAgent: 'Mozilla/5.0 (Macintosh)' }, matchMedia: () => ({ matches: false }) };
@@ -982,4 +1005,15 @@ test('LobbyClient: a connection lost before the welcome is still reported as los
   await assert.rejects(ready, new RegExp(LOST_CONNECTION));
   await new Promise((r) => setTimeout(r, 0));   // the constructor's own close() after a refused ready has run
   await assert.rejects(client.list(), new RegExp(LOST_CONNECTION));
+});
+
+test('bigMapWording: a phone gets the phone wording for a big-map refusal with WOTM_BIGMAP_PHONE=1 too; another reason keeps its own', async () => {
+  const { bigMapWording } = await import('./lobby.js');
+  const v = { wasm: 'aa', big: { wasm: 'bb', ram: 128 } };
+  const phone = (search) => ({ navigator: { userAgent: 'Mozilla/5.0 (iPhone)' }, matchMedia: () => ({ matches: true }), location: { search }, wotmSoftwareGl: 0 });
+  const desktop = { navigator: { userAgent: 'Mozilla/5.0 (Macintosh)' }, matchMedia: () => ({ matches: false }), wotmSoftwareGl: 0 };
+  assert.equal(bigMapWording(v, phone('')), 'phone');
+  assert.equal(bigMapWording(v, phone('?WOTM_BIGMAP_PHONE=1')), 'phone');
+  assert.equal(bigMapWording(v, desktop), '');
+  assert.equal(bigMapWording(v, { ...desktop, wotmSoftwareGl: 1 }), 'gl');
 });
