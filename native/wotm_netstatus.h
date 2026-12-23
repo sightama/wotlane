@@ -21,7 +21,7 @@ namespace wotm_netstatus
     inline std::atomic<uint32_t> g_lag{0};
     // the seats parked now (bit n: seat n; wotm_world.inc parkSeats), which a spectator does not follow (wotm_live.inc watchKeys)
     inline std::atomic<uint32_t> g_parkedSeats{0};
-    // the view this PC shows: WOTM_LOCALPLAYER=<n> (1..16) as seat n - 1 (4..15: players 5..16, the native chase camera), -1 for every
+    // the view this PC shows: WOTM_LOCALPLAYER=<n> (1..30) as seat n - 1 (4..29: players 5..30, the native chase camera), -1 for every
     // view as the game composes them; a spectator switches it with the keys (wotm_live.inc watchKeys). Drawing only: no game code reads
     // it, and its one reader in the hooks, the chase view's HUD (wotm_overrides.cpp emitChaseHud), reads guest RAM and emits native
     // rectangles. What the game does see is whether WOTM_LOCALPLAYER is set at all (wotm_multi::perPlayerViews: per-player views in a
@@ -29,7 +29,7 @@ namespace wotm_netstatus
     inline int localViewOf(const char *e)
     {
         const int n = e ? std::atoi(e) : 0;
-        return n >= 1 && n <= 16 ? n - 1 : -1;
+        return n >= 1 && n <= wotm::seats::maxSeats(true) ? n - 1 : -1;   // past 16: a big-map world's seats (the past-16 tables)
     }
     inline std::atomic<int> g_localView{localViewOf(std::getenv("WOTM_LOCALPLAYER"))};
     // the game slot of that seat (wotm::seats::slotOfSeat: 0 to 3 a game player's view, 4 + k pad AI k's chase camera), -1 for every view

@@ -37,7 +37,7 @@ namespace wotm_net::proto
     // at once as a thin player, given the state all the same, and a member that runs the game from the frame it names (Promote);
     // 13: parked seats (MATCH park=<the game's players>, WOTM_NETPARK): a bots-off world fight seats every place and parks the free ones until a player takes
     // one (docs/investigacoes/2026-12-07/world-bots-off/README.md section 4)
-    constexpr int kWire = 14;
+    constexpr int kWire = 15;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
@@ -47,9 +47,10 @@ namespace wotm_net::proto
     constexpr int kWireStreamFirst = 12;
     constexpr int kWirePark = 13;
     constexpr int kWirePast16 = 14;   // MATCH past16=1: the client's game forms a fight past 16 monsters on the past-16 tables (WOTM_PAST16)
-    // seats 17 to kMaxSeats in a big-map fight of thin players (per-seat fields up to kMaxSeats): above kWire, since this build's games
-    // hold 16 seats, so none of its clients says it and no fight of theirs seats past 16
-    constexpr int kWireSeatsPast16 = 15;
+    constexpr int kWireSeatsPast16 = 15;   // seats 17 to kMaxSeats in a big-map fight of thin players (per-seat fields up to kMaxSeats)
+    // a private match on the clock drops to 30 Hz mid-match when a member's game cannot hold 60 (Step, StepSeen; #124): above kWire until
+    // this build's games switch
+    constexpr int kWireStepSwitch = 16;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kSceneSeats = 32;   // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 32
     constexpr int kSceneSeatsByte = 8;   // the seats in SceneSeats' first byte, all a client or copy below kWireWideSeats knows
@@ -121,6 +122,9 @@ namespace wotm_net::proto
                       // joiner's until they match again. Only such a client gets it, so it needs no wire level
         Repaired,     // a member being repaired -> server: its game loaded the copy's state of `frame` (Repair) and runs on from it; its hashes
                       // from that frame are checked as a joiner's. Only such a client sends it, so it needs no wire level
+        Step,         // server -> every member and watcher of a private match on the clock, all at kWireStepSwitch (#124): from `frame`
+                      // every frame is `step` fields (the game's 30 Hz mode at 2), because a member's game cannot hold the rate
+        StepSeen,     // a member or watcher -> server: it has the Step of `frame`; until then it gets no inputs it could run that frame with
     };
 
     struct Join
@@ -544,6 +548,39 @@ namespace wotm_net::proto
         m.frame = r.u32(), m.detail = r.str();
         return r.done();
     }
+    struct Step
+    {
+        uint32_t frame = 0;
+        uint8_t step = 0;   // fields per frame from `frame`: 1 or 2
+    };
+    struct StepSeen
+    {
+        uint32_t frame = 0;
+    };
+    inline std::vector<uint8_t> encode(const Step &m)
+    {
+        Writer w(Type::Step);
+        w.u32(m.frame), w.u8(m.step);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, Step &m)
+    {
+        Reader r(b, Type::Step);
+        m.frame = r.u32(), m.step = r.u8();
+        return r.done() && (m.step == 1 || m.step == 2);
+    }
+    inline std::vector<uint8_t> encode(const StepSeen &m)
+    {
+        Writer w(Type::StepSeen);
+        w.u32(m.frame);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, StepSeen &m)
+    {
+        Reader r(b, Type::StepSeen);
+        m.frame = r.u32();
+        return r.done();
+    }
     inline std::vector<uint8_t> encode(const Repaired &m)
     {
         Writer w(Type::Repaired);
@@ -841,6 +878,19 @@ namespace wotm_net::proto
     // device that falls short of the rate slows the game itself for everyone; at 30 Hz it does half the frames for the same time
     inline int matchStep(int players, bool halfRateMember) { return players >= 3 || halfRateMember ? 2 : 1; }
     inline double frameMs(int step) { return step * 1000.0 / 60.0; }
+    // the frames before `upTo` that span `ms` (a spectate delay), each frame by its own period: `step` fields each, or across a switch of
+    // the step (#124, Step) `before` fields each before frame `from` and `after` from it (from: 0xFFFFFFFF, none)
+    inline uint32_t framesSpanning(double ms, uint32_t upTo, int step, uint32_t from = 0xFFFFFFFFu, int before = 0, int after = 0)
+    {
+        // whole frames, rounded up (never a delay shorter than asked; the epsilon keeps 2000 / 16.67 at 120)
+        auto frames = [](double span, int fields) { return static_cast<uint32_t>(std::ceil(span / frameMs(fields) - 1e-9)); };
+        if (from == 0xFFFFFFFFu || upTo <= from)
+            return frames(ms, from == 0xFFFFFFFFu ? step : before);
+        const uint32_t past = upTo - from;   // the frames from the switch, at the new period
+        if (past * frameMs(after) >= ms)
+            return frames(ms, after);
+        return past + frames(ms - past * frameMs(after), before);
+    }
     // The address of a lobby client for the owner's removals: the TCP peer's, except behind the proxy on this machine (a loopback peer),
     // where it is what the proxy says in its headers (may be empty). Kept in memory only, and "" means unknown: the ban falls back to the name.
     inline std::string clientAddress(const std::string &peerIp, const std::string &forwarded)
