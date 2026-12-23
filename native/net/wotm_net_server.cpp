@@ -1845,6 +1845,11 @@ namespace wotm_net
 
     void Server::onSnapshotPart(Match &m, int si, const proto::SnapshotPart &part)
     {
+        // a member's connection carried part of a state (RttGate), whether or not this transfer still wants it: an upload the server
+        // gave up on still runs on that connection
+        if (si >= 0 && static_cast<size_t>(si) < m.slots.size())
+            m.slots[static_cast<size_t>(si)].rttGate.carried(
+                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
         Match::Transfer &t = m.transfer;
         const auto copy = std::find_if(t.copies.begin(), t.copies.end(), [si](const Match::Transfer::Copy &c) { return c.donor == si; });
         if (!t.active || t.complete || copy == t.copies.end() || copy->complete || part.frame != t.asked)
@@ -1854,9 +1859,6 @@ namespace wotm_net
         if (part.total != copy->total || part.offset != copy->bytes.size())
             return;
         copy->bytes.insert(copy->bytes.end(), part.data.begin(), part.data.end());
-        if (si >= 0 && static_cast<size_t>(si) < m.slots.size())   // its connection carried part of the state (RttGate)
-            m.slots[static_cast<size_t>(si)].rttGate.carried(
-                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
         if (copy->bytes.size() < copy->total)
             return;
         copy->complete = true;
@@ -1986,8 +1988,8 @@ namespace wotm_net
                 s->hasState = t.complete && s->stateSent == t.total;
                 if (s->hasState)   // the state it loads, and only that one, says whether a copy started mid-fight may referee
                     s->stateTrusted = t.trusted;
-                if (s->hasState)   // its connection carried the state until now (RttGate), even if it all went between two ticks
-                    s->rttGate.carried(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+                // its connection carries this part (RttGate), even when the whole state goes between two ticks
+                s->rttGate.carried(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
             }
             left = left || !s->hasState;
         }
@@ -4609,7 +4611,7 @@ namespace wotm_net
             if (s.peer.ws && s.peer.ws->link->pongs() != s.pongsSeen)
             {
                 s.pongsSeen = s.peer.ws->link->pongs();
-                s.rttGate.pong(static_cast<int64_t>(s.peer.ws->link->lastPongSentUs() / 1000u));
+                s.rttGate.pong(static_cast<int64_t>(s.peer.ws->link->lastPongSentUs() / 1000u), nowMs);
             }
             const bool counts = !s.peer.ws || s.rttGate.counts();
             if (m.paceWarmedUp || s.warmedUp)
