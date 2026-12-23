@@ -175,8 +175,9 @@ namespace wotm_net::clock
 
         void add(Clock::time_point at, int lag)
         {
-            if (started_ && at - windowAt_ >= 2 * kWindow)   // a stop (nothing proposed for a window or more): the rises before it end
+            if (started_ && at - lastAt_ >= kWindow)   // a stop (nothing proposed for a window or more): the rises before it end
                 restart();
+            lastAt_ = at;
             if (!started_)
             {
                 started_ = true, windowAt_ = at, windowLeast_ = lag;
@@ -209,7 +210,7 @@ namespace wotm_net::clock
         }
 
         bool started_ = false;
-        Clock::time_point windowAt_{};
+        Clock::time_point windowAt_{}, lastAt_{};   // the window's start, and the newest lag added
         int windowLeast_ = 0, rises_ = 0;
         int runFrom_ = kNone, last_ = kNone;   // the least lag the rising run started from, and the last window's
     };
