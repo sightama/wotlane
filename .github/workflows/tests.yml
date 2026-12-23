@@ -38,7 +38,7 @@ jobs:
       - name: netcode (wotm_server, wotm_net_test)
         run: sh tools/test_net.sh
         env:
-          WOTM_NET_TEST_SHARDS: 2
+          WOTM_NET_TEST_SHARDS: 4
       - name: native layer unit tests
         run: sh tools/test_native.sh
       # after the netcode: test_net_lobby.py starts the wotm_server just built
@@ -99,7 +99,7 @@ jobs:
         shell: bash
         run: sh tools/net_test_shards.sh native/net/build/wotm_net_test.exe native/net/build
         env:
-          WOTM_NET_TEST_SHARDS: 2
+          WOTM_NET_TEST_SHARDS: 4
       - name: native layer unit tests
         shell: cmd
         run: tools\test_native.bat
