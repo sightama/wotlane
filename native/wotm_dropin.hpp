@@ -18,10 +18,10 @@ namespace rb = wotm::rollback;
 // Two PCs that booted the same fight (the same build and configuration) hold the same state at its first frame, so what a joiner needs
 // is only what changed since: the chunks of each piece and the pages of the paged RAM whose hash differs from that frame's, and the
 // streams (blobs) the first frame didn't hold. The donor keeps the first frame's hashes (Baseline, about 100 KB for 49 MB of RAM) and its
-// streams; the joiner keeps the whole first frame (its own snapshot) to rebuild over. A stream's samples load while it plays (the sound
-// engine's loader), so a donor takes its hashes only when it encodes, once every stream's samples are in: two donors whose downloads
-// were at different points at the first frame then send the same state. A stream the first frame held travels as its place there, so a
-// joiner rebuilds the state while its own download of that stream goes on.
+// streams; the joiner keeps the whole first frame (its own snapshot) to rebuild over. A stream its piece reads from the disc itself
+// (Snapshot::remade: the sound engine's, named by their place on the disc in the engine's own bytes) travels as nothing but that mark,
+// and the joiner's engine starts its own load of it: what a donor sends never depends on how far its own load of a stream got, or
+// whether it failed. Any other blob the first frame held travels as its place there, and one it did not as its bytes.
 constexpr uint32_t kChunkBytes = rb::kPageBytes;
 constexpr uint32_t kMaxPieceBytes = 64u << 20, kMaxPagedBytes = 128u << 20, kMaxRanges = 64, kMaxBlobs = 4096;
 
@@ -68,7 +68,8 @@ struct Baseline
     std::vector<std::vector<uint64_t>> chunks;     // per piece, the hash of each chunk
     rb::Ranges pagedRanges;
     std::vector<uint64_t> pages;                   // the hash of each page of the paged bytes, in range order
-    std::vector<rb::Blob> blobs;                   // the streams (hashed when a state is encoded, once their samples are in)
+    std::vector<rb::Blob> blobs;                   // the streams (those not remade hashed when a state is encoded)
+    std::vector<uint8_t> remade;                   // per stream, Snapshot::remade
 };
 
 // the donor's record of the fight's first frame (`s`, saved by `st`)
@@ -89,6 +90,7 @@ inline Baseline baselineOf(const rb::State &st, const rb::Snapshot &s)
     for (size_t at = 0; at < s.paged.size(); at += kChunkBytes)
         b.pages.push_back(hashOf(s.paged.data() + at, std::min<size_t>(kChunkBytes, s.paged.size() - at)));
     b.blobs = s.blobs;
+    b.remade = s.remade;
     return b;
 }
 
@@ -133,10 +135,12 @@ struct In
 };
 }   // namespace detail
 
-constexpr char kMagic[4] = {'W', 'D', 'I', '1'};
+constexpr char kMagic[4] = {'W', 'D', 'I', '2'};
+constexpr uint8_t kBlobBytes = 0, kBlobHeld = 1, kBlobRemade = 2;   // how a stream travels (encode)
 
-// "WDI1", frame, layout, then per piece: a plain piece's size and its changed chunks (index, bytes), or the paged RAM's ranges and its
-// changed pages (guest address, bytes); then each stream: its hash, its size and whether the first frame held it, else its bytes
+// "WDI2", frame, layout, then per piece: a plain piece's size and its changed chunks (index, bytes), or the paged RAM's ranges and its
+// changed pages (guest address, bytes); then each stream: its hash, its size and how it travels (kBlobBytes: its bytes follow,
+// kBlobHeld: its place in the first frame follows, kBlobRemade: nothing, and hash 0)
 inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, const Baseline &base)
 {
     detail::Out o;
@@ -189,19 +193,30 @@ inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, c
         }
     }
     o.pod<uint32_t>(static_cast<uint32_t>(s.blobs.size()));
+    // the first frame's blobs that are not remade (a remade one's samples may still be loading, or never come: they are not hashed)
     std::vector<uint64_t> baseHashes;
-    for (const rb::Blob &blob : base.blobs)
-        baseHashes.push_back(blob ? hashOf(blob->data(), blob->size()) : 0u);
-    for (const rb::Blob &blob : s.blobs)
+    std::vector<size_t> basePlaces;
+    for (size_t i = 0; i < base.blobs.size(); ++i)
+        if (!(i < base.remade.size() && base.remade[i]))
+            baseHashes.push_back(base.blobs[i] ? hashOf(base.blobs[i]->data(), base.blobs[i]->size()) : 0u), basePlaces.push_back(i);
+    for (size_t i = 0; i < s.blobs.size(); ++i)
     {
+        const rb::Blob &blob = s.blobs[i];
+        if (i < s.remade.size() && s.remade[i])
+        {
+            o.pod<uint64_t>(0u);
+            o.pod<uint32_t>(blob ? static_cast<uint32_t>(blob->size()) : 0u);
+            o.pod<uint8_t>(kBlobRemade);
+            continue;
+        }
         const uint64_t h = blob ? hashOf(blob->data(), blob->size()) : 0u;
         const auto at = std::find(baseHashes.begin(), baseHashes.end(), h);
         const bool held = at != baseHashes.end();
         o.pod<uint64_t>(h);
         o.pod<uint32_t>(blob ? static_cast<uint32_t>(blob->size()) : 0u);
-        o.pod<uint8_t>(held ? 1u : 0u);
+        o.pod<uint8_t>(held ? kBlobHeld : kBlobBytes);
         if (held)   // its place in the first frame, which the joiner holds alike, so it needs none of the samples to find it
-            o.pod<uint32_t>(static_cast<uint32_t>(at - baseHashes.begin()));
+            o.pod<uint32_t>(static_cast<uint32_t>(basePlaces[size_t(at - baseHashes.begin())]));
         else if (blob)
             o.bytes(blob->data(), blob->size());
     }
@@ -307,10 +322,16 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
     {
         const uint64_t h = in.pod<uint64_t>();
         const uint32_t size = in.pod<uint32_t>();
-        const uint8_t held = in.pod<uint8_t>();
-        if (!in.ok || size > kMaxPieceBytes)
+        const uint8_t how = in.pod<uint8_t>();
+        if (!in.ok || size > kMaxPieceBytes || how > kBlobRemade)
             return fail("bad stream");
-        if (held)
+        out.remade.push_back(how == kBlobRemade ? 1 : 0);
+        if (how == kBlobRemade)   // this PC's piece makes it again from the piece's own bytes (its own load of the stream)
+        {
+            out.blobs.push_back(nullptr);
+            continue;
+        }
+        if (how == kBlobHeld)
         {
             // the stream at that place of this PC's own first frame: its samples may still be loading (they fill the same buffer in
             // place), and they are only what the stream sounds like, so they are not compared here. The place names the same stream

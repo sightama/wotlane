@@ -70,3 +70,23 @@ export function threadMsPerFrame(before, after, frames) {
   if (!after.length || before.length !== after.length || after.some((t, i) => t < before[i])) return null;
   return after.map((t, i) => Math.round(((t - before[i]) * 1000 / frames) * 100) / 100).sort((a, b) => b - a);
 }
+
+// bigmap_world.mjs --fill: how `fill` thin load bots seat a world of `seats` places (the fight's `bigSeats` past 16, 0: none) and leave
+// places for the pages (C1, F1) and, with `native`, N1. Up to the world's places start the fight; the rest drop into it. Past 16 bots
+// the world has its 16 places (`seatsGiven`: --seats was asked for, so another count is refused). `past16`: the pages' seats are past
+// 16 (every place below is a bot's). { error } when it cannot seat them all
+export function fillPlan({ fill, seats, seatsGiven, bigSeats, native }) {
+  if (fill === 0) return { seats, first: 0, dropIns: 0, past16: false };
+  if (!Number.isInteger(fill) || fill < 1) return { error: '--fill takes a whole number of bots, 1 or more' };
+  let s = seats;
+  if (fill > 16) {
+    if (!bigSeats) return { error: '--fill past 16 needs --big-seats (the fight\'s seats past 16)' };
+    if (seatsGiven && seats !== 16) return { error: '--fill past 16 needs the world\'s 16 places (--seats 16)' };
+    s = 16;
+  }
+  const need = native ? 3 : 2;   // N1, C1 and F1 hold places too
+  const places = bigSeats || s;
+  if (fill > places - need) return { error: `--fill ${fill} leaves no place for ${native ? 'N1, C1 and F1' : 'C1 and F1'}: at most ${places - need}` };
+  const first = Math.min(fill, s);
+  return { seats: s, first, dropIns: fill - first, past16: bigSeats > 0 && fill >= 16 };
+}

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { movedOffBigMap, past16FightMonsters, threadMsPerFrame } from '../lib/bigmap.mjs';
+import { fillPlan, movedOffBigMap, past16FightMonsters, threadMsPerFrame } from '../lib/bigmap.mjs';
 
 const ordinary = '[server] lobby WRLD: the fight on stage 1 is over; the world moves to stage 4\n';
 const leftAlone = '[server] lobby WRLD: no fighter left can play the big map on stage 1: the world rotates now\n' + ordinary;
@@ -96,4 +96,22 @@ test('threads that started or ended in the window give no per-thread numbers', (
   // as many threads, but one ended and another started: a time that went down
   assert.equal(threadMsPerFrame([10, 2, 1], [10.6, 0.1, 1.2], 30), null);
   assert.equal(threadMsPerFrame([], [], 30), null);
+});
+
+test('--fill: the load bots leave places for N1, C1 and F1, start the fight in the world places and drop into the rest', () => {
+  const plan = (fill, o = {}) => fillPlan({ fill, seats: 8, seatsGiven: false, bigSeats: 0, native: true, ...o });
+  assert.deepEqual(plan(0), { seats: 8, first: 0, dropIns: 0, past16: false });
+  assert.deepEqual(plan(5), { seats: 8, first: 5, dropIns: 0, past16: false });   // 8 places: 5 bots, N1, C1, F1
+  assert.match(plan(6).error, /at most 5/);
+  assert.deepEqual(plan(6, { native: false }), { seats: 8, first: 6, dropIns: 0, past16: false });   // C1 and F1 only
+  // past 16: the world's 16 places, then the fight's seats past them
+  assert.deepEqual(plan(28, { bigSeats: 30, native: false }), { seats: 16, first: 16, dropIns: 12, past16: true });
+  assert.deepEqual(plan(27, { bigSeats: 30 }), { seats: 16, first: 16, dropIns: 11, past16: true });
+  assert.match(plan(28, { bigSeats: 30 }).error, /at most 27/);   // N1, C1 and F1 need three
+  assert.match(plan(28, { bigSeats: 30, seatsGiven: true }).error, /--seats 16/);
+  assert.match(plan(20).error, /--big-seats/);
+  // 16 bots over 8 places: 8 start the fight and 8 drop in, so the pages hold seats past 16 too
+  assert.deepEqual(plan(16, { bigSeats: 30, native: false }), { seats: 8, first: 8, dropIns: 8, past16: true });
+  for (const bad of [-5, 2.5, Number.NaN])
+    assert.match(plan(bad, { bigSeats: 20 }).error, /whole number/);
 });

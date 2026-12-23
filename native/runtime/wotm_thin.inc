@@ -934,6 +934,84 @@ static wotm::soundstream::Listener seatListener(const wotm::Ram &ram, const wotm
     return l;
 }
 
+// A seat's frames packed as the server packs them for a client following that seat (against that seat's frame before), whole and part
+// by part (each part against its own the frame before): the round trip's report and WOTM_THIN_BYTESLOG
+struct SeatPackers
+{
+    wotm_net::scenezip::Packer whole, parts[Sections::kParts];
+};
+struct PackedFrame
+{
+    bool ok = false, alone = false;   // packed; packed alone (the first frame and one every scenezip::kKeyEvery)
+    size_t size = 0, whole = 0, raw[Sections::kParts] = {}, packed[Sections::kParts] = {};
+    double ms = 0;   // packing the whole
+};
+// a seat's packers, made on first use: only the round trip packs (a copy that streams makes none)
+static SeatPackers &seatPackers(int seat)
+{
+    static std::unique_ptr<SeatPackers> all[4 + wotm::chasecam::kSeats];
+    if (!all[seat])
+        all[seat] = std::make_unique<SeatPackers>();
+    return *all[seat];
+}
+// WOTM_THIN_BYTESLOG is on: the other seats' frames are packed part by part too
+static bool bytesLog()
+{
+    static const bool on = [] { const char *p = std::getenv("WOTM_THIN_BYTESLOG"); return p && *p; }();
+    return on;
+}
+// `parts`: each part too (seat 1's for the report, the others' only for the byte log)
+static PackedFrame packSeat(SeatPackers &pk, uint32_t frame, const std::vector<uint8_t> &bytes, const Sections &sections, bool parts)
+{
+    PackedFrame f;
+    f.size = bytes.size();
+    std::vector<uint8_t> out;
+    const auto t = std::chrono::steady_clock::now();
+    const bool whole = pk.whole.pack(frame, bytes, out);
+    f.ms = msSince(t);
+    if (whole)
+        f.ok = true, f.alone = out[0] == 0, f.whole = out.size();
+    for (int p = 0; p < Sections::kParts && parts; ++p)
+    {
+        const size_t begin = p ? sections.end[p - 1] : 0u;
+        const std::vector<uint8_t> part(bytes.begin() + static_cast<ptrdiff_t>(begin), bytes.begin() + static_cast<ptrdiff_t>(sections.end[p]));
+        f.raw[p] = part.size();
+        if (pk.parts[p].pack(frame, part, out))
+            f.packed[p] = out.size();
+    }
+    return f;
+}
+
+// WOTM_THIN_BYTESLOG=<file> (the round trip only): one CSV row per seat's frame, its bytes raw and packed, whole and part by part, and
+// each part's count of things (tools/thin_bytes.py gives the median and 95th percentile of each)
+static void logBytes(uint32_t frame, int seat, const PackedFrame &f, const Sections &sections)
+{
+    static const char *const kSlugs[Sections::kParts] = {"palettes", "items", "sprites", "shadows", "rects", "polys", "text", "particles",
+                                                         "sound", "rest"};
+    static FILE *const out = [] {
+        const char *path = std::getenv("WOTM_THIN_BYTESLOG");
+        FILE *o = path && *path ? std::fopen(path, "w") : nullptr;
+        if (path && *path && !o)
+            std::fprintf(stderr, "[thin] WOTM_THIN_BYTESLOG: cannot write %s\n", path);
+        if (o)
+        {
+            std::setvbuf(o, nullptr, _IOFBF, BUFSIZ);   // flushed a row at a time: the measuring runs end the game with a signal
+            std::fprintf(o, "frame,seat,alone,raw,packed");
+            for (const char *s : kSlugs)
+                std::fprintf(o, ",%s_raw,%s_packed,%s_n", s, s, s);
+            std::fprintf(o, "\n");
+        }
+        return o;
+    }();
+    if (!out || !f.ok)
+        return;
+    std::fprintf(out, "%u,%d,%d,%zu,%zu", frame, seat + 1, f.alone ? 1 : 0, f.size, f.whole);
+    for (int p = 0; p < Sections::kParts; ++p)
+        std::fprintf(out, ",%zu,%zu,%zu", f.raw[p], f.packed[p], sections.count[p]);
+    std::fprintf(out, "\n");
+    std::fflush(out);
+}
+
 // A captured frame on its way to the present (wotmCollectFrame): the copy sends it; the round-trip check swaps it for what came back.
 // Every seat's frame is cut to its area of interest (the copy is headless: the cut frame is drawn by nobody but the round trip) and
 // carries the copy's sounds mixed for that seat's listener
@@ -1020,16 +1098,16 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
             streamSeat(sent, seat, slot, std::move(seatSnap), std::move(seatMore));
             continue;
         }
-        const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, slot);
+        Sections seatSections;
+        const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, slot, &seatSections);
         seatMs += msSince(ts), seatBytes += static_cast<double>(seatBytes1.size()), ++seatFrames;
         if (streaming())
             wotmNetSendScene(sent, seatBytes1, static_cast<uint8_t>(seat));
         if (selftest())   // packed as the server packs it for a client following that seat, against that seat's frame before
         {
-            static wotm_net::scenezip::Packer seatPackers[4 + wotm::chasecam::kSeats];
-            std::vector<uint8_t> out;
-            if (seatPackers[seat].pack(sent, seatBytes1, out))
-                seatPacked += static_cast<double>(out.size());
+            const PackedFrame f = packSeat(seatPackers(seat), sent, seatBytes1, seatSections, bytesLog());
+            seatPacked += static_cast<double>(f.whole);
+            logBytes(sent, seat, f, seatSections);
         }
     }
     if (recordThreaded())   // headless, nobody draws the captured frame: the thread takes it whole, else a copy
@@ -1069,25 +1147,18 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
             s = std::move(back);
         }
         // as the server packs each frame for a thin spectator, against the one before (here the frame captured before: a spectator that
-        // gets fewer frames than are captured packs each against an older one, a little bigger)
-        static wotm_net::scenezip::Packer packer;
-        static uint32_t packed = 0;
-        std::vector<uint8_t> out;
-        const auto t2 = std::chrono::steady_clock::now();
-        if (packer.pack(++packed, bytes, out))
-            packedSum += static_cast<double>(out.size());
-        packMs += msSince(t2);
-        // each part packed alone against its own the frame before
-        static wotm_net::scenezip::Packer partPackers[Sections::kParts];
+        // gets fewer frames than are captured packs each against an older one, a little bigger), and each part alone against its own the
+        // frame before
+        const PackedFrame f = packSeat(seatPackers(0), sent, bytes, sections, true);
+        packedSum += static_cast<double>(f.whole);
+        packMs += f.ms;
         for (int p = 0; p < Sections::kParts; ++p)
         {
-            const size_t begin = p ? sections.end[p - 1] : 0u;
-            const std::vector<uint8_t> part(bytes.begin() + static_cast<ptrdiff_t>(begin), bytes.begin() + static_cast<ptrdiff_t>(sections.end[p]));
-            partRaw[p] += static_cast<double>(part.size());
+            partRaw[p] += static_cast<double>(f.raw[p]);
             partCount[p] += static_cast<double>(sections.count[p]);
-            if (partPackers[p].pack(packed, part, out))
-                partPacked[p] += static_cast<double>(out.size());
+            partPacked[p] += static_cast<double>(f.packed[p]);
         }
+        logBytes(sent, 0, f, sections);
     }
     if (++frames % 300u == 0u)
     {
@@ -1218,7 +1289,7 @@ struct Watcher
     uint8_t drawnSeat = 0;
     uint32_t lastG = 0;   // guest g_frame of the last stream frame published (speed-up anchor at promotion)
     wotm_net::SceneGapWatch gap;
-    bool saidReconnecting = false, heldWatchdog = false;
+    wotm_net::ReconnectingLine reconnecting;   // the "Reconnecting" line and the watchdog hold while the drawing is away
     double lastFrameMs = -1, gapMaxMs = 0;   // the longest wait between two frames of drawing (the end's report)
 
     void start(bool stopSound)
@@ -1389,19 +1460,23 @@ struct Watcher
 
     // the server's drawing stopped (its copy left and another is starting, wotm_net::SceneGapWatch): the screen says so until the next
     // frame. `stopped`: this client's game is stopped (a plain thin client), so for the watchdog it waits on the network, not hangs
-    void sayReconnecting(bool on, bool stopped)
+    void sayReconnecting(bool on, bool stopped) { apply(reconnecting.say(on, stopped)); }
+    // the match is over, or the game took over (promotion): the line and the watchdog's hold go, and nothing says the drawing came back
+    void endReconnecting() { apply(reconnecting.end()); }
+
+    void apply(const wotm_net::ReconnectingLine::Change &c)
     {
-        if (on == saidReconnecting)
-            return;
-        saidReconnecting = on;
-        static const std::string kReconnecting = "Reconnecting to the server's drawing";
-        if (on)
+        static constexpr char kReconnecting[] = "Reconnecting to the server's drawing";   // (no static object to outlive at exit)
+        if (c.show)
             wotm_netstatus::setMessage(kReconnecting);
-        else   // another line set since (a stream-first one) stays
+        if (c.hide)   // another line set since (a stream-first one, or why the match ended) stays
             wotm_netstatus::clearMessage(kReconnecting);
-        if (on ? stopped : heldWatchdog)
-            wotm_netstatus::g_waiting = heldWatchdog = on;
-        std::fprintf(stderr, on ? "[thin] the server's drawing stopped: reconnecting\n" : "[thin] the server's drawing is back\n");
+        if (c.hold || c.release)
+            wotm_netstatus::g_waiting = c.hold;
+        if (c.saidStopped)
+            std::fprintf(stderr, "[thin] the server's drawing stopped: reconnecting\n");
+        if (c.saidBack)
+            std::fprintf(stderr, "[thin] the server's drawing is back\n");
     }
 };
 
@@ -1452,7 +1527,7 @@ bool wotmThinStep()
 unsigned wotmThinEnd()
 {
     wotm_thin::g_streamStarted.store(false, std::memory_order_release);
-    wotm_thin::g_streamWatcher.sayReconnecting(false, false);
+    wotm_thin::g_streamWatcher.endReconnecting();
     wotm_live::startSpeedup(wotm_thin::g_streamWatcher.shown > 0u, wotm_thin::g_streamWatcher.lastG);
     wotm_thin::g_promoted.store(true, std::memory_order_release);
     {
@@ -1523,7 +1598,7 @@ void wotmThinStay(uint8_t *rdram)
         if (!wotm_thin::g_streamWatcher.step(rdram, true))
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
     wotm_thin::g_streamStarted.store(false, std::memory_order_release);
-    wotm_thin::g_streamWatcher.sayReconnecting(false, true);
+    wotm_thin::g_streamWatcher.endReconnecting();
     std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn (the longest wait for one %.0f ms)\n", wotm_thin::g_streamWatcher.shown,
                  wotm_thin::g_streamWatcher.gapMaxMs);
 }
@@ -1540,6 +1615,6 @@ void wotmThinWatch(uint8_t *rdram)
     while (wotmNetRunning())
         if (!w.step(rdram, true))
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    w.sayReconnecting(false, true);
+    w.endReconnecting();
     std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn (the longest wait for one %.0f ms)\n", w.shown, w.gapMaxMs);
 }

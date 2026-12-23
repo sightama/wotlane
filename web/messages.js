@@ -13,15 +13,15 @@ const MESSAGES = [
   // without), a 30 Hz device the server's stream can't carry (the server says so) and software rendering get their own words
   [/^bigmap-ram this world's city/, (m) => (phone()
     ? 'The world is on a big map, which this phone can\'t play right now. ' +
-      'The world moves to another city when nobody can play it: try again in a few minutes.'
+      'The next fight plays the city\'s stock version, which this game loads: try again when this fight ends.'
     : streamOnly(m)
     ? 'The world is on a big map, which this device can\'t play right now. ' +
-      'The world moves to another city when nobody can play it: try again in a few minutes.'
+      'The next fight plays the city\'s stock version, which this game loads: try again when this fight ends.'
     : softwareGl()
     ? 'The world is on a big map, and this browser draws without the graphics card, which can\'t keep up with it. Turn on hardware ' +
-      'acceleration in the browser\'s settings, or try again in a few minutes: the world moves to another city when nobody can play it.'
+      'acceleration in the browser\'s settings, or try again when this fight ends: the next one plays the city\'s stock version.'
     : 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version). ' +
-      'The world moves to another city when nobody can play it: try again in a few minutes.')],
+      'The next fight plays the city\'s stock version, which this game loads: try again when this fight ends.')],
   [/^bigmap-ram stage (\S+)/, (m) => (phone()
     ? `Stage ${m[1]} is a big map, which a phone can't play in a lobby. Pick another stage.`
     : streamOnly(m)
@@ -37,6 +37,7 @@ const MESSAGES = [
   [/^watch-unsupported the server is not drawing/, 'The server isn\'t drawing this fight right now. Watch the next one.'],
   [/^past16 the server is not drawing/, 'The server isn\'t drawing this fight right now. Join the next fight.'],
   [/^past16 /, 'This fight has more monsters than this game can run. Join the next fight.'],
+  [/^step-switch /, 'This match slowed to 30 frames a second, and this version of the game can\'t follow it. Reload the page to get the current version, then join again.'],
   [/^watch-unsupported this fight has more monsters/, 'This fight has more monsters than this game can run. Watch the next one.'],
   [/^watch-unsupported/, 'This fight can\'t be watched while it runs. Watch the next one from its start.'],
   [/^watch-behind/, 'Your connection fell too far behind the fight. Watch again.'],

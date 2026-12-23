@@ -94,6 +94,7 @@ NOT_IN_GAME = (
 SERVER_ONLY = (
     'native/net/wotm_net_server.cpp', 'native/net/wotm_net_server.hpp', 'native/net/wotm_server.cpp', 'native/net/wotm_net_master.cpp',
     'native/net/wotm_net_master.hpp', 'native/net/wotm_net_holdback.hpp', 'native/net/wotm_net_pacewatch.hpp', 'native/net/wotm_net_diag.hpp',
+    'native/net/wotm_net_rttgate.hpp',
     'native/net/wotm_net_judging.hpp',
     'native/net/wotm_net_visitors.hpp', 'native/net/wotm_net_quorum.hpp', 'native/net/wotm_world_stages.hpp', 'native/net/wotm_net_voice.hpp',
     'native/net/wotm_child_process.cpp', 'native/net/wotm_child_process.hpp', 'native/net/wotm_net_clock.hpp', 'native/net/wotm_copy_host.hpp',
@@ -129,7 +130,7 @@ SIMULATION = (
     'native/wotm_bigfight.hpp', 'native/wotm_bigmap.hpp', 'native/wotm_custommoves.hpp', 'native/wotm_firecolor.hpp', 'native/wotm_mecha.hpp', 'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
     'native/wotm_fightbook.hpp', 'native/wotm_fmv.hpp', 'native/wotm_freecam.h', 'native/wotm_guestmem.hpp', 'native/wotm_hudedge.hpp',
     'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_levelpatch.cpp', 'native/wotm_levelpatch.hpp', 'native/wotm_levelreload.hpp', 'native/wotm_levelsig.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
-    'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp', 'native/wotm_orbitturn.hpp',
+    'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_matchstage.hpp', 'native/wotm_memhash.hpp', 'native/wotm_orbitturn.hpp',
     'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
     'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_padports.hpp', 'native/wotm_personalpause.hpp',
     'native/wotm_prompts.h', 'native/wotm_rollback.hpp', 'native/wotm_savemirror.hpp',

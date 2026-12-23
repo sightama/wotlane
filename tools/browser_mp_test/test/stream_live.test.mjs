@@ -2,7 +2,7 @@
 // ABOUTME: and whether the server's logs were read at all. Run: node --test tools/browser_mp_test/test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lobbyRefusal, PageLog, serverLogsRead } from '../lib/stream_live.mjs';
+import { lobbyRefusal, PageLog, serverLogsRead, shotRefusal } from '../lib/stream_live.mjs';
 
 test('seats-full on the live site may use net_lobby.py\'s default lobby', () => {
   assert.equal(lobbyRefusal({ scenario: 'seats-full', url: 'https://playwotm.com/' }), '');
@@ -54,4 +54,16 @@ test('the server\'s logs were read only when a line names the run', () => {
   assert.equal(serverLogsRead('', 'ab12'), false);
   assert.equal(serverLogsRead("(the server's logs could not be read: Command failed: gcloud)", 'ab12'), false);
   assert.equal(serverLogsRead('[server] lobby WRLD: M1-cd34 joined', 'ab12'), false);
+});
+
+test('--shot is taken from the thin spectator, so only the join scenario takes one, and only into a .png', () => {
+  assert.equal(shotRefusal({ scenario: 'join' }), '');
+  assert.equal(shotRefusal({ scenario: 'join', shot: 'out/stock.png' }), '');
+  assert.match(shotRefusal({ scenario: 'demote', shot: 'out/stock.png' }), /join/);
+  assert.match(shotRefusal({ scenario: 'join', shot: 'out/stock.jpg' }), /\.png/);
+});
+
+test('--shot given with no path, or an empty one, is refused (it would end with no picture and pass)', () => {
+  assert.match(shotRefusal({ scenario: 'join', shot: '' }), /path/);
+  assert.match(shotRefusal({ scenario: 'join', shot: '--vm' }), /\.png/);
 });

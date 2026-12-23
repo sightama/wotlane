@@ -61,6 +61,7 @@
 #include "wotm_ordered_worker.hpp"
 #include "wotm_parallel.hpp"
 #include "wotm_aoi.hpp"
+#include "wotm_matchstage.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
@@ -957,7 +958,8 @@ namespace
         const std::vector<std::string> want = {"WOTM_MATCH",     "WOTM_PLAYERS", "WOTM_AIVSAI", "WOTM_RATEMIN",    "WOTM_FIXEDSTEP",
                                                "WOTM_SEED",      "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                                "WOTM_SAVEJSON",  "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                               "WOTM_NETBOTS",   "WOTM_NETPARK", "PS2X_NOOP",    "WOTM_SHADOWGUARD"};
+                                               "WOTM_NETBOTS",   "WOTM_NETPARK", "PS2X_NOOP",    "WOTM_SHADOWGUARD",
+                                               "WOTM_BIGMAP"};
         const std::vector<std::string> got(std::begin(wotm_net::confighash::kVars), std::end(wotm_net::confighash::kVars));
         CHECK(got == want);
     }
@@ -1392,6 +1394,19 @@ namespace
         st.save(apart, 0);
         CHECK(apart.blobs.size() == 2u && shared.bytes == apart.bytes);
         CHECK(st.compare(shared, apart).equal);
+    }
+
+    // a blob its piece can make again on its own (a stream it reads from the disc) is marked so in the snapshot's table
+    TEST(rollback_blob_its_piece_can_make_again_is_marked)
+    {
+        const rb::Blob kept = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(10, 1)), read = kept;
+        rb::State st;
+        st.add({"streams", [&](rb::Writer &w) { w.blob(kept); w.blob(read, true); }, [&](rb::Reader &r) { r.blob(); r.blob(); }});
+        rb::Snapshot s;
+        st.save(s, 0);
+        CHECK(s.blobs.size() == 2u && s.remade == std::vector<uint8_t>({0, 1}));
+        st.save(s, 0);   // a save starts the table again
+        CHECK(s.remade.size() == 2u);
     }
 
     // A snapshot from code that saved more or less than it loads is refused
@@ -1897,6 +1912,52 @@ namespace
             CHECK(*joiner.playing[0] == *samples(9) && *joiner.playing[1] == *samples(4));
         }
         CHECK(sent.size() == 2u && sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
+    }
+
+    // a stream its piece reads from the disc itself (rb::Writer::blob's `remade`) travels as neither samples nor a place: the joiner's
+    // piece makes it again from its own state. So a donor whose read of it failed partway, or whose download is not done, sends the same
+    // bytes as one that has it all, and a stream started since the first frame sends none of its samples
+    TEST(dropin_state_names_a_stream_its_piece_reads_itself_and_sends_none_of_its_samples)
+    {
+        struct Pc
+        {
+            rb::Blob held, started;   // a stream of the first frame, and one started since
+            uint32_t place = 0;       // where they are on the disc, in the piece's own bytes
+            rb::State st;
+            Pc()
+            {
+                st.add({"streams", [this](rb::Writer &w) { w.pod(place); w.blob(held, true); w.blob(started, true); },
+                        [this](rb::Reader &r) { place = r.pod<uint32_t>(); held = r.blob(); started = r.blob(); }});
+            }
+        };
+        const auto samples = [](size_t in) {   // 5000 bytes of 9, of which only the first `in` arrived (the rest is zeros)
+            std::vector<uint8_t> v(5000, 0);
+            std::fill(v.begin(), v.begin() + ptrdiff_t(in), 9);
+            return std::make_shared<const std::vector<uint8_t>>(std::move(v));
+        };
+        std::vector<std::vector<uint8_t>> sent;
+        for (const size_t in : {size_t(5000), size_t(1200)})   // a donor with all of it, one whose read failed after 1200 bytes
+        {
+            Pc donor, joiner;
+            donor.held = samples(in);
+            joiner.held = samples(5000);
+            rb::Snapshot donorBase, joinerBase, now;
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            donor.place = 77;
+            donor.started = samples(in);
+            donor.st.save(now, 900);
+            sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            CHECK(sent.back().size() < 600u);   // no samples travel, not even the new stream's
+            rb::Snapshot got;
+            std::string why;
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(why.empty() && got.blobs.size() == 2u && got.remade == std::vector<uint8_t>({1, 1}));
+            CHECK(!got.blobs[0] && !got.blobs[1]);   // for the joiner's piece to make again
+            CHECK(joiner.st.load(got) && joiner.place == 77u && !joiner.held && !joiner.started);
+        }
+        CHECK(sent[0] == sent[1]);   // the failed read changes nothing the donor sends
     }
 
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
@@ -3171,6 +3232,345 @@ namespace
         CHECK(both.blobs.size() == 2 && both.blobs[0] && both.blobs[0] == both.blobs[1]);
         gate = true;
         e.waitStreams();
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // a snapshot as a drop-in's joiner decodes it: the streams its engine reads itself come with no samples (wotm::dropin::decode)
+    rb::Snapshot withoutRemadeBlobs(rb::Snapshot s)
+    {
+        for (size_t i = 0; i < s.blobs.size() && i < s.remade.size(); ++i)
+            if (s.remade[i])
+                s.blobs[i] = nullptr;
+        return s;
+    }
+
+    // the engine's loads of streams it no longer plays make room for these (kStreamLoads of them, each loaded), as on a joiner that never
+    // read the stream of the state it restores
+    void loadOtherStreams(wotm::snd::Engine &e, uint32_t firstLsn)
+    {
+        for (uint32_t lsn = firstLsn; lsn < firstLsn + 4; ++lsn)
+        {
+            e.playStream(lsn, 0x400, 0, 1);
+            e.waitStreams();
+        }
+        e.stopAll();
+    }
+
+    // a drop-in state names a stream by its place on the disc (its samples never travel): the joiner's engine starts its own load of it
+    // from the values the state carries (no header read on the game's thread, which in a browser may wait on a download), plays it
+    // silent and in step with the donor's until the samples are in, and keeps that one load through its rollbacks and a second restore
+    TEST(sound_engine_restores_a_named_stream_from_its_own_load)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream(6);
+        std::atomic<bool> gate{true};
+        std::atomic<int> headers{0}, loadsOf520{0};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 520 || lsn > 524 || sectors * 2048u > file.size())
+                return false;
+            if (sectors == 1)
+                ++headers;
+            else
+            {
+                while (!gate.load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (lsn == 520)
+                    ++loadsOf520;
+            }
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        auto frames = [&](int n, std::vector<int16_t> &out) {
+            for (int f = 0; f < n; ++f)
+            {
+                e.advanceFrame(1);
+                std::vector<int16_t> buf(2 * 800);
+                e.mix(buf.data(), 800);
+                out.insert(out.end(), buf.begin(), buf.end());
+            }
+        };
+        auto loud = [](const std::vector<int16_t> &v) { return std::any_of(v.begin(), v.end(), [](int16_t s) { return s != 0; }); };
+        const uint32_t music = e.playStream(520, 0x400, 0, 1);
+        CHECK(music != 0);
+        e.waitStreams();
+        std::vector<int16_t> warm;
+        frames(2, warm);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot donor;
+        st.save(donor, 0);
+        CHECK(donor.blobs.size() == 1u && donor.remade == std::vector<uint8_t>({1}));
+        loadOtherStreams(e, 521);
+        const rb::Snapshot named = withoutRemadeBlobs(donor);
+        gate = false;   // the joiner's download of it does not come yet
+        const int headersBefore = headers, loadsBefore = loadsOf520;
+        CHECK(st.load(named) && e.playing(music));
+        CHECK(headers == headersBefore);   // nothing read on this thread
+        std::vector<int16_t> quiet;
+        frames(4, quiet);
+        CHECK(!loud(quiet));
+        rb::Snapshot joiner, early;
+        st.save(joiner, 0);
+        CHECK(joiner.blobs.size() == 1u && joiner.blobs[0]);   // its own load's buffer
+        const rb::Blob own = joiner.blobs[0];
+        // a rollback, and the named state restored again, while the load waits: the same load
+        CHECK(st.load(named));
+        st.save(early, 0);
+        CHECK(early.blobs[0] == own);
+        frames(2, quiet);
+        CHECK(st.load(joiner));
+        st.save(early, 0);
+        CHECK(early.blobs[0] == own);
+        gate = true;
+        e.waitStreams();
+        CHECK(loadsOf520 == loadsBefore + 1);   // one load of it in all
+        // in step: the joiner's 4 silent frames left the state the donor's 4 heard frames leave
+        CHECK(st.load(donor));
+        std::vector<int16_t> heard;
+        frames(4, heard);
+        rb::Snapshot donorAfter;
+        st.save(donorAfter, 0);
+        CHECK(loud(heard) && st.compare(joiner, donorAfter).equal);
+        // and once in, it is heard
+        CHECK(st.load(named));
+        std::vector<int16_t> late;
+        frames(2, late);
+        CHECK(loud(late));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // a restored state's stream names come from another player's machine: one out of the range a header may give (a channel turn of
+    // 0 or not of whole blocks, more than 64 MB) is refused, and so are new loads asking for more than 128 MB in all, before any is made
+    TEST(sound_engine_refuses_named_streams_out_of_range_or_too_big_in_all)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream(6);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 540 || lsn > 546 || sectors * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        for (uint32_t lsn = 540; lsn < 543; ++lsn)
+            CHECK(e.playStream(lsn, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot saved;
+        st.save(saved, 0);
+        CHECK(saved.blobs.size() == 3u);
+        loadOtherStreams(e, 543);
+        const rb::Snapshot named = withoutRemadeBlobs(saved);
+        // the 3 mono streams' names are the piece's last bytes: per stream, its StreamName (lsn, start, perCh, inter, nch) and a blob index
+        const auto withField = [&](int stream, int field, uint32_t v) {
+            rb::Snapshot s = named;
+            const size_t at = s.bytes.size() - size_t(3 - stream) * 24u + size_t(field) * 4u;
+            std::memcpy(s.bytes.data() + at, &v, 4);
+            return s;
+        };
+        CHECK(st.load(named));   // as it is
+        for (const uint32_t inter : {0u, 0xFFFFFFF0u})
+            CHECK(!st.load(withField(0, 3, inter)));
+        CHECK(!st.load(withField(1, 2, (64u << 20) + 1)));   // a channel past 64 MB
+        CHECK(!st.load(withField(2, 1, (64u << 20) + 2048)));   // samples past the file's first 64 MB
+        rb::Snapshot big = named;   // 3 streams of 60 MB each: each in range, 180 MB in all
+        for (int k = 0; k < 3; ++k)
+        {
+            const uint32_t perCh = 60u << 20;
+            std::memcpy(big.bytes.data() + big.bytes.size() - size_t(3 - k) * 24u + 8u, &perCh, 4);
+        }
+        CHECK(!st.load(big));
+        e.waitStreams();   // the loads the first restore began read `file`: they end before it goes
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // ...and a name that came with its samples is checked too (it would be saved again, for the next joiner): one out of range, or not
+    // of its samples' size, is refused. A stereo stream comes with the samples of both channels or of neither
+    TEST(sound_engine_refuses_a_named_stream_with_samples_out_of_range_or_half_given)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> mono = testStream(6);
+        const uint32_t start = 0x800, pair = 0x40, inter = pair / 2, perCh = 4 * inter;
+        std::vector<uint8_t> stereo(2048 * 2, 0);
+        std::memcpy(stereo.data(), " KPV", 4);
+        const uint32_t fields[5] = {perCh, start, pair, 24000, 2};
+        std::memcpy(stereo.data() + 4, fields, sizeof fields);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn == 550 ? mono : stereo;
+            if ((lsn != 550 && lsn != 551) || sectors * 2048u > f.size())
+                return false;
+            std::memcpy(dst, f.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        CHECK(e.playStream(550, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot saved;
+        st.save(saved, 0);
+        CHECK(saved.blobs.size() == 1u && saved.blobs[0]);
+        // the mono stream's name is the piece's last bytes but its blob index: lsn, start, perCh, inter, nch
+        const auto withField = [&](int field, uint32_t v) {
+            rb::Snapshot s = saved;
+            std::memcpy(s.bytes.data() + s.bytes.size() - 24u + size_t(field) * 4u, &v, 4);
+            return s;
+        };
+        CHECK(st.load(saved));
+        CHECK(!st.load(withField(3, 0)));      // a channel turn of 0, its samples given
+        CHECK(!st.load(withField(2, 4000)));   // a size that is not its samples'
+        CHECK(!st.load(withField(0, 0xFFFFFFFFu)));   // a place whose sectors run past 32 bits, its samples given (saved again for the next joiner)
+        e.stopAll();
+        CHECK(e.playStream(551, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::Snapshot two;
+        st.save(two, 0);
+        CHECK(two.blobs.size() == 2u && two.remade == std::vector<uint8_t>({1, 1}));
+        CHECK(st.load(two) && st.load(withoutRemadeBlobs(two)));
+        rb::Snapshot half = two;   // the left channel's samples, the right one's for this PC to load
+        half.blobs[1] = nullptr;
+        CHECK(!st.load(half));
+        e.waitStreams();
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // a load is one stream's only when all five values of its place match (lsn, start, perCh, inter, nch): a restored state's name of the
+    // same lsn and sizes but another start (another player's machine) gets a load of its own, and a stream this PC starts later does not
+    // share that one
+    TEST(sound_engine_shares_a_load_only_for_the_same_place_in_all_its_values)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream(6);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 580 || lsn > 584 || sectors * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        CHECK(e.playStream(580, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot saved;
+        st.save(saved, 0);
+        loadOtherStreams(e, 581);
+        rb::Snapshot named = withoutRemadeBlobs(saved);
+        const uint32_t start = 0x30 + 2048;   // the header's start is 0x30: the same lsn and sizes, another place
+        std::memcpy(named.bytes.data() + named.bytes.size() - 24u + 4u, &start, 4);
+        CHECK(st.load(named));
+        rb::Snapshot elsewhere;
+        st.save(elsewhere, 0);
+        CHECK(elsewhere.blobs.size() == 1u && elsewhere.blobs[0]);
+        e.waitStreams();
+        e.stopAll();
+        CHECK(e.playStream(580, 0x400, 0, 1) != 0);   // the header's own place
+        rb::Snapshot own;
+        st.save(own, 0);
+        CHECK(own.blobs.size() == 1u && own.blobs[0] && own.blobs[0].get() != elsewhere.blobs[0].get());
+        e.waitStreams();
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // the new loads of a restored state are held to kMaxNamedLoadBytes by what the loader will read from the disc, not by the samples they
+    // keep (a stereo stream of 128 bytes a channel whose turns are 32 MB reads 32 MB), and a place whose last sector is past 32 bits of
+    // sectors is refused
+    TEST(sound_engine_holds_named_loads_to_what_they_read_and_refuses_a_place_past_the_disc)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> mono = testStream(6);
+        const uint32_t start = 0x800, pair = 0x40, perCh = 4 * (pair / 2);
+        std::vector<uint8_t> stereo(2048 * 2, 0);
+        std::memcpy(stereo.data(), " KPV", 4);
+        const uint32_t fields[5] = {perCh, start, pair, 24000, 2};
+        std::memcpy(stereo.data() + 4, fields, sizeof fields);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn >= 590 && lsn < 595 ? stereo : mono;
+            if (lsn < 590 || lsn > 600 || sectors * 2048u > f.size())
+                return false;
+            std::memcpy(dst, f.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        for (uint32_t lsn = 590; lsn < 595; ++lsn)
+            CHECK(e.playStream(lsn, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot saved;
+        st.save(saved, 0);
+        CHECK(saved.blobs.size() == 10u);
+        loadOtherStreams(e, 596);
+        const rb::Snapshot named = withoutRemadeBlobs(saved);
+        CHECK(st.load(named));   // as they are: a few KB each
+        e.waitStreams();
+        loadOtherStreams(e, 596);
+        // each stereo stream's name and its two blob indices are the piece's last 5 * 28 bytes: lsn, start, perCh, inter, nch
+        rb::Snapshot wide = named;   // turns of 32 MB: each reads 32 MB for 256 bytes of samples, 160 MB in all
+        const uint32_t inter = 32u << 20;
+        for (int k = 0; k < 5; ++k)
+            std::memcpy(wide.bytes.data() + wide.bytes.size() - size_t(5 - k) * 28u + 12u, &inter, 4);
+        CHECK(!st.load(wide));
+        rb::Snapshot far = named;   // the first stream's lsn where its sectors run past 32 bits
+        const uint32_t lsn = 0xFFFFFFFFu;   // its one sector (byte 0x800 on) is lsn + 1: past 32 bits
+        std::memcpy(far.bytes.data() + far.bytes.size() - 5u * 28u, &lsn, 4);
+        CHECK(!st.load(far));
+        e.waitStreams();
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // a joiner whose read of a named stream fails (a disc chunk that never comes) plays it silent to the same end as the donor's
+    TEST(sound_engine_named_stream_whose_read_fails_ends_as_the_donors_does)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream(6);
+        std::atomic<bool> fail{false};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 530 || lsn > 534 || sectors * 2048u > file.size() || (fail && lsn == 530 && sectors > 1))
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const auto framesToEnd = [&](uint32_t h) {
+            int n = 0;
+            std::vector<int16_t> drop(2 * 800);
+            while (e.playing(h) && n < 1000)
+            {
+                e.advanceFrame(1);
+                e.mix(drop.data(), 800);
+                ++n;
+            }
+            return n;
+        };
+        const uint32_t music = e.playStream(530, 0x400, 0, 1);
+        CHECK(music != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot donor;
+        st.save(donor, 0);
+        const int donorEnd = framesToEnd(music);
+        CHECK(donorEnd > 0 && donorEnd < 1000);
+        loadOtherStreams(e, 531);
+        fail = true;
+        CHECK(st.load(withoutRemadeBlobs(donor)) && e.playing(music));
+        e.waitStreams();   // the load gives up
+        CHECK(framesToEnd(music) == donorEnd);
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
@@ -14418,6 +14818,8 @@ TEST(bigmap_relocate_tree_moves_the_child_slots_the_ptr_list_leaves_out)
     CHECK(bm::relocateTree(r, img, size, uint32_t(ram.size())) == 0u);   // nothing left in the old range
 }
 
+// The big-map version of a stage only when the match asks for it (WOTM_BIGMAP=1, from MATCH bigmap=1 or the copy's environment):
+// without it every game, 64 or 128 MB, plays the stock stage, whatever its level patch says
 TEST(bigmap_stage_choice_takes_the_level_patch_then_the_test_variables)
 {
     const bm::View env = bm::View::parse("9000", "1500,8000");
@@ -14433,7 +14835,9 @@ TEST(bigmap_stage_choice_takes_the_level_patch_then_the_test_variables)
     info.fogMin = 0.f;
     info.fogMax = 10000.f;
     info.fogMaxVal = 255.f;
-    c = bm::choose(&info, false, env);
+    c = bm::choose(&info, false, env);   // the match did not ask: the stock stage, no gate and none of the patch's view
+    CHECK(!c.wanted && c.view.farClip == 0.f && c.view.fogMax == 0.f);
+    c = bm::choose(&info, true, env);
     CHECK(c.wanted && c.view.farClip == 12000.f && c.view.fogMin == 0.f && c.view.fogMax == 10000.f && c.view.fogMaxVal == 255.f);
     // a patch with a view but no bigMap: no gate (the view applies only under it)
     info.bigMap = false;
@@ -14441,8 +14845,21 @@ TEST(bigmap_stage_choice_takes_the_level_patch_then_the_test_variables)
     // a patch that asks for the big map with no view: the variables' view (a test run's far clip and fog)
     wotm::levelpatch::StageInfo bare;
     bare.bigMap = true;
-    c = bm::choose(&bare, false, env);
+    c = bm::choose(&bare, true, env);
     CHECK(c.wanted && c.view.farClip == 9000.f && c.view.fogMin == 1500.f);
+    CHECK(!bm::choose(&bare, false, env).wanted);
+}
+
+// A level patch that asks for the big map is applied only to a load with the big map on (the match asked and the gate armed);
+// otherwise the stage loads stock, with none of its copies in a 64 MB arena. A patch that asks for nothing applies to every load
+TEST(levelpatch_a_big_map_patch_applies_only_on_a_big_map_load)
+{
+    wotm::levelpatch::StageInfo big;
+    big.bigMap = true;
+    CHECK(!wotm::levelpatch::appliesTo(big, false));
+    CHECK(wotm::levelpatch::appliesTo(big, true));
+    const wotm::levelpatch::StageInfo stock;
+    CHECK(wotm::levelpatch::appliesTo(stock, false) && wotm::levelpatch::appliesTo(stock, true));
 }
 
 TEST(bigmap_rollback_range_holds_every_moved_table_and_the_marker_only_while_on)
@@ -15779,4 +16196,31 @@ TEST(training_damage_numbers_follow_the_option)
         CHECK(damageNumbersShown(training, true) == true);
         CHECK(damageNumbersShown(training, false) == false);
     }
+}
+
+// An online PC whose WOTM_MATCH stage is not in its mods/ can never play that fight: it refuses itself before joining, with a line that
+// names the stage. Offline (no WOTM_NET), or with the stage found, nothing is refused
+TEST(matchstage_an_online_pc_without_the_stage_refuses_itself)
+{
+    namespace ms = wotm::matchstage;
+    using L = ms::Lookup;
+    CHECK(ms::onlineRefusal(true, L::Found, "t1", false).empty());
+    CHECK(ms::onlineRefusal(false, L::NotFound, "t1", false).empty());
+    CHECK(ms::onlineRefusal(false, L::BaseNotStage, "t1", false).empty());
+    const std::string map = ms::onlineRefusal(true, L::NotFound, "t1", false);
+    CHECK(map == "This match is on the map \"t1\", which is not in your mods folder: you can't join it");
+    const std::string custom = ms::onlineRefusal(true, L::NotFound, "bridge", true);
+    CHECK(custom == "This match is on the custom stage \"bridge\", which is not in your mods folder: you can't join it");
+    const std::string base = ms::onlineRefusal(true, L::BaseNotStage, "t1", false);
+    CHECK(base == "This match is on the map \"t1\", whose base in your mods folder is not a stage: you can't join it");
+}
+
+// The network is on only with both WOTM_NET and WOTM_FIXEDSTEP set (without the fixed step wotm_sync.inc turns it off), so only then
+// can a missing stage be a refusal
+TEST(matchstage_the_network_is_on_with_an_address_and_the_fixed_step)
+{
+    namespace ms = wotm::matchstage;
+    CHECK(ms::networkOn("127.0.0.1:7811", "1"));
+    CHECK(!ms::networkOn("127.0.0.1:7811", nullptr) && !ms::networkOn("127.0.0.1:7811", ""));
+    CHECK(!ms::networkOn(nullptr, "1") && !ms::networkOn("", "1"));
 }

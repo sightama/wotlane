@@ -41,6 +41,7 @@ namespace wotm_net
         // the server, and its own seat's inputs in the timeline are the ones the server sealed, as every other seat's
         bool clock = false;
         int wire = proto::kWire;   // this build's wire level, said on the match connection (WireLevel) from kWireWideSeats; test: lower
+        bool sayStepSeen = true;   // answers a Step with StepSeen (#124); test: false, a client that never does
     };
 
     class MatchClient
@@ -169,6 +170,8 @@ namespace wotm_net
         uint32_t demotedAt() const;
         // true when its last demotion is for the rest of the fight (demoted again within 30 s): the server takes no Promote
         bool demotedForGood() const;
+        // #124: the frame the match switches its step from (proto::Step: every frame from it is `step` fields), kNoFrame if it never did
+        uint32_t stepFrom(uint8_t &step) const;
         // A member whose HELLO said repair=1: the frame its state last differed from the copy's on (proto::Repair), kNoFrame if never.
         // The copy's state then arrives as a joiner's (snapshot()), for its game to load and run on from
         uint32_t repairAt() const;
@@ -255,6 +258,8 @@ namespace wotm_net
         uint32_t takeover_ = kNoFrame;
         uint32_t demoted_ = kNoFrame;   // the frame its seat last went to the stream from (proto::Demote)
         bool demotedForGood_ = false;
+        uint32_t stepFrom_ = kNoFrame;   // proto::Step (#124)
+        uint8_t stepTo_ = 0;
         uint32_t repair_ = kNoFrame;   // the frame of the last Repair (its state differed from the copy's)
         bool repairPending_ = false;   // true between Repair and repaired(): keeps sealed inputs from being discarded before catch-up
         bool promoteStatePending_ = false;   // true between requestPromoteState() and restored(): accepts fresh copy state on demote retry
