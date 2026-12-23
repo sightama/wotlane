@@ -78,7 +78,11 @@ logs only (the server-side DESYNC and "left the match" checks are local only).
   describes all tabs. CPU: cumulative CPU time of every browser process (`SystemInfo.getProcessInfo`) over the play window; `perf` says
   when the machine itself is the limit (fps under 50 with the browser using over 75% of the cores).
 - Chromium (headless shell, software GL) is the default; `--browser chrome` uses the installed Chrome with the GPU, `--headed` shows the
-  windows. `--isolation browser` starts one browser per player. `--firefox K` makes the last K players of every lobby use Playwright's Firefox
+  windows. Both need `WOTM_LANE_AWAY=1` (Lane said they stepped away): a headless installed Chrome took Lane's focus while Lane was at
+  the Mac, and a window takes the screen. `refuseUnsafeLaunch` in `lib/infra.mjs` refuses the installed Chrome and Brave (a `chrome`
+  or `msedge` channel), any `executablePath` and `headless: false` on every engine; `loadPlaywright()`, the one way the tools get
+  Playwright, checks every launch with it, and so does `muted()`. Without the switch, use `--browser firefox` (the real GPU) or
+  `--browser chromium` (software GL), headless. `--isolation browser` starts one browser per player. `--firefox K` makes the last K players of every lobby use Playwright's Firefox
   (a mixed lobby; needs a build with Firefox support). The lobby gets its own window height (`--lobby-height`; the card is taller than 400 px with 8
   members and scrolls) and the game its own size (`--height`).
 - `PS2X_PAD` scripted pads are not used: the page address doesn't pass `PS2X_PAD` to the game (`web/pageenv.js` allowlist), and the harness drives the keyboard. In the browser build a script's seconds count from the first pad read (`g_ps2PadClock`, `native/runtime/wotm_pad.inc`), because raylib's `GetTime()` is a wall-clock time there.
@@ -163,11 +167,11 @@ status shows "Stopped: ...", the runtime's abort); exit 2 on bad usage.
 
 ## GPU dust check
 
-`node tools/browser_mp_test/dustcheck.mjs chrome|firefox|brave <page url> [secs] [--log <file>] [--headless]` opens an AI vs AI fight on a served
+`node tools/browser_mp_test/dustcheck.mjs firefox|chrome|brave <page url> [secs] [--log <file>] [--headed]` opens an AI vs AI fight on a served
 page (`python3 tools/serve_web.py --site <dist> --data <disc folder>`) with `WOTM_GPUDUST=1 WOTM_DUSTCHECK=1` from the address and
 sums the game's `[dustcheck]` lines: each GPU dust texture read back against the CPU raster of the same sprites (`docs/passos/NATIVO.md`).
-Exit 1 when a texel is off by more than 2 levels or no line came (the GPU path did not run). The browser opens a window; `--headless`
-runs without one, where Chromium may draw with software GL instead of the GPU.
+Exit 1 when a texel is off by more than 2 levels or no line came (the GPU path did not run). The browser runs headless (Firefox draws on
+the GPU there; a headless Chrome may use software GL); `--headed` opens a window, with `WOTM_LANE_AWAY=1` only.
 
 ## Rollback synctest
 

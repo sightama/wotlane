@@ -46,9 +46,13 @@ export function bigMapRefusal(pageText) {
 // A bigmap_join.mjs result against what the view expects: 'refused' (the page's gate keeps it off the big map) or 'joined' (it draws the
 // copy's stream). {ok, why}: a join needs a first frame, a thin frame rate, no unexpected console error, and it stays on the stream (no
 // promotion or game frame rate, no desync, not taken out)
-export function judgeJoin(expect, r) {
+export function judgeJoin(expect, r, reason = '') {
   const errors = r.consoleErrors?.count ? `; ${r.consoleErrors.count} console error(s), first: ${r.consoleErrors.first[0]}` : '';
-  if (r.refused) return { ok: expect === 'refused' && !errors, why: `refused: ${r.refused}${errors}` };
+  // `reason`: the page's own reason the view must be refused for (window.wotmBigMapBlock: 'phone', 'gl', 'memory'), so a phone view
+  // refused for drawing in software does not pass as refused for being a phone
+  if (r.refused && reason && r.refusedBy !== reason)
+    return { ok: false, why: `refused for ${r.refusedBy || 'an unknown reason'}, not ${reason}: ${r.refused}${errors}` };
+  if (r.refused) return { ok: expect === 'refused' && !errors, why: `refused${reason ? ` (${reason})` : ''}: ${r.refused}${errors}` };
   if (r.error) return { ok: false, why: `${r.error}${errors}` };
   if (expect === 'refused') return { ok: false, why: `joined (first frame ${r.firstFrameS} s) where it must be refused` };
   if (!r.seatFps?.thin) return { ok: false, why: `first frame ${r.firstFrameS} s, but no thin frame rate (it never drew the stream)${errors}` };

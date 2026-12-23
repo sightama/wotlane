@@ -1,6 +1,6 @@
 // ABOUTME: Where the checks run: a local wotm_server plus tools/serve_web.py on free ports (heavy runs), or the live site behind its
 // ABOUTME: password. Also launches the browser(s) and samples the browsers' CPU through the DevTools SystemInfo domain.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { openSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -10,13 +10,38 @@ import { createRequire } from 'node:module';
 export const REPO = resolve(new URL('../../..', import.meta.url).pathname);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// playwright from this folder's node_modules, else the global npm root (`npm root -g`)
+// playwright from this folder's node_modules, else the global npm root (NODE_PATH, Homebrew's, then `npm root -g`), with every engine's
+// launches guarded (guardPlaywright): the one way the tools get Playwright
 export async function loadPlaywright() {
-  try {
-    return await import('playwright');
-  } catch { /* not installed here */ }
-  const root = process.env.NODE_PATH || '/opt/homebrew/lib/node_modules';
-  return createRequire(join(root, 'x.js'))('playwright');
+  return guardPlaywright(await (async () => {
+    try {
+      return await import('playwright');
+    } catch { /* not installed here */ }
+    const roots = [process.env.NODE_PATH, '/opt/homebrew/lib/node_modules'].filter(Boolean);
+    for (const root of roots) {
+      try { return createRequire(join(root, 'x.js'))('playwright'); } catch { /* not there */ }
+    }
+    return createRequire(join(execFileSync('npm', ['root', '-g']).toString().trim(), 'x.js'))('playwright');
+  })());
+}
+
+// Playwright whose chromium, firefox and webkit check every launch and persistent context with refuseUnsafeLaunch first, whatever built
+// their options; everything else passes through
+export function guardPlaywright(pw) {
+  const guarded = (engine, type) => new Proxy(type, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop === 'launch') return async (opts = {}) => { refuseUnsafeLaunch(engine, opts); return value.call(target, opts); };
+      if (prop === 'launchPersistentContext') return async (dir, opts = {}) => { refuseUnsafeLaunch(engine, opts); return value.call(target, dir, opts); };
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return new Proxy(pw, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop);
+      return ['chromium', 'firefox', 'webkit'].includes(prop) && value ? guarded(prop, value) : value;
+    },
+  });
 }
 
 export function freePort() {
@@ -147,12 +172,35 @@ async function loginCookies(base, password) {
 export const MUTE_ARGS = ['--mute-audio'];
 export const MUTE_PREFS = { 'media.volume_scale': '0.0' };
 
-// `opts` for playwright[engine].launch(), muted: chromium (Chrome and Brave included) and firefox; webkit has no switch for it
+// Lane is often at the Mac while the checks run: a headless installed Chrome (and Brave, Edge or any browser binary of the machine's) took
+// Lane's focus once, and a visible window takes the screen. So a browser starts headless and from Playwright's own builds unless
+// WOTM_LANE_AWAY=1 (Lane said they stepped away)
+export function refuseUnsafeLaunch(engine, opts) {
+  if (process.env.WOTM_LANE_AWAY === '1') return;
+  if (engine === 'chromium' && (/^(chrome|msedge)/.test(opts.channel ?? '') || opts.executablePath))
+    throw new Error(`refusing to start the installed Chrome or Brave (${opts.channel ?? opts.executablePath}): it can take the focus while Lane is ` +
+      'at the Mac (Lane\'s rule: headless, no windows, mouse or focus). Use --browser firefox (Playwright\'s Firefox, on the real graphics ' +
+      'card) or --browser chromium (Playwright\'s Chromium, which draws in software); set WOTM_LANE_AWAY=1 only when Lane is away');
+  if (opts.executablePath)
+    throw new Error(`refusing to start a browser outside Playwright's own (${engine}: ${opts.executablePath}): it can take the focus while ` +
+      'Lane is at the Mac (Lane\'s rule: headless, no windows, mouse or focus). Leave out executablePath so Playwright starts its own ' +
+      'headless build; set WOTM_LANE_AWAY=1 only when Lane is away');
+  if (opts.headless === false)
+    throw new Error(`refusing to open a visible browser window (${engine}): it takes the screen and the focus while Lane is at the Mac ` +
+      '(Lane\'s rule: headless, no windows, mouse or focus). Run headless (leave out --headed); set WOTM_LANE_AWAY=1 only when Lane is away');
+}
+
+// `opts` for playwright[engine].launch(), muted: chromium (Chrome and Brave included) and firefox; webkit has no switch for it. The
+// options are checked here too (refuseUnsafeLaunch), so a refused browser fails before anything starts
 export function muted(engine, opts = {}) {
+  refuseUnsafeLaunch(engine, opts);
   if (engine === 'firefox') return { ...opts, firefoxUserPrefs: { ...(opts.firefoxUserPrefs ?? {}), ...MUTE_PREFS } };
   if (engine === 'chromium') return { ...opts, args: [...(opts.args ?? []), ...MUTE_ARGS] };
   return opts;
 }
+
+// a --browser name whose pages speak the DevTools protocol (CPU throttling, profiles, thread stacks): the Chromium family
+export const cdpBrowser = (browser) => ['chromium', 'chrome', 'brave'].includes(browser);
 
 // launch options of a Chromium-family browser: Playwright's Chromium (software GL), the installed Chrome or Brave (the real GPU)
 export function chromiumOptions({ browser = 'chromium', headed = false, unlockFrames = false }) {

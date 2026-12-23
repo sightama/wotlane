@@ -1,25 +1,22 @@
 // ABOUTME: Checks the lobby's member list end to end in a real browser with three players on a local wotm_server: each member's ping
 // ABOUTME: and device health chips, the warning, and the owner's Remove (with the ban) and Make owner. No game is loaded.
 // Run: node tools/browser_lobby_test/run.mjs [--browser chromium|firefox|brave|all]   (needs sh tools/test_net.sh notest first, and Playwright:
-// see tools/browser_mp_test/README.md; brave: the installed Brave, WOTM_BRAVE names its binary; all skips Brave where it is not installed)
-import { spawn, execFileSync } from 'node:child_process';
+// see tools/browser_mp_test/README.md; brave: the installed Brave, WOTM_BRAVE names its binary, only with WOTM_LANE_AWAY=1; all skips Brave without them)
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { muted } from '../browser_mp_test/lib/infra.mjs';
+import { loadPlaywright, muted } from '../browser_mp_test/lib/infra.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..');
-const require = createRequire(import.meta.url);
-let playwright;
-try { playwright = require('playwright'); } catch { playwright = require(join(execFileSync('npm', ['root', '-g']).toString().trim(), 'playwright')); }
+const playwright = await loadPlaywright();
 
 const arg = process.argv.indexOf('--browser');
 const which = arg > 0 ? process.argv[arg + 1] : 'chromium';
 const BRAVE = process.env.WOTM_BRAVE || '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser';
-const browsers = which === 'all' ? ['chromium', 'firefox', ...(existsSync(BRAVE) ? ['brave'] : [])] : [which];
+const browsers = which === 'all' ? ['chromium', 'firefox', ...(existsSync(BRAVE) && process.env.WOTM_LANE_AWAY === '1' ? ['brave'] : [])] : [which];
 
 const server = join(repo, 'native/net/build/wotm_server');
 if (!existsSync(server)) throw new Error('build the server first: sh tools/test_net.sh notest');
