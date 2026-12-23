@@ -225,6 +225,7 @@ namespace wotm_net::load
                 c.bots = proto::seatList(b->match["bots"], std::atoi(b->match["players"].c_str()));
                 c.watch = b->match["watch"] == "1";
                 c.lateJoin = b->match["join"] == "1";
+                c.clock = b->match["clock"] == "1";   // a fight on the server clock: proposals (a thin bot's samples go out only then: sampleDue)
                 std::string err;
                 if (!clients.back()->start(c, err))
                     return fail(b->name + ": " + err);
