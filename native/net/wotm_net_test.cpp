@@ -7648,6 +7648,25 @@ namespace
         CHECK(match.at("stage") == "4" && !match.count("bigmap"));
     }
 
+    // a player who waits out a big fight is checked like any other for the next fight (its monster must be playable in the world), and
+    // takes one of the world's places: with them all taken, the next player hears the world is full
+    TEST(bigmap_world_waiters_are_checked_and_take_places)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        cfg.maxPlayers = 2;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("bigmap") == "1");   // her fight runs, big
+        LineSocket bad;
+        CHECK(joinWorld(bad, cfg.port, "Bad", 6).rfind("ERROR ", 0) == 0);   // the spider has no files on the disc
+        LineSocket b, c;
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");   // waits
+        CHECK(joinWorld(c, cfg.port, "Cai", 5).rfind("ERROR world-full ", 0) == 0);
+    }
+
     // a lobby: its owner can't pick a big-map stage while a member's game is 64 MB, and a 64 MB player can't join a lobby on one
     // a watcher loads the stage too: a 64 MB game can't watch the world on a big-map city
     TEST(bigmap_world_refuses_a_64_mb_watcher_on_a_big_map)
