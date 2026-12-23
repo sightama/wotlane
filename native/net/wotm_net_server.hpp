@@ -446,10 +446,10 @@ namespace wotm_net
             bool warmedUp = false;           // ServerConfig::clockOwnStart: its game played its own first second past the start (pace)
             Clock::time_point lastSend{};
             bool dirty = false;
-            // how this player's input packets arrived since the last diagnostics line (Server::diagTick)
+            // how this player's input packets arrived since the last diagnostics line (Server::diagTick), and how many the server sent it
             struct InputWindow
             {
-                uint32_t packets = 0, behindSamples = 0, behindMax = 0;
+                uint32_t packets = 0, behindSamples = 0, behindMax = 0, outPackets = 0;
                 uint32_t holdBehindMax = 0;   // the most frames the Holdback judged it behind by (holdbackTick)
                 double gapSumMs = 0, gapMaxMs = 0, behindSum = 0;
             } window;
