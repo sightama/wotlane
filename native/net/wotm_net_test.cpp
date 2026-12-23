@@ -7721,10 +7721,28 @@ namespace
         hello(big, cfg.port, "b1", "ram=128");
         big.sendLine("JOIN " + code + " Bia 4");   // a 128 MB member joins it
         CHECK(readUntil(big, "JOINED").rfind("JOINED", 0) == 0);
+        LineSocket small;   // another 64 MB member joins it while it waits
+        hello(small, cfg.port);
+        small.sendLine("JOIN " + code + " Cai 5");
+        CHECK(readUntil(small, "JOINED").rfind("JOINED", 0) == 0);
+        LineSocket lister;   // the list never says the lobby is on a big map, even to a 128 MB page
+        hello(lister, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        lister.sendLine("LIST");
+        const std::string rows = linesUntil(lister, "END");
+        CHECK(rows.find("LOBBY " + code + " ") != std::string::npos);
+        std::istringstream listed(rows);
+        for (std::string row; std::getline(listed, row);)
+            if (row.rfind("LOBBY " + code + " ", 0) == 0)
+                CHECK(row.find("bigmap") == std::string::npos);
         host.sendLine("START");
         const std::string hm = readUntil(host, "MATCH"), bm = readUntil(big, "MATCH");
         CHECK(hm.rfind("MATCH ", 0) == 0 && bm.rfind("MATCH ", 0) == 0);
         CHECK(hm.find(" stage=4 ") != std::string::npos && hm.find("bigmap") == std::string::npos && bm.find("bigmap") == std::string::npos);
+        LineSocket watcher;   // a 64 MB WATCH during the fight is never refused for the big map
+        hello(watcher, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        watcher.sendLine("WATCH " + code + " Wes");
+        const std::string watched = readUntil(watcher, "");
+        CHECK(!watched.empty() && watched.find("bigmap-ram") == std::string::npos);
     }
 
     TEST(world_rotates_to_the_next_city_and_sends_everyone_back_to_wait)

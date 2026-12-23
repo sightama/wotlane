@@ -3534,7 +3534,7 @@ namespace wotm_net
             if (conns_[static_cast<size_t>(ci)]->watcher)
                 watching.push_back(ci);
         m->bigMap = bigMapFight(l);
-        m->past16 = cfg_.worldBigMapMonsters > 0 && l.world && bigMapFight(l) && m->dropIn && !m->parked && m->clock.on &&
+        m->past16 = cfg_.worldBigMapMonsters > 0 && m->bigMap && m->dropIn && !m->parked && m->clock.on &&
                     std::all_of(m->slots.begin(), m->slots.begin() + humans, [](const Slot &s) { return s.thin; }) &&
                     std::all_of(seated.begin(), seated.end(), knows) && std::all_of(watching.begin(), watching.end(), knows) &&
                     std::all_of(watching.begin(), watching.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->thin; }) &&
