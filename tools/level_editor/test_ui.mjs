@@ -5,23 +5,19 @@
 // yours is touched: the editor program runs with its own settings file (WOTM_LEVEL_EDITOR_CONFIG) and a temporary mods folder,
 // on free ports, with Edge headless (software rendering: the first stage takes a while).
 // Run: node tools/level_editor/test_ui.mjs            (--keep leaves the temporary folder; --shots <dir> saves a PNG per dialog)
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { killTree, startTestBrowser } from './test_browser.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
 // free ports each run (a program left over from an earlier run can never answer for this one)
 const freePort = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const PORT = await freePort(), DBG = await freePort();
-// kill a program and what it started (on Windows kill() only reaches the launcher, and Edge has helper processes)
-const killTree = (c) => {
-  if (!c || !c.pid) return;
-  try { if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(c.pid), '/T', '/F'], { stdio: 'ignore' }); else c.kill(); } catch { /* gone */ }
-};
 const args = process.argv.slice(2);
 const shotsDir = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : '';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -50,15 +46,11 @@ const serverLog = path.join(tmp, 'server.log');
 const serverOut = fs.openSync(serverLog, 'w');
 const server = spawn(process.platform === 'win32' ? 'python' : 'python3', [path.join(HERE, 'editor.py'), '--serve', '--port', String(PORT)],
   { cwd: REPO, stdio: ['ignore', serverOut, serverOut], env: { ...process.env, WOTM_LEVEL_EDITOR_CONFIG: cfgFile, WOTM_LEVEL_EDITOR_NAMES: path.join(tmp, 'names.json') } });
-const edgePaths = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/microsoft-edge', '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-const browser = edgePaths.find((p) => fs.existsSync(p));
-if (!browser) { console.error('no Edge or Chrome found'); killTree(server); process.exit(2); }
-const edge = spawn(browser, ['--headless=new', '--mute-audio', `--remote-debugging-port=${DBG}`, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-  '--disable-gpu-sandbox', `--user-data-dir=${path.join(tmp, 'profile')}`, '--window-size=1600,900', 'about:blank'], { stdio: 'ignore' });
+const edge = await startTestBrowser(DBG, path.join(tmp, 'profile'), ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-gpu-sandbox', '--window-size=1600,900']);
+if (!edge) { console.error(process.platform === 'darwin' ? "no Playwright Chromium found (npx playwright install chromium)" : 'no Edge or Chrome found'); killTree(server); process.exit(2); }
 let failures = 0;
 const done = (code) => {
-  killTree(server); killTree(edge);
+  killTree(server); edge.stop();
   setTimeout(() => { if (!args.includes('--keep')) try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* Edge still holds its profile: the exit code comes from the checks */ } process.exit(code); }, 500);
 };
 process.on('uncaughtException', (e) => { console.error(e); done(1); });
@@ -1057,7 +1049,12 @@ const expectSptNames = (pts, caps) => pts.map((p, i) => {
   const n = pts.slice(0, i + 1).filter((q) => q.list === p.list).length;
   return (p.list === 0 ? 'Story' : SPT_NAMES[p.list] + ' ' + n) + (n > caps[p.list] ? ' · past room' : '');
 });
-const labelsNow = async () => JSON.parse(await ev('JSON.stringify(window.wotmDebug.markerLabels())'));
+// the labels are placed once a frame (software drawing can take most of a second a frame): read them after the page has drawn two
+// frames since the last change, so a label of the mode or view before it is gone
+const labelsNow = async () => {
+  await ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+  return JSON.parse(await ev('JSON.stringify(window.wotmDebug.markerLabels())'));
+};
 await check('start points in the view: a label over each cone names it, and goes with the camera', async () => {
   await goMode('spt');
   await ev(`${D}.setView(false)`);
