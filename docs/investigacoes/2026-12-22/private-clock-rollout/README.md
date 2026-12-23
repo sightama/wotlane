@@ -55,6 +55,7 @@ Only argued (code reading, no run):
 | A 2-member desync ends the match (no copy, no referee) | No: the same as lockstep |
 | #597, #608 (copy restart, thin watchdog) | No: world fights only |
 | Native lobby clients send no wire level | No: they stay in lockstep, as today |
+| A client below wire 16 coming into a match after its switch | No: #599 refuses it on every way in (watch, drop-in, the match's Welcome), with the reason |
 
 ## 3. Checks still missing (pass marks fixed now)
 
@@ -70,17 +71,28 @@ All run after #602 is merged, on its build, through `heavy-run`.
    `python3 tools/net_checks.py --port 7911 --server-arg=--server-clock --server-arg=--private-clock --only <check>` for `pause_screen`,
    `quit_match`, `pause_3p`, `rollback_pause`, `rebuild_level` and `wins_target` (`wins_target` 3 times).
    Pass: every run exits 0.
-5. **Browser A/B in Chrome, Firefox and Brave**, about 15 min a browser (2 rounds), **quiet Mac and visible windows** (Lane away).
-   `private_clock_ab.sh` drives Chrome only today: it needs `--browser` passed to `latency.mjs` (a few lines, to be added).
+5. **Browser A/B in Chrome, Firefox and Brave**, about 15 min a browser (2 rounds), **quiet Mac** (timing); the tabs are headless (no
+   `--headed`). `sh tools/browser_mp_test/private_clock_ab.sh --site runtime/web_dist --data runtime/web_data --rounds 2 --exclusive`
+   with `--browser chrome`, then `--browser brave`, then `--firefox 3` (every tab in Firefox: no Chromium starts; #618).
    Pass in each browser:
    - the clean players' network waits on the clock are at most half of lockstep's;
    - the far friend is not dropped on the clock;
    - no `event=desync`.
-6. **2-player slow device in a browser**, about 5 min, quiet Mac. One page normal, one a slow device (headless Chromium with software GL draws well under 60 fps). Private clock on, 120 s, then the same with it off as the baseline. `latency.mjs --players 2` does not yet have a switch to put one page on software GL (to be added).
-   Pass:
-   - `event=step_switch` within 15 s of the slow page's first fight frame;
-   - no `event=dropped` for that page;
-   - both pages reach the end.
+6. **2-player slow device in a browser**, about 5 min, quiet Mac, headless. One page normal, one a slow device: the second page in
+   Playwright's Chromium drawing with software GL (#618). The baseline first, with the clock off:
+   `node tools/browser_mp_test/latency.mjs --players 2 --software-gl 1 --secs 120 --browser chrome --site runtime/web_dist --data runtime/web_data`,
+   then the same with `--server-arg --server-clock --server-arg --private-clock`.
+   - **Valid run:** the slow page must hold above 30 and below 60 game frames a second. That is the median `gfps` of its periodic diag
+     reports over the fight (`src=client player=P2 why=periodic`, frame above 0, in `<run>/diag/*.log`), in the clock-on run before the
+     switch and in the baseline run. A run outside that band
+     is void, not failed: repeat it, or slow the page with `--player-env 2:WOTM_FRAMESPIN=<ms>` until it falls inside.
+   - **Baseline, expected:** both pages run at about the slow page's rate (lockstep waits for it). Nobody is taken out while the slow page
+     holds 75% of 60 (45 or more); under that the holdback takes it out (`reason=slow`).
+   - **Pass, clock on:**
+     - `event=step_switch` within 15 s of the slow page's first fight frame;
+     - no `event=dropped` for that page;
+     - both pages reach the end;
+     - the normal page keeps 30 game frames a second after the switch.
 
 ## 4. First step in prod, and what we watch
 
@@ -99,7 +111,7 @@ For the baseline, use the same lines from the last 7 days of private matches in 
 
 Turn it off again if any of these happens:
 - one `event=desync` in a private match on the clock;
-- `reason=behind_clock` take-outs in more than 1 of 10 private matches;
+- `reason=behind_clock` and `reason=no_first_frame` take-outs, together, in more than 1 of 10 private matches;
 - a private match of wire-6-or-later members with no `clock_start`;
 - a player report of a private match that ended or froze.
 
@@ -107,9 +119,11 @@ Turn it off again if any of these happens:
 
 `WOTLANE_PRIVATE_CLOCK=off sh scripts/deploy_server.sh <the deployed ref>` (coord). The deploy restarts `wotm_server`
 (`systemctl restart wotlane-server`), and **every running match ends at that moment**, private and world alike. The pages go back to the
-lobby; there is no live switch. So pick a moment with no private match running (the lobby list), unless a desync forces it.
+lobby; there is no live switch. For a turn-off that is not urgent, wait until no match of any kind runs (the lobby list and the world's
+fight); a desync forces it at once.
 
 - `WOTLANE_SERVER_CLOCK=off` takes `--private-clock` out with it (coord #44): `wotm_server` refuses `--private-clock` without
   `--server-clock`.
-- A pin move to a `wotm_server` older than #582 needs `WOTLANE_PRIVATE_CLOCK=off` in the same or an earlier deploy. An older server
-  refuses any flag it does not know (`wotm_server.cpp` `usage()`), so it would not start, and the deploy would put the previous binary back.
+- A pin move to a `wotm_server` older than #599 needs `WOTLANE_PRIVATE_CLOCK=off` in the same or an earlier deploy: such a server runs
+  the clock without the drop to 30 Hz, so the 2-player risk is back. One older than #582 would not even start with the flag: it refuses
+  any flag it does not know (`wotm_server.cpp` `usage()`), and the deploy would put the previous binary back.
