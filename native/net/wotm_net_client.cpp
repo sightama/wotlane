@@ -747,22 +747,26 @@ namespace wotm_net
         return statePacer_.window();
     }
 
-    static_assert(StatePacer::kPartBytes == proto::kSnapshotPartBytes, "the pacer's window is counted in the state's parts");
+    static_assert(MatchClient::kPacedPartBytes <= proto::kSnapshotPartBytes && StatePacer::kPartBytes == proto::kSnapshotPartBytes,
+                  "a paced part fits a SnapshotPart, and the pacer's largest part is one");
 
     void MatchClient::sendSnapshot(uint32_t frame, const std::vector<uint8_t> &state)
     {
         std::lock_guard<std::mutex> lk(mu_);
         snapshotAsked_ = kNoFrame;
         const uint32_t total = static_cast<uint32_t>(std::min<size_t>(state.size(), proto::kMaxSnapshot));
+        // paced, the parts are small: an input waits behind one part at most beyond the pacer's queue (32 KiB is 52 ms at 5 Mbit/s,
+        // 8 KiB 13 ms); the server takes any part up to kSnapshotPartBytes as long as the offsets run on
+        const uint32_t step = ordered_ ? kPacedPartBytes : proto::kSnapshotPartBytes;
         uint32_t at = 0;
         std::vector<std::vector<uint8_t>> parts;
         do   // an empty state is still one part, so the joiner hears it is complete
         {
             proto::SnapshotPart p;
             p.frame = frame, p.total = total, p.offset = at;
-            p.data.assign(state.begin() + at, state.begin() + std::min(total, at + proto::kSnapshotPartBytes));
+            p.data.assign(state.begin() + at, state.begin() + std::min(total, at + step));
             parts.push_back(proto::encode(p));
-            at += proto::kSnapshotPartBytes;
+            at += step;
         } while (at < total);
         // on one ordered stream the parts are paced behind the inputs; elsewhere (ENet, whose reliable channel has its own flow
         // control beside the inputs' channel) they all go with the next inputs

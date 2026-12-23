@@ -87,6 +87,7 @@ namespace wotm_net
         // frame it filled and with what, in order (a delay rise puts a repeat of the sample before first; a fall's skipped sample fills
         // none and its mouse goes with the next one's)
         static constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
+        static constexpr uint32_t kPacedPartBytes = 8u * 1024u;   // a donated state's part on an ordered transport (sendSnapshot)
         uint32_t pushSample(const PadState &s, std::vector<std::pair<uint32_t, PadState>> *fills = nullptr);
         // a client that runs no game (a thin player, docs/ONLINE.md "Thin players"): its next sample is due when the frame it fills is
         // within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals seen late (a busy page)

@@ -12566,6 +12566,34 @@ namespace
         CHECK(p.window() > 24 * part);
     }
 
+    // the queue a shrink answered still drains after it, at the link's rate: inputs sent before it could have drained (the queue's
+    // share at the shrink, 70 ms here) come back slow for that reason and do not shrink the window again (#600, at real round trips the
+    // window fell 256, 192, 144, 108 KiB in a row); slow ones sent after it do
+    TEST(state_pacer_waits_for_the_shrunk_queue_to_drain_before_judging_again)
+    {
+        using C = StatePacer::Clock;
+        const size_t part = StatePacer::kPartBytes;
+        StatePacer p;
+        p.start(std::vector<std::vector<uint8_t>>(400, std::vector<uint8_t>(part)));
+        C::time_point t{};
+        std::vector<uint8_t> out;
+        uint32_t mark = 1;
+        auto round = [&](int ms) {
+            while (p.next(mark, t, out))
+                ++mark;
+            p.inputSent(mark + 1, t);
+            ++mark;
+            t += std::chrono::milliseconds(ms);
+            p.confirm(mark, t);
+        };
+        round(20), round(20), round(20), round(90), round(90), round(90);   // as above: 16 parts, 32, then a shrink to 24
+        CHECK(p.window() == 24 * part);
+        round(60), round(60), round(60);   // sent at 0, 60 and 120 ms after the shrink: only the last is past the drain (70 ms)
+        CHECK(p.window() == 24 * part);
+        round(60), round(60);   // three slow in a row past the drain: a real queue again, a shrink
+        CHECK(p.window() == 18 * part);
+    }
+
     TEST(state_pacer_starts_small_again_after_a_stall_and_clear_drops_the_rest)
     {
         StatePacer p;
