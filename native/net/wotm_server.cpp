@@ -61,7 +61,7 @@ namespace
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
                     "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start] [--private-clock]] [--thin-stream] [--copy-stall-keeps-seats]\n"
-                    "                    [--copy-restart] [--test-drop-promote]]\n"
+                    "                    [--copy-restart] [--state-at-fight] [--test-drop-promote]]\n"
                     "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779] [--copy-wake <script> [--copy-wake-idle <minutes>]]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
@@ -127,6 +127,8 @@ namespace
                     "              up or 20 s pass; when it leaves, the seats whose game runs (stream-first, demoted) stay and run it\n"
                     "  --copy-restart  when the copy leaves a world fight and another can start (its copy host connected), one starts at\n"
                     "              once from a member's state (twice a fight at most); the thin seats wait 20 s for its drawing\n"
+                    "  --state-at-fight  a stream-first joiner's state is asked once its game is at the fight (its first sample), not\n"
+                    "              when it joins: the state does not share its line with the stage's load, and is fresher\n"
                     "  --thin-stream  with --sim-exe: a spectator whose device only draws (HELLO thin=1, wire level 7) gets the server's\n"
                     "              copy's drawing of a world fight instead of its inputs, and runs no game during the fight\n"
                     "  --copy-secret-file  with no --sim-exe: every world fight's copy runs on another machine, on the copy host that\n"
@@ -249,6 +251,8 @@ int main(int argc, char **argv)
             cfg.simEnv.push_back(argv[++i]);
         else if (a == "--copy-stall-keeps-seats")
             cfg.copyStallKeepsSeats = true;
+        else if (a == "--state-at-fight")
+            cfg.stateAtFight = true;
         else if (a == "--copy-restart")
             cfg.copyRestart = true;
         else if (a == "--server-clock")

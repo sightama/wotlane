@@ -143,6 +143,17 @@ A local `wotm_server --world` is pinned to the dist's id. The run checks the pag
 It fails at once when its server or a web server does not come up, and stops them on Ctrl-C or SIGTERM. Headless and muted; run it
 under heavy-run.
 
+## Joining the world
+
+`node tools/browser_mp_test/join_probe.mjs --browser chromium|firefox --runs N` times a first visitor's join of a local world with a
+fight in progress, behind one throttled line (`--help`): each mark from the navigation to the first stream frame and the promotion,
+the bytes over the line by each, and the worst frame gaps (the visitor's on the stream and on its own game, the keeping member's over
+the visit). `node tools/browser_mp_test/state_at_fight_ab.mjs` runs it with `wotm_server --state-at-fight` off and on, in turn, in
+Firefox and Chromium, and decides from the visits whether the flag goes on, by a rule it prints and writes to `rule.txt` before the
+first run (`lib/ab_stats.mjs`, tested in `test/ab_stats.test.mjs`). It is a timing measurement: run it alone through
+`heavy-run --exclusive`. It refuses to start while the Teamfight Tactics client or `gaming_mode.sh` runs, and `--dry-run` checks
+the guards and what the runs need, and runs the report on made-up visits (which keep the flag off: the decision fails closed on anything that is not a whole measurement), with no browser.
+
 ## Fight screenshot (a web dist before a deploy)
 
 `node tools/browser_mp_test/fightshot.mjs chromium|chrome|firefox|brave <page url> <png> [secs] [--log <file>]` opens an AI vs AI fight
