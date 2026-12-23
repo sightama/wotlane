@@ -412,6 +412,8 @@ namespace wotm_net
             // player's seat, still promotable) instead of taken out; demoted again within kRedemoteMs of the last time (demotedAt) it
             // stays on the stream for the rest of the fight (promote stays false)
             bool streamable = false;
+            int helloWire = 0;   // its lobby connection's wire level (HELLO wire=, Conn::wire)
+            bool stepSeen = false;   // it said StepSeen for the match's Step (#124): until then it is held back from the switch frame
             Clock::time_point demotedAt{};
             Clock::time_point promoteStateAt{};   // last accepted Promote{kNoFrame} fresh-state request for this demotion
             unsigned promoteStateRetries = 0;     // Promote{kNoFrame} count for this demotion (capped at kMaxPromoteStateRetries)
@@ -583,6 +585,11 @@ namespace wotm_net
                 std::vector<PadState> last;                // per seat: its newest sealed input (the history may already be trimmed)
                 std::vector<clock::Slack> slack;           // per seat: how early its proposals come
                 std::vector<clock::Pace> pace;             // per seat: whether its game keeps the sealed frames' pace (its slack counts only then)
+                std::vector<clock::RateWatch> rate;        // per seat: whether its game cannot hold the frame rate (#124)
+                // #124: a private match drops to the game's 30 Hz mode (stepTo fields a frame) from stepFrom, once a member's game cannot
+                // hold 60 (Server::switchToHalfRate); kNoFrame: it has not. Down only, once a match
+                uint32_t stepFrom = 0xFFFFFFFFu;
+                int stepBefore = 0, stepTo = 0;
                 std::vector<clock::DelayAdvice> advice;    // per seat: its delay from its own path and its slack
                 // per seat: since when its inputs (proposed or acknowledged) trail the sealed frames by more than clockBehindMs ({}: not)
                 std::vector<Clock::time_point> behindSince;
@@ -598,6 +605,7 @@ namespace wotm_net
                     proposals[i] = clock::Proposals{};
                     slack[i] = clock::Slack{};
                     pace[i] = clock::Pace{};
+                    rate[i] = clock::RateWatch{};
                     advice[i] = clock::DelayAdvice{};
                     behindSince[i] = {};
                     ranSince[i] = {};
@@ -1064,6 +1072,21 @@ namespace wotm_net
         void sealFrame(Match &m);
         // a member's proposals (Input.own): kept for their frame's seal, each one's slack measured
         void onProposals(Match &m, int si, const proto::InputRun &own);
+        // #124: a private match on the clock at 60 Hz whose members and watchers all know the switch (proto::kWireStepSwitch), not
+        // switched yet
+        bool canSwitchStep(const Match &m) const;
+        // #124: seat `si`'s game cannot hold 60 Hz (clock::RateWatch): the match runs at 30 Hz from a frame far enough ahead that no
+        // member has run it (its delay and rollback window, and kStepLeadMs more), told to every member and watcher (proto::Step)
+        void switchToHalfRate(Match &m, size_t si);
+        static constexpr int kStepLeadMs = 500;
+        // #124: the first frame of inputs not to send to `s` while it has not said StepSeen: it could run the switch frame with none
+        // (a rollback window lets a member run that many frames past its inputs: the most one can be, proto::kMaxClockWindow, since a
+        // window it declared may grow before the server hears of it)
+        static uint32_t stepHold(const Match &m, const Slot &s)
+        {
+            const uint32_t f = m.clock.stepFrom, ahead = 1u + (s.watcher ? 0u : proto::kMaxClockWindow);
+            return f == kNoFrame || s.stepSeen ? kNoFrame : f > ahead ? f - ahead : 0u;
+        }
         // what a member is told it may stop resending (Inputs.ackOwn): its proposals received, or in lockstep its inputs received
         static uint32_t ownAck(const Match &m, size_t slot);
         // the wire level a client needs to join or watch a fight past 16 monsters: kWirePast16, and kWireSeatsPast16 once it seats past 16
@@ -1077,7 +1100,8 @@ namespace wotm_net
         static uint32_t relayEnd(const Match &m, size_t slot, size_t q)
         {
             const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
-            return q != slot || m.clock.on ? have : std::min(have, m.slots[slot].ownFrom);   // on the clock its own seat comes back sealed
+            const uint32_t end = q != slot || m.clock.on ? have : std::min(have, m.slots[slot].ownFrom);   // on the clock its own seat comes back sealed
+            return std::min(end, stepHold(m, m.slots[slot]));
         }
         void checkHashes(Match &m);
         // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left

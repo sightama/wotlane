@@ -37,6 +37,9 @@ namespace wotm_net
         // a game that would run a fight past 16 monsters (Match::past16) cannot hold them: only one that draws the copy's stream joins
         const char *const kPast16Refusal = "ERROR past16 this fight has more monsters than a game that runs it can hold; join it as a thin "
                                            "player, or join the next fight";
+        // #124: once a match dropped to 30 Hz, a client below the switch's level cannot follow it (it never gets the Step)
+        const char *const kStepSwitchRefusal = "ERROR step-switch this match dropped to 30 Hz (a player's device could not hold 60) and this "
+                                               "version cannot follow it: reload the page for the current wotlane";
         // a client that draws and knows past16, when no copy draws the fight (it did not start, or it went)
         const char *const kPast16NoDrawingRefusal = "ERROR past16 the server is not drawing this fight right now; join the next fight";
         const char *const kPast16WatchRefusal = "ERROR watch-unsupported this fight has more monsters than a game that runs it can hold; "
@@ -856,6 +859,8 @@ namespace wotm_net
         std::string err;
         if (!midFightDropIn && !monsterFits(l, pick, err))
             return void(c.link->sendLine("ERROR " + err));
+        if (midFightDropIn && l.match->clock.stepFrom != kNoFrame && c.wire < proto::kWireStepSwitch)
+            return void(c.link->sendLine(kStepSwitchRefusal));
         if (midFightDropIn && l.match->past16)   // only a game that draws the copy's stream and knows past16 takes a seat in such a fight
         {
             const int seat = takeableSeat(*l.match, pick.monster);
@@ -921,6 +926,8 @@ namespace wotm_net
         if (!l.build.empty() && l.build != c.build)   // a watcher runs the fight too
             return void(c.link->sendLine("ERROR build differs from the " + std::string(l.world ? "world's" : "lobby's") + " (" + l.build +
                                          "); reload the page for the current wotlane"));
+        if (l.match && l.match->clock.stepFrom != kNoFrame && c.wire < proto::kWireStepSwitch)
+            return void(c.link->sendLine(kStepSwitchRefusal));
         // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4) can send; a thin
         // spectator needs none
         const bool midFight = l.match && l.match->started;
@@ -986,6 +993,7 @@ namespace wotm_net
         s.hashFrom = kNoFrame;   // every hash of a watcher is checked against the room's, none joins the quorum
         s.country = c.country, s.via = c.path;
         s.halfRate = c.halfRate;
+        s.helloWire = c.wire;
         // a watcher of the fight from its start needs every input from frame 0; one that comes mid-fight needs them from the state's
         // frame, known once it reaches the match (until then it holds no input back)
         s.need.assign(m.slots.size(), midFight || s.thin ? kNoFrame : 0u);
@@ -1033,6 +1041,7 @@ namespace wotm_net
         Match &m = *l.match;
         Slot &s = m.slots[static_cast<size_t>(seat)];
         s.joiner = true;
+        s.stepSeen = false;   // the new holder has said nothing of a switch (#124)
         s.token = newToken();
         s.name = c.name;
         s.reservedAt = Clock::now();
@@ -1046,6 +1055,7 @@ namespace wotm_net
         s.sceneHeld = s.thin;
         s.asksAtFight = false, s.stateFloor = 0;
         s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
+        s.helloWire = c.wire;
         s.repairable = c.repair;
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
         s.noDonor = false;
@@ -1487,12 +1497,13 @@ namespace wotm_net
     uint32_t Server::watcherRelayEnd(const Match &m, const Slot &w, size_t q) const
     {
         const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
-        const uint32_t late = w.referee || w.lateCopy ? 0u : static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));
         // a seat that left has every input it will have (up to its drop frame): it is held back from the room's frontier, not from its own
         // frozen one, or the watchers would wait for its last frames forever
         const uint32_t room = m.inputs.firstMissing();
         const uint32_t from = m.inputs.dropFrame(static_cast<int>(q)) <= have && room != kNoFrame ? std::max(have, room) : have;
-        return std::min(have, from > late ? from - late : 0u);
+        const Match::ClockState &c = m.clock;
+        const uint32_t late = w.referee || w.lateCopy ? 0u : proto::framesSpanning(cfg_.spectateDelayMs, from, m.step, c.stepFrom, c.stepBefore, c.stepTo);
+        return std::min({have, from > late ? from - late : 0u, stepHold(m, w)});
     }
 
     void Server::checkWatcher(Match &m, size_t wi)
@@ -1590,9 +1601,10 @@ namespace wotm_net
         for (size_t i = 0; i < m.slots.size(); ++i)
             if (!m.slots[i].gone || m.slots[i].bot)
                 newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
-        const uint32_t late = static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));   // what the delay holds back is not lag
+        // what the delay holds back is not lag
+        const uint32_t late = proto::framesSpanning(cfg_.spectateDelayMs, newest, m.step, m.clock.stepFrom, m.clock.stepBefore, m.clock.stepTo);
         newest = newest > late ? newest - late : 0u;
-        const uint32_t limit = static_cast<uint32_t>(cfg_.watchBehindMs / proto::frameMs(m.step));
+        const uint32_t limit = proto::framesSpanning(cfg_.watchBehindMs, newest, m.step, m.clock.stepFrom, m.clock.stepBefore, m.clock.stepTo);
         for (size_t wi = 0; wi < m.watchers.size(); ++wi)
         {
             Slot &w = m.watchers[wi];
@@ -1697,7 +1709,7 @@ namespace wotm_net
         const Match::ClockState &c = m.clock;
         if (!m.clock.on || !c.moving || si >= m.slots.size())
             return false;
-        const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
+        const uint32_t limit = proto::framesSpanning(cfg_.clockBehindMs, c.sealed, m.step, c.stepFrom, c.stepBefore, c.stepTo);
         const uint32_t next = std::min(c.proposals[si].next(), watcherNeed(m, m.slots[si]));
         return c.sealed > next + limit;
     }
@@ -3477,6 +3489,7 @@ namespace wotm_net
             s.halfRate = c.halfRate;
             s.thin = thinPlayerFor(*m, c, static_cast<size_t>(i), false, bigMapFight(l));
             s.streamable = c.demote && c.wire >= proto::kWireStreamFirst;
+            s.helloWire = c.wire;
             s.repairable = c.repair;
             if (s.thin)   // no game, no hashes: never in the quorum
                 s.hashFrom = kNoFrame, s.sceneSeat = static_cast<uint8_t>(i);
@@ -4608,6 +4621,7 @@ namespace wotm_net
                                  " slack=" + std::to_string(advice.bias()) + " clock=1");
                 s.advised = d;
                 m.clock.pace[i].restart(now);   // its lag by the new delay reads off until the member gets there
+                m.clock.rate[i].restart();
                 s.stats.addDelay(d);
                 send(s.peer, proto::kControl, proto::encode(proto::Pace{d}), true);
             }
@@ -4694,6 +4708,13 @@ namespace wotm_net
         Slot *r = m ? receiverOf(*m, si) : nullptr;
         if (m && (!r || r->gone))
             return;   // out of the match but still connected (taken out): nothing it sends is heard, a Join included
+        if (r && proto::typeOf(data) == proto::Type::StepSeen)   // (#124) it has the Step: the inputs past the hold go to it
+        {
+            proto::StepSeen seen;
+            if (proto::decode(data, seen) && seen.frame == m->clock.stepFrom && m->clock.stepFrom != kNoFrame)
+                r->stepSeen = r->dirty = true;
+            return;
+        }
         if (r && r->watcher)
         {
             // a spectator: its acks (what it has, so the server sends on and keeps nothing it already got) and its hashes, checked
@@ -5009,7 +5030,11 @@ namespace wotm_net
                         s.country = peer.ws->link->country();
                 }
                 dataOf(peer) = peerTag(static_cast<int>(li), kWatcherTag + static_cast<int>(wi));
+                if (m->clock.stepFrom != kNoFrame && s.helloWire < proto::kWireStepSwitch)   // (no way in lets one through: the lobby refuses it)
+                    return refuse(peer, kStepSwitchRefusal);
                 send(peer, proto::kControl, proto::encode(proto::Welcome{proto::kWatcherSlot, static_cast<uint8_t>(m->slots.size())}), true);
+                if (m->clock.stepFrom != kNoFrame)
+                    s.stepSeen = false, send(peer, proto::kControl, proto::encode(proto::Step{m->clock.stepFrom, static_cast<uint8_t>(m->clock.stepTo)}), true);
                 log("lobby %zu: %s reached the match (watching)", li, s.name.c_str());
                 if (m->started)
                     attachWatcher(*m, s);
@@ -5065,7 +5090,11 @@ namespace wotm_net
                         s.country = peer.ws->link->country();
                 }
                 dataOf(peer) = peerTag(static_cast<int>(li), static_cast<int>(si));
+                if (m->clock.stepFrom != kNoFrame && s.helloWire < proto::kWireStepSwitch)
+                    return refuse(peer, kStepSwitchRefusal);
                 send(peer, proto::kControl, proto::encode(proto::Welcome{static_cast<uint8_t>(si), static_cast<uint8_t>(m->slots.size())}), true);
+                if (m->clock.stepFrom != kNoFrame)
+                    s.stepSeen = false, send(peer, proto::kControl, proto::encode(proto::Step{m->clock.stepFrom, static_cast<uint8_t>(m->clock.stepTo)}), true);
                 log("lobby %zu: %s reached the match (player %zu)", li, s.name.c_str(), si + 1);
                 if (s.joiner && m->started)
                     attachJoiner(*m, s);
@@ -5462,6 +5491,7 @@ namespace wotm_net
                             pr.startAt(st.delay);
                         c.slack.assign(m->slots.size(), {});
                         c.pace.assign(m->slots.size(), {});
+                        c.rate.assign(m->slots.size(), {});
                         c.advice.assign(m->slots.size(), {});
                         c.behindSince.assign(m->slots.size(), Clock::time_point{});
                         c.firstRan = st.delay + std::min<uint32_t>(2u, st.delay);
@@ -5597,7 +5627,13 @@ namespace wotm_net
 
     Server::Clock::time_point Server::clockDeadline(const Match &m, uint32_t frame) const
     {
-        return m.clock.t0 + framePeriod(m.step) * (static_cast<int64_t>(frame) + 1);
+        const Match::ClockState &c = m.clock;
+        if (c.stepFrom == kNoFrame)
+            return c.t0 + framePeriod(m.step) * (static_cast<int64_t>(frame) + 1);
+        if (frame < c.stepFrom)   // (#124) the frames before the switch keep their period, the ones from it take the new one
+            return c.t0 + framePeriod(c.stepBefore) * (static_cast<int64_t>(frame) + 1);
+        return c.t0 + framePeriod(c.stepBefore) * static_cast<int64_t>(c.stepFrom) +
+               framePeriod(c.stepTo) * (static_cast<int64_t>(frame - c.stepFrom) + 1);
     }
 
     uint32_t Server::ownAck(const Match &m, size_t slot)
@@ -5622,16 +5658,61 @@ namespace wotm_net
         const Clock::time_point now = Clock::now();
         const Slot &s = m.slots[i];
         clock::Pace &pace = m.clock.pace[i];
-        pace.add(now, static_cast<int>(m.clock.sealed) - static_cast<int>(reach(m, i)));
+        const int lag = static_cast<int>(m.clock.sealed) - static_cast<int>(reach(m, i));
+        pace.add(now, lag);
+        if (pr.next() > before && canSwitchStep(m))   // only new proposals: a stopped game's client still sends acks and resends
+        {
+            clock::RateWatch &rate = m.clock.rate[i];
+            rate.add(now, lag);
+            if (rate.fallingBehind())
+                switchToHalfRate(m, i);
+        }
         if (!pace.keeping(now, s.advised, s.budget))   // proposals of a game behind or slipping behind say nothing of its path
             return;
         for (uint32_t f = before; f < pr.next(); ++f)
             m.clock.slack[i].add(now, std::chrono::duration<double, std::milli>(clockDeadline(m, f) - now).count());
     }
 
+    bool Server::canSwitchStep(const Match &m) const
+    {
+        const Match::ClockState &c = m.clock;
+        // not a world: it takes drop-ins, and a joiner loads a state that may be from before the switch while Step carries only the new
+        // step; whoever lets drop-ins into a switched match must first send the step the fight started with
+        if (lobbies_[static_cast<size_t>(m.lobby)].world || !c.on || !c.moving || m.step != 1 || c.stepFrom != kNoFrame)
+            return false;
+        auto knows = [](const Slot &s) { return s.gone || s.bot || s.helloWire >= proto::kWireStepSwitch; };
+        return std::all_of(m.slots.begin(), m.slots.end(), knows) && std::all_of(m.watchers.begin(), m.watchers.end(), knows);
+    }
+
+    void Server::switchToHalfRate(Match &m, size_t si)
+    {
+        Match::ClockState &c = m.clock;
+        uint32_t ahead = 0;
+        for (const Slot &s : m.slots)
+            if (!s.gone)
+                ahead = std::max(ahead, s.advised + proto::kMaxClockWindow);   // (any window it may run with: stepHold)
+        c.stepBefore = m.step, c.stepTo = 2;
+        c.stepFrom = c.sealed + ahead + static_cast<uint32_t>(kStepLeadMs / proto::frameMs(m.step));
+        const std::vector<uint8_t> step = proto::encode(proto::Step{c.stepFrom, static_cast<uint8_t>(c.stepTo)});
+        for (std::vector<Slot> *list : {&m.slots, &m.watchers})
+            for (Slot &s : *list)
+                if (!s.gone && s.peer)
+                    send(s.peer, proto::kControl, step, true);
+        const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+        log("lobby %s: %s's game cannot hold %d frames a second: the match runs at %d Hz from frame %u", l.code.c_str(), m.slots[si].name.c_str(),
+            60 / c.stepBefore, 60 / c.stepTo, c.stepFrom);
+        diagEvent(l, "event=step_switch player=" + m.slots[si].name + " frame=" + std::to_string(c.stepFrom) + " hz=" + std::to_string(60 / c.stepTo));
+    }
+
     void Server::sealFrame(Match &m)
     {
         const uint32_t f = m.clock.sealed;
+        if (f == m.clock.stepFrom)
+        {
+            m.step = m.clock.stepTo;
+            const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+            log("lobby %s: the server clock runs at %d Hz from frame %u", l.code.c_str(), 60 / m.step, f);
+        }
         for (size_t q = 0; q < m.slots.size(); ++q)
         {
             const int qi = static_cast<int>(q);
@@ -5695,7 +5776,8 @@ namespace wotm_net
         // time stays: after the server's own stall every member is behind until the burst of frames reaches it. Not in the first
         // clockGraceMs after both the frames moving and the member's own first frame; a member whose game never ran its first frame is
         // taken out clockStartTimeoutMs after the start
-        const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
+        // (#124: across a switch of the step each frame counts by its own period, so the member the switch keeps in is not out at it)
+        const uint32_t limit = proto::framesSpanning(cfg_.clockBehindMs, c.sealed, m.step, c.stepFrom, c.stepBefore, c.stepTo);
         // a private match (ServerConfig::privateClock) gives a member behind clockLoadMs: a stage reloaded mid-match stops a slow device's
         // game that long, and nobody else waits for it
         const int behindFor = l.world ? cfg_.clockBehindMs : std::max(cfg_.clockBehindMs, cfg_.clockLoadMs);
