@@ -2,7 +2,7 @@
 // ABOUTME: from starting while Lane plays. Run with `node --test tools/browser_mp_test/test/`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { abPlan, guardReasons, probeOutcome, parseAbArgs } from '../lib/ab_plan.mjs';
+import { abPlan, guardReasons, probeOutcome, parseAbArgs, runLimited } from '../lib/ab_plan.mjs';
 
 test('abPlan: each block runs both arms in each browser, the arms in turn first (off-on, then on-off), browsers interleaved', () => {
   const plan = abPlan({ browsers: ['firefox', 'chromium'], blocks: 2 });
@@ -68,4 +68,35 @@ test('parseAbArgs: the defaults, and bad options refused with the reason', () =>
     ['--delay', 'x'], ['--fight', 'NaN'], ['--out'], ['--server']])
     assert.ok(parseAbArgs(bad).error, bad.join(' '));
   assert.equal(parseAbArgs(['--out', '/tmp/x', '--dry-run']).dryRun, true);
+});
+
+test('runLimited: a probe past its limit is ended with every process of its group, its own children included, and reported as timed out', async () => {
+  const { mkdtempSync, readFileSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'run-limited-'));
+  const pids = join(dir, 'pids');
+  const t0 = Date.now();
+  const r = await runLimited(process.execPath, [new URL('./fixtures/hung_probe.mjs', import.meta.url).pathname, pids], { logPath: join(dir, 'log'), limitMs: 1500, graceMs: 500 });
+  assert.equal(r.timedOut, true);
+  assert.ok(Date.now() - t0 < 10000);
+  assert.ok(existsSync(pids));
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const [probe, child] = readFileSync(pids, 'utf8').trim().split(' ').map(Number);
+  for (let i = 0; i < 50 && (alive(probe) || alive(child)); ++i) await new Promise((res) => setTimeout(res, 100));
+  assert.equal(alive(probe), false);
+  assert.equal(alive(child), false);
+  const quick = await runLimited(process.execPath, ['-e', 'process.exit(4)'], { logPath: join(dir, 'log2'), limitMs: 5000 });
+  assert.deepEqual([quick.code, quick.timedOut], [4, false]);
+});
+
+test('parseAbArgs: a blank value is refused, not read as 0', () => {
+  for (const k of ['--mbps', '--delay', '--fight', '--blocks', '--visitors', '--probe-timeout']) assert.ok(parseAbArgs([k, ' ']).error, k);
+  assert.equal(parseAbArgs([]).probeTimeout, 900);
+});
+
+test('probeOutcome: a run past its limit says so in each visit it did not give', () => {
+  const o = probeOutcome({ code: null, parsed: null, visitors: 2, why: 'timed out' });
+  assert.equal(o.ok, false);
+  assert.deepEqual(o.rows.map((r) => r.errors), [['timed out'], ['timed out']]);
 });

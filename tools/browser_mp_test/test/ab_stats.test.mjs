@@ -118,3 +118,7 @@ test('decide: the flag stays off when Firefox is not faster on the whole with it
   assert.equal(d.on, false);
   assert.match(d.reasons.join(' '), /firefox.*promotion/);
 });
+
+test('armSummary: a visit with no total (null) has none, not 0 MiB', () => {
+  assert.deepEqual(armSummary([row(1000, 17000, 30000, { total: null })]).mibTotal, []);
+});

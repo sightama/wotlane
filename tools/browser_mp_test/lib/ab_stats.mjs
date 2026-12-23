@@ -51,7 +51,7 @@ export function armSummary(rows) {
     firstFrameS: kept((r) => since(r, 'firstFrame')),
     mibByFirstFrame: kept((r) => (r.marks?.firstFrame ? MiB(r.marks.firstFrame.bytes) : null)),
     mibByPromotion: kept((r) => (r.marks?.promoted ? MiB(r.marks.promoted.bytes) : null)),
-    mibTotal: kept((r) => (r.total === undefined ? null : MiB(r.total))),
+    mibTotal: kept((r) => (r.total == null ? null : MiB(r.total))),
     joinerStreamGapMs: kept((r) => r.gaps?.joinerStreamMs),
     joinerOwnGapMs: kept((r) => r.gaps?.joinerOwnMs),
     keeperGapMs: kept((r) => r.gaps?.keeperMs),

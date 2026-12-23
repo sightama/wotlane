@@ -1,12 +1,12 @@
 // ABOUTME: Browser A/B of wotm_server --state-at-fight: join_probe runs with the flag off and on, alternating, headless, in Firefox and
 // ABOUTME: Chromium; per arm the Join-to-play times, worst frame gaps, bytes and failed joins, and the decision of a rule fixed beforehand.
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, createWriteStream, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir, loadavg, cpus } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO } from './lib/infra.mjs';
-import { abPlan, guardReasons, probeOutcome, parseAbArgs } from './lib/ab_plan.mjs';
+import { abPlan, guardReasons, probeOutcome, parseAbArgs, runLimited } from './lib/ab_plan.mjs';
 import { armSummary, decide, median, RULE } from './lib/ab_stats.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -22,6 +22,7 @@ It refuses to start while the Teamfight Tactics client or gaming_mode.sh runs.
   --blocks N         blocks of runs (default 4): each arm gets N probe runs per browser
   --visitors K       visitors per probe run (default 3): N * K visits per arm and browser (default 12)
   --mbps N --delay MS --fight S   join_probe's line and fight before the first visitor (defaults 20, 15, 20)
+  --probe-timeout S  the most one probe run may take (default 900): past it its whole process group is ended and the run fails
   --server <path>    the wotm_server that has --state-at-fight (default <repo>/native/net/build/wotm_server)
   --dist <dir> --runtime <dir> --data <dir>   as join_probe (the dist and the runtime's copy must be one build)
   --out <dir>        rule.txt, each probe run's folder and log, report.txt and report.json (default a temporary folder)
@@ -37,7 +38,7 @@ if (o.error) {
   console.error(`${o.error}\n\n${HELP}`);
   process.exit(2);
 }
-const { dryRun, browsers, blocks, visitors } = o;
+const { dryRun, browsers, blocks, visitors, probeTimeout } = o;
 const mbps = String(o.mbps), delay = String(o.delay), fight = String(o.fight);
 const server = resolve(o.server ?? join(REPO, 'native/net/build/wotm_server'));
 const dist = resolve(o.dist ?? join(REPO, 'runtime/web_dist'));
@@ -107,24 +108,15 @@ function runProbe(p) {
     writeFileSync(join(dir, 'results.json'), JSON.stringify({ made_up: true, rows }, null, 2) + '\n');
     return Promise.resolve({ rows, ok: true });
   }
-  return new Promise((done) => {
-    const log = createWriteStream(join(dir, 'probe.log'));
-    let settled = false;
-    const finish = (rows, why) => {
-      if (settled) return;
-      settled = true;
-      console.log(`  ${p.block} ${p.browser} ${p.arm}: ${why}`);
-      log.end(() => done(rows));   // once the log is on disk
-    };
-    const child = spawn(process.execPath, [join(HERE, 'join_probe.mjs'), ...probeArgs(p, runOut)], { stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout.pipe(log, { end: false }), child.stderr.pipe(log, { end: false });
-    child.on('error', (e) => finish(probeOutcome({ code: null, parsed: null, visitors }), `could not start (${e.message}); see ${join(dir, 'probe.log')}`));
-    child.on('close', (code) => {
-      let parsed = null;
-      try { parsed = JSON.parse(readFileSync(join(dir, 'results.json'), 'utf8')); } catch {}
-      const o = probeOutcome({ code, parsed, visitors });
-      finish(o, `${o.rows.filter((r) => !r.errors?.includes('probe run failed')).length} of ${visitors} visit(s), exit ${code}${o.ok ? '' : `: failed; see ${join(dir, 'probe.log')}`}`);
-    });
+  return runLimited(process.execPath, [join(HERE, 'join_probe.mjs'), ...probeArgs(p, runOut)],
+    { logPath: join(dir, 'probe.log'), limitMs: probeTimeout * 1000 }).then(({ code, timedOut }) => {
+    let parsed = null;
+    try { parsed = JSON.parse(readFileSync(join(dir, 'results.json'), 'utf8')); } catch {}
+    const o = probeOutcome({ code: timedOut ? null : code, parsed, visitors, why: timedOut ? 'timed out' : undefined });
+    const got = o.rows.filter((r) => !r.probeFailed || r.marks?.click).length;
+    console.log(`  ${p.block} ${p.browser} ${p.arm}: ${timedOut ? `timed out after ${probeTimeout} s` : `${got} of ${visitors} visit(s), exit ${code}`}`
+      + `${o.ok ? '' : `: failed; see ${join(dir, 'probe.log')}`}`);
+    return o;
   });
 }
 

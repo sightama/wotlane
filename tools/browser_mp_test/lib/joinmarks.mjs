@@ -90,12 +90,12 @@ export function phaseGaps(r, { firstFrameAt, promotedAt }) {
   };
 }
 
-// a page's worst wait within [from, to] (its own ms): ending in it, counted from `from` at the earliest, the one going on at `to`
-// included; 0 with none of kGapMs or more, null when its game never presented
+// a page's worst wait within [from, to] (its own ms): each wait that overlaps it, counted from `from` at the earliest and up to `to` at
+// the latest, the one going on at `to` included; 0 with none of kGapMs or more, null when its game never presented
 export function windowGap(r, from, to) {
   if (!r.seen) return null;
-  const at = { ...r, now: Math.min(r.now, to) };
-  return longest([...r.gaps, ...going(at)].filter(([, e]) => e > from && e <= to), from);
+  const all = [...r.gaps, ...(r.last < to ? going({ ...r, now: Math.min(r.now, to) }) : [])];
+  return longest(all.filter(([a, e]) => e > from && a < to).map(([a, e]) => [a, Math.min(e, to)]), from);
 }
 
 // A page's frame record, made in the page (join_probe adds it as an init script: it must use nothing from this module): each wait of

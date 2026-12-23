@@ -162,3 +162,8 @@ test('windowGap and phaseGaps: a wait that began before the window counts only f
   const g = phaseGaps(record([[500, 10002], [12000, 12100]], 15000, 15010), { firstFrameAt: 10000, promotedAt: 14000 });
   assert.equal(g.joinerStreamMs, 100);
 });
+
+test('windowGap: a wait that runs past the window\'s end counts up to that end', () => {
+  assert.equal(windowGap(record([[2000, 5500]], 5990, 6000), 1000, 5000), 3000);
+  assert.equal(windowGap(record([[500, 5500]], 5990, 6000), 1000, 5000), 4000);   // past both ends: the window, whole
+});
