@@ -8655,9 +8655,7 @@ namespace
         ClientConfig c = clientFor(cfg.port, ana);
         c.bots = p::seatList(matchField(fight, "bots"), 8);
         auto m = std::make_unique<WorldMember>();
-        m->state.resize(stateBytes);
-        for (size_t i = 0; i < m->state.size(); ++i)
-            m->state[i] = static_cast<uint8_t>(i * 7 + 3);
+        m->state = stateLike(stateBytes);   // packs to about a third of its size, so its transfer still takes the wire a while
         m->answerDelay = answerDelay;
         m->idle = idle;
         std::string err;
