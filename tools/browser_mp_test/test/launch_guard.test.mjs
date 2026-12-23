@@ -140,9 +140,11 @@ test('bigmap_join.mjs defaults to Firefox and says in one line why --phone and -
   const run = (...args) => spawnSync(process.execPath, [join(REPO, 'tools/browser_mp_test/bigmap_join.mjs'), '--mods', '/nonexistent', '--join', 'thin', ...args], { encoding: 'utf8' });
   let r = run('--phone');
   assert.equal(r.status, 2, r.stdout + r.stderr);
-  assert.match(r.stderr, /^error: --phone needs --browser chrome, chromium or webkit/);
+  assert.match(r.stderr, /^error: --phone needs --browser chrome, chromium, chromium-gpu or webkit/);
   r = run('--cpu-throttle', '4');
   assert.equal(r.status, 2, r.stdout + r.stderr);
-  assert.match(r.stderr, /^error: --cpu-throttle needs --browser chromium or chrome/);
+  assert.match(r.stderr, /^error: --cpu-throttle needs --browser chromium, chromium-gpu or chrome/);
   assert.equal(run('--cpu-throttle', '4', '--browser', 'webkit').status, 2);
+  // chromium-gpu speaks the DevTools protocol: past the option checks (it then stops on the missing mods folder)
+  assert.doesNotMatch(run('--cpu-throttle', '4', '--browser', 'chromium-gpu').stderr, /needs --browser|usage:/);
 });

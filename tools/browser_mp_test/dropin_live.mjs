@@ -1,9 +1,10 @@
 // ABOUTME: Drop-in on a live site: two headless, muted members join the global world (?world=1), and once their fight runs a third page
 // ABOUTME: joins it; passes only when the joiner restored a donor's state and its log says it took its seat over, with no desync.
-// Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser chrome|firefox|chromium]
+// Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser firefox|chromium|chromium-gpu|chrome]
 //                                                   [--out <folder>] [--server-log <file>]
-//   --browser: firefox (default, Playwright's) and chrome (the installed one, WOTM_LANE_AWAY=1) draw on the real GPU, so a joiner can catch up; chromium
-//   (Playwright's) draws with SwiftShader
+//   --browser: firefox (default, Playwright's), chromium-gpu (Playwright's Chromium on the graphics card) and chrome (the installed one,
+//   WOTM_LANE_AWAY=1) draw on the real GPU, so a joiner can catch up; chromium (Playwright's) draws with SwiftShader. Every page prints its
+//   WebGL renderer, and a chromium-gpu page that draws in software stops the run (FAILED)
 //   The joiner takes its seat over the classic way ("[dropin] seat N is this player's") or, with stream-first joins (the page's default),
 //   by promoting from the copy's stream ("[dropin] stream-first: promoted"); the server's journal says "takes seat N over" and "runs the
 //   game from frame" for the same events. It must then keep the seat to the end: no "[net] stopped", no going back to the stream, no
@@ -12,7 +13,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve } from 'node:path';
-import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
+import { drawsAsAsked, launchBrowsers, loadPlaywright, webglRenderer } from './lib/infra.mjs';
 import { dropInLost, dropInSeat, joinerChecked, seatKept } from './lib/logs.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
@@ -24,7 +25,8 @@ const tag = Math.random().toString(16).slice(2, 6);
 const out = resolve(arg('--out', '') || mkdtempSync(joinPath(tmpdir(), 'dropin-live-')));
 mkdirSync(out, { recursive: true });
 const pw = await loadPlaywright();
-const [browser] = await launchBrowsers(pw, { n: 3, browser: arg('--browser', 'firefox'), unlockFrames: true });   // headless, muted; firefox: the GPU, so a joiner can catch up
+const browserName = arg('--browser', 'firefox');
+const [browser] = await launchBrowsers(pw, { n: 3, browser: browserName, unlockFrames: true });   // headless, muted; firefox: the GPU, so a joiner can catch up
 const pages = [];
 const serverLog = arg('--server-log', '');
 const logOf = (p) => p.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '');
@@ -41,6 +43,9 @@ async function join(name, monster) {
   page.on('pageerror', (e) => errors.push(`page error: ${e.stack || e.message}`));
   pages.push({ name, page, errors });   // listed at once: a page that fails to join still has its log saved
   await page.goto(site.href);
+  const renderer = await webglRenderer(page);
+  console.log(`${name}: ${browserName}, WebGL renderer ${renderer || '(none)'}`);
+  if (!drawsAsAsked(browserName, renderer)) throw new Error(`${name} (chromium-gpu) draws in software, not on the graphics card: ${renderer || 'no renderer named'}`);
   await page.fill('#name', name);
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
@@ -93,6 +98,8 @@ try {
   console.log(`J${tag} ${verdict.why}`);
   ok = joined && !!restored && !!seat && checked && !desync && verdict.kept;
   console.log(`names: M1-${tag} M2-${tag} J${tag} (the server's journal shows the same takeover as "J${tag} takes seat N over")`);
+} catch (e) {
+  console.log(`stopped: ${e.message}`);
 } finally {
   // every page's log, pass or fail: a run that fails on a live site can't be run again the same way
   for (const p of pages) writeFileSync(joinPath(out, `${p.name}.log`), [await logOf(p.page), ...p.errors].join('\n') + '\n');

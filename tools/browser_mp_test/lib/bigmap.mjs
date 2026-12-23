@@ -1,6 +1,7 @@
 // ABOUTME: Reads a wotm_server log for big-map world events (whether the world left its big-map city because no fighter there could play
-// ABOUTME: it, not by its ordinary rotation), the page's big-map refusal and a phone view's verdict, and the copy's CPU per thread.
+// ABOUTME: it, not by its ordinary rotation), the page's big-map refusal, the phone views and their verdict, and the copy's CPU per thread.
 import { createRequire } from 'node:module';
+import { drawsAsAsked } from './infra.mjs';
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -38,10 +39,24 @@ export function bigMapRefusal(pageText) {
   return pageText.split('\n').find((line) => WORLD_REFUSALS.some((r) => line.includes(r))) ?? null;
 }
 
+// The phone release check's views (bigmap_phones.mjs): an iPhone in WebKit, an Android phone in Playwright's Chromium on the graphics card
+// (chromium-gpu: software drawing is refused big maps for its own reason, and the installed Chrome can take Lane's focus), and each phone's
+// screen without phone signals
+export const PHONE_VIEWS = [
+  { name: 'iphone', args: ['--browser', 'webkit', '--phone'], expect: 'refused', reason: 'phone', what: 'iPhone 13 sideways, WebKit' },
+  { name: 'android', args: ['--browser', 'chromium-gpu', '--phone'], expect: 'refused', reason: 'phone', what: 'Android phone, Chromium mobile emulation on the GPU' },
+  { name: 'iphone-size', args: ['--browser', 'webkit', '--phone-size'], expect: 'joined', what: "an iPhone's screen, no phone signals, WebKit" },
+  { name: 'android-size', args: ['--browser', 'chromium-gpu', '--phone-size'], expect: 'joined', what: "an Android phone's screen, no phone signals, Chromium on the GPU" },
+  { name: 'iphone-flag', args: ['--browser', 'webkit', '--phone', '--bigmap-phone'], expect: 'joined', what: 'iPhone 13 sideways, WebKit, WOTM_BIGMAP_PHONE=1' },
+  { name: 'android-flag', args: ['--browser', 'chromium-gpu', '--phone', '--bigmap-phone'], expect: 'joined', what: 'Android phone, Chromium mobile emulation on the GPU, WOTM_BIGMAP_PHONE=1' },
+];
+
 // A bigmap_join.mjs result against what the view expects: 'refused' (the page's gate keeps it off the big map) or 'joined' (it draws the
 // copy's stream). {ok, why}: a join needs a first frame, a thin frame rate, no unexpected console error, and it stays on the stream (no
 // promotion or game frame rate, no desync, not taken out)
 export function judgeJoin(expect, r, reason = '') {
+  // a chromium-gpu view must draw on the graphics card (r.renderer, the page's WebGL renderer): otherwise its verdict says nothing
+  if (!drawsAsAsked(r.browser, r.renderer)) return { ok: false, why: `chromium-gpu drew in software (${r.renderer || 'no renderer named'})` };
   const errors = r.consoleErrors?.count ? `; ${r.consoleErrors.count} console error(s), first: ${r.consoleErrors.first[0]}` : '';
   // `reason`: the page's own reason the view must be refused for (window.wotmBigMapBlock: 'phone', 'gl', 'memory'), so a phone view
   // refused for drawing in software does not pass as refused for being a phone

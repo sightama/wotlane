@@ -124,3 +124,26 @@ test('--fill: the load bots leave places for N1, C1 and F1, start the fight in t
   for (const bad of [-5, 2.5, Number.NaN])
     assert.match(plan(bad, { bigSeats: 20 }).error, /whole number/);
 });
+
+test('judgeJoin: a chromium-gpu view that draws in software (or names no renderer) fails, whatever happened next', async () => {
+  const { judgeJoin } = await import('../lib/bigmap.mjs');
+  const text = 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version).';
+  const swift = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver)';
+  const phone = { browser: 'chromium-gpu', refused: text, refusedBy: 'phone', consoleErrors: { count: 0, first: [] } };
+  assert.deepEqual(judgeJoin('refused', { ...phone, renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max)' }, 'phone'), { ok: true, why: `refused (phone): ${text}` });
+  assert.deepEqual(judgeJoin('refused', { ...phone, renderer: swift }, 'phone'), { ok: false, why: `chromium-gpu drew in software (${swift})` });
+  assert.deepEqual(judgeJoin('refused', { ...phone, renderer: '' }, 'phone'), { ok: false, why: 'chromium-gpu drew in software (no renderer named)' });
+  assert.equal(judgeJoin('refused', { ...phone, browser: 'webkit', renderer: '' }, 'phone').ok, true);
+});
+
+test('the phone views: Android runs in Playwright\'s Chromium on the graphics card (never the installed Chrome), and "android" must be refused for being a phone', async () => {
+  const { PHONE_VIEWS } = await import('../lib/bigmap.mjs');
+  const browserOf = (v) => v.args[v.args.indexOf('--browser') + 1];
+  const android = PHONE_VIEWS.filter((v) => v.name.startsWith('android'));
+  assert.deepEqual(android.map((v) => v.name), ['android', 'android-size', 'android-flag']);
+  for (const v of android) assert.equal(browserOf(v), 'chromium-gpu', v.name);
+  assert.ok(PHONE_VIEWS.every((v) => browserOf(v) !== 'chrome'));
+  const a = PHONE_VIEWS.find((v) => v.name === 'android');
+  assert.equal(a.expect, 'refused');
+  assert.equal(a.reason, 'phone');
+});
