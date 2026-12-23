@@ -12,16 +12,12 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { testBrowser } from './test_browser.mjs';
+import { killTree, startTestBrowser } from './test_browser.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
 const freePort = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const PORT = await freePort(), DBG = await freePort();
-const killTree = (c) => {
-  if (!c || !c.pid) return;
-  try { if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(c.pid), '/T', '/F'], { stdio: 'ignore' }); else c.kill(); } catch { /* gone */ }
-};
 const args = process.argv.slice(2);
 const shotFile = args.includes('--shot') ? args[args.indexOf('--shot') + 1] : '';
 const shotEmpty = args.includes('--shot-empty') ? args[args.indexOf('--shot-empty') + 1] : '';
@@ -46,13 +42,11 @@ const serverLog = path.join(tmp, 'server.log');
 const serverOut = fs.openSync(serverLog, 'w');
 const server = spawn(py, [path.join(HERE, 'editor.py'), '--serve', '--port', String(PORT)],
   { cwd: REPO, stdio: ['ignore', serverOut, serverOut], env: { ...process.env, WOTM_LEVEL_EDITOR_CONFIG: cfgFile, WOTM_LEVEL_EDITOR_NAMES: path.join(tmp, 'names.json') } });
-const browser = await testBrowser();
-if (!browser) { console.error(process.platform === 'darwin' ? "no Playwright Chromium found (npx playwright install chromium)" : 'no Edge or Chrome found'); killTree(server); process.exit(2); }
-const edge = spawn(browser, ['--headless=new', '--mute-audio', `--remote-debugging-port=${DBG}`, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-  '--disable-gpu-sandbox', `--user-data-dir=${path.join(tmp, 'profile')}`, '--window-size=1600,900', 'about:blank'], { stdio: 'ignore' });
+const edge = await startTestBrowser(DBG, path.join(tmp, 'profile'), ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-gpu-sandbox', '--window-size=1600,900']);
+if (!edge) { console.error(process.platform === 'darwin' ? "no Playwright Chromium found (npx playwright install chromium)" : 'no Edge or Chrome found'); killTree(server); process.exit(2); }
 let failures = 0;
 const done = (code) => {
-  killTree(server); killTree(edge);
+  killTree(server); edge.stop();
   setTimeout(() => { if (!args.includes('--keep')) try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* Edge still holds its profile: the exit code comes from the checks */ } process.exit(code); }, 500);
 };
 process.on('uncaughtException', (e) => { console.error(e); done(1); });

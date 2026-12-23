@@ -10,13 +10,13 @@ import { contextOptions } from './lib/phone.mjs';
 import { bigMapRefusal } from './lib/bigmap.mjs';
 import { unexpectedConsoleErrors } from './lib/logs.mjs';
 
-const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder> --join thin|stream [--browser chrome|chromium|firefox] [--site <dist>] [--server <wotm_server>]
+const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder> --join thin|stream [--browser firefox|chromium|chrome|webkit] [--site <dist>] [--server <wotm_server>]
                                                      [--seconds S] [--phone | --phone-size] [--cpu-throttle N] [--device-memory GB] [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city)
   --join     thin: the page opens with ?thin=1 and only draws the copy's frames; stream: the page's default join (stream-first: it
              draws the copy's frames while its own game catches up hidden, then switches to the game)
-  --browser  chromium (Playwright's, software GL: a slow drawing device; default), chrome (the installed Chrome on its GPU; WOTM_LANE_AWAY=1), firefox or
-             webkit (Playwright's, Safari's engine, in a persistent profile for OPFS)
+  --browser  firefox (Playwright's, on the graphics card; default), chromium (Playwright's, software GL: the big-map gate refuses it),
+             chrome (the installed Chrome on its GPU; WOTM_LANE_AWAY=1) or webkit (Playwright's, Safari's engine, in a persistent profile for OPFS)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
   --server   the wotm_server to run (default native/net/build/wotm_server): another commit's, to measure a join rule against
   --seconds  how long the page is measured once it draws (default 90)
@@ -40,7 +40,7 @@ P1, one headless muted page of the --big site, joins it as --join says and is me
 Prints one summary line and writes --json. Run it under heavy-run; headless and muted.`;
 
 function args() {
-  const o = { site: '', mods: '', join: '', browser: 'chromium', seconds: 90, out: '', json: '', server: '', phone: false, phoneSize: false, bigmapPhone: false, cpuThrottle: 1, deviceMemory: 0 };
+  const o = { site: '', mods: '', join: '', browser: 'firefox', seconds: 90, out: '', json: '', server: '', phone: false, phoneSize: false, bigmapPhone: false, cpuThrottle: 1, deviceMemory: 0 };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -60,8 +60,10 @@ function args() {
     else if (k === '--device-memory') o.deviceMemory = Number(v());
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
+  if ((o.phone || o.phoneSize) && o.browser === 'firefox') { console.error(`error: ${o.phone ? '--phone' : '--phone-size'} needs --browser chrome, chromium or webkit (Firefox has no phone view)`); process.exit(2); }
+  if (o.cpuThrottle > 1 && !['chrome', 'chromium'].includes(o.browser)) { console.error('error: --cpu-throttle needs --browser chromium or chrome (DevTools protocol)'); process.exit(2); }
   if (!o.mods || !['thin', 'stream'].includes(o.join) || !['chrome', 'chromium', 'firefox', 'webkit'].includes(o.browser) || !(o.seconds > 0) ||
-      ((o.phone || o.phoneSize) && o.browser === 'firefox') || (o.cpuThrottle > 1 && !['chrome', 'chromium'].includes(o.browser)) || !(o.cpuThrottle >= 1) || !(o.deviceMemory >= 0)) {
+      !(o.cpuThrottle >= 1) || !(o.deviceMemory >= 0)) {
     console.error(USAGE);
     process.exit(2);
   }

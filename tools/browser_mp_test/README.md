@@ -80,7 +80,7 @@ logs only (the server-side DESYNC and "left the match" checks are local only).
 - Chromium (headless shell, software GL) is the default; `--browser chrome` uses the installed Chrome with the GPU, `--headed` shows the
   windows. Both need `WOTM_LANE_AWAY=1` (Lane said they stepped away): a headless installed Chrome took Lane's focus while Lane was at
   the Mac, and a window takes the screen. `refuseUnsafeLaunch` in `lib/infra.mjs` refuses the installed Chrome and Brave (a `chrome`
-  or `msedge` channel, any `executablePath`) and `headless: false` on every engine; `loadPlaywright()`, the one way the tools get
+  or `msedge` channel), any `executablePath` and `headless: false` on every engine; `loadPlaywright()`, the one way the tools get
   Playwright, checks every launch with it, and so does `muted()`. Without the switch, use `--browser firefox` (the real GPU) or
   `--browser chromium` (software GL), headless. `--isolation browser` starts one browser per player. `--firefox K` makes the last K players of every lobby use Playwright's Firefox
   (a mixed lobby; needs a build with Firefox support). The lobby gets its own window height (`--lobby-height`; the card is taller than 400 px with 8

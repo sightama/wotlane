@@ -123,3 +123,26 @@ test('bootstall.mjs stops on --throttle with a browser that has no DevTools prot
   assert.match(r.stderr, /--throttle needs --browser chromium or chrome/);
   assert.equal(run('--throttle', '4', '--browser', 'webkit').status, 2);
 });
+
+test('a browser binary from outside Playwright is refused for every engine, not only Chromium', () => withEnv(undefined, () => {
+  for (const engine of ['firefox', 'webkit'])
+    assert.throws(() => muted(engine, { executablePath: '/Applications/Firefox.app/Contents/MacOS/firefox' }), /refusing to start a browser outside Playwright's own/);
+}));
+
+test('no tool starts Playwright\'s browser binary by its path (that bypasses the guard and, on macOS, starts the full Chrome for Testing app)', () => {
+  const found = lines(files(['.mjs', '.js']).filter((p) => !p.endsWith('.test.mjs') && !p.endsWith('lib/infra.mjs')))
+    .filter(({ line }) => /\.executablePath\(\)/.test(line));
+  assert.deepEqual(found.map(where), []);
+});
+
+test('bigmap_join.mjs defaults to Firefox and says in one line why --phone and --cpu-throttle need another browser', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const run = (...args) => spawnSync(process.execPath, [join(REPO, 'tools/browser_mp_test/bigmap_join.mjs'), '--mods', '/nonexistent', '--join', 'thin', ...args], { encoding: 'utf8' });
+  let r = run('--phone');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /^error: --phone needs --browser chrome, chromium or webkit/);
+  r = run('--cpu-throttle', '4');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /^error: --cpu-throttle needs --browser chromium or chrome/);
+  assert.equal(run('--cpu-throttle', '4', '--browser', 'webkit').status, 2);
+});
