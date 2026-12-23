@@ -3425,6 +3425,7 @@ namespace
         CHECK(st.load(saved));
         CHECK(!st.load(withField(3, 0)));      // a channel turn of 0, its samples given
         CHECK(!st.load(withField(2, 4000)));   // a size that is not its samples'
+        CHECK(!st.load(withField(0, 0xFFFFFFFFu)));   // a place whose sectors run past 32 bits, its samples given (saved again for the next joiner)
         e.stopAll();
         CHECK(e.playStream(551, 0x400, 0, 1) != 0);
         e.waitStreams();

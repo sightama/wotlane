@@ -1962,13 +1962,13 @@ inline void Engine::loadState(rollback::Reader &r) {
         const StreamName &n = names[size_t(s)];
         const bool given = blobs[size_t(2 * s)] != nullptr;
         if (ss.nch == 2 && (blobs[size_t(2 * s + 1)] != nullptr) != given) { r.ok = false; return; }
-        if (n.lsn != 0 && (n.nch != ss.nch || !streamInRange(n.start, n.perCh, n.inter, n.nch))) { r.ok = false; return; }
+        if (n.lsn != 0 && (n.nch != ss.nch || !streamInRange(n.start, n.perCh, n.inter, n.nch) || !placeOnDisc(n))) { r.ok = false; return; }
         if (given) {
             for (u32 c = 0; c < ss.nch && n.lsn != 0; ++c)
                 if (blobs[size_t(2 * s + int(c))]->size() != n.perCh) { r.ok = false; return; }
             continue;
         }
-        if (n.lsn == 0 || !placeOnDisc(n)) { r.ok = false; return; }
+        if (n.lsn == 0) { r.ok = false; return; }
         named.push_back(s);
     }
     // a named stream gets this PC's own load of that place: the one it has (a second restore, a rollback while it loads) or a new one,
