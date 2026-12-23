@@ -62,6 +62,8 @@
 #include <poll.h>
 #include <sys/file.h>
 #include <unistd.h>
+#else
+#include <windows.h>   // CreateFileW (claimPort)
 #endif
 
 namespace
@@ -2549,7 +2551,23 @@ namespace
         return true;
     }
 #else
-    bool claimPort(uint16_t) { return true; }
+    // the same claim on Windows: the block's file opened with no sharing, kept open until this process exits (the shards of one run
+    // and other agents' runs then never hand out the same port)
+    bool claimPort(uint16_t port)
+    {
+        static std::set<uint16_t> claimed;
+        if (claimed.count(port / kPortBlock))
+            return true;
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wotm_net_test_ports";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const HANDLE h = CreateFileW((dir / std::to_wstring(port / kPortBlock)).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+            return false;
+        claimed.insert(port / kPortBlock);   // the handle stays open: it is the claim
+        return true;
+    }
 #endif
 
     // a port free on TCP (0.0.0.0 and 127.0.0.1) and UDP (an earlier test process that is still shutting down may be holding its
@@ -12502,6 +12520,26 @@ namespace
         CHECK(!ana->failed && !bia->failed && !cy->failed);
     }
 
+    // the same in a 2-player match, at 60 Hz: the delay is in frames of 16.7 ms (clock::adviseDelay), so the far friend's is higher still
+    // (at most clock::kMaxDelayFrames, 250 ms here) and the other's stays at its loopback path
+    TEST(private_clock_far_member_at_60_hz_raises_nobody_elses_delay)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        rs.server.setTestRtt(600, bia->client.localPlayer());
+        CHECK(waitFor([&] { return bia->client.delayTarget() >= 14u; }, 8000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 48.0 && fps < 72.0);   // 2 players: 60 Hz
+        CHECK(ana->client.delayTarget() <= 4u);
+        rs.server.setTestRtt(0);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed);
+    }
+
     // a friend whose game stops holds nobody back, and once it has been behind the server's frames for ServerConfig::clockLoadMs it is
     // taken out (no bot takes a private seat: it plays neutral) while the others play on at the server's pace
     TEST(private_clock_member_behind_is_taken_out_and_the_match_goes_on)
@@ -12515,7 +12553,10 @@ namespace
         auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
         WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
         CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        // stopped on a frame whose input presses something (a member presses frame & 0xFF; 0 would be neutral, like the drop's)
+        CHECK(waitFor([&] { const uint32_t b = bia->frame & 0xFFu; return b > 20u && b < 200u; }, 10000));
         bia->halt();
+        const uint32_t biaLast = bia->frame;
         const double fps = framesPerSecond(*ana, 1000);
         CHECK(fps > 24.0 && fps < 36.0);
         CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 6000));
@@ -12524,12 +12565,16 @@ namespace
         CHECK(waitFor([&] { return ana->frame > at + 30 && cy->frame > at + 30; }));
         const uint32_t f = std::min(ana->frame.load(), cy->frame.load()) - 10u;
         CHECK(ana->inputsOf(f) == cy->inputsOf(f));
+        const auto seats = ana->inputsOf(f), stopped = ana->inputsOf(biaLast + 20u);
+        const size_t biaSeat = static_cast<size_t>(bia->client.localPlayer());
+        CHECK(biaSeat < stopped.size() && stopped[biaSeat] != PadState{});   // while stopped its seat repeats its last input
+        CHECK(biaSeat < seats.size() && seats[biaSeat] == PadState{});   // taken out: its seat plays neutral, not that input or a bot's
         CHECK(ana->client.status() == MatchClient::Status::Running && cy->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !cy->failed);
     }
 
-    // a friend whose game stops for a stage reload mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART: lockstep waited for it)
-    // keeps its seat for ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile
+    // a friend whose game stops for a stage reload mid-match (REBUILD LEVEL: lockstep waited for it) keeps its seat for
+    // ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile; the others play on
     TEST(private_clock_member_reloading_keeps_its_seat_for_the_load_allowance)
     {
         ServerConfig cfg = privateClockConfig(true);
@@ -12542,8 +12587,10 @@ namespace
         WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
         CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
         bia->halt();   // its game loads; its connection stays
+        const uint32_t anaAt = ana->frame, cyAt = cy->frame;
         std::this_thread::sleep_for(std::chrono::milliseconds(3500));
         CHECK(bia->client.status() == MatchClient::Status::Running);
+        CHECK(ana->frame > anaAt + 50u && cy->frame > cyAt + 50u);   // nobody waited for Bia (3.5 s is about 105 frames at 30 Hz)
         bia->stop = false;
         bia->pace = std::chrono::milliseconds(1);   // loaded: it runs the frames sealed meanwhile
         bia->play();
@@ -12553,6 +12600,34 @@ namespace
         const uint32_t f = std::min({ana->frame.load(), bia->frame.load(), cy->frame.load()}) - 10u;
         CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == cy->inputsOf(f));
         CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // with the allowances the server runs with (clockBehindMs 5 s, clockLoadMs 20 s: out about 25 s into a stop), a friend in a 2-player
+    // match (60 Hz) whose game stops for 18 s keeps its seat and catches up on the 1,000 frames or so sealed meanwhile (the server keeps
+    // every input it has not acked); the other plays on
+    TEST(private_clock_member_at_60_hz_stopped_18_s_catches_up)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        bia->halt();
+        const uint32_t anaAt = ana->frame;
+        std::this_thread::sleep_for(std::chrono::milliseconds(18000));
+        CHECK(ana->frame > anaAt + 500u);   // nobody waited for Bia (18 s is 1,080 frames at 60 Hz; a loaded machine runs fewer)
+        CHECK(bia->client.status() == MatchClient::Status::Running);
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(0);   // as fast as the frames come (a 1 ms sleep is a timer tick on Windows)
+        bia->play();
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 20000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
+        const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed);
     }
 
     // the world keeps its rule: a member whose game stops that long is taken out after clockBehindMs (a bot takes its seat)
@@ -15007,6 +15082,318 @@ namespace
         CHECK(fight.at("bigmap") == "1" && !fight.count("thin"));
         CHECK(waitFor([&] { return ana->frame > 100; }, 15000));   // the fight runs
         CHECK(!ana->failed);
+    }
+
+    // A phone (HELLO hz=30) that says it can load big maps (ram=128: a page opened with WOTM_BIGMAP_PHONE=1, web/lobby.js bigMapBlock)
+    // plays a big map only on the copy's stream, never its own game: it is let in when it asks for the stream and a copy can start
+    TEST(phone_on_the_stream_starts_thin_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";   // starts on 1, the big map
+        cfg.bigMapStages = "1";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        const auto match = worldMatch(a);
+        CHECK(match.at("bigmap") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("promote"));
+    }
+    // ...and refused, with the big-map reason, when it would run its own game: it asked for no stream, or no copy can start to draw
+    TEST(phone_that_would_run_its_own_game_is_refused_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket keeper, a;
+        CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");   // a computer that plays the big map holds the city
+        CHECK(readUntil(keeper, "SETTINGS").find("stage=1 ") != std::string::npos);
+        const std::string noStream = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 ram=128");
+        CHECK(noStream.rfind("ERROR bigmap-ram ", 0) == 0);
+
+        const fs::path dir = tempDir("bigmapphone");
+        ServerConfig hosted = hostedCopyConfig(dir);   // the copy only from a copy host: none here
+        hosted.port = static_cast<uint16_t>(cfg.port + 1);
+        hosted.serverClock = hosted.thinStream = true;
+        hosted.worldStages = "1,4";
+        hosted.bigMapStages = "1";
+        hosted.worldRotateMs = 60000;
+        RunningServer rh(hosted);
+        LineSocket k2, b;
+        CHECK(joinWorld(k2, hosted.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(readUntil(k2, "SETTINGS").find("stage=1 ") != std::string::npos);
+        const std::string noCopy = joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128");
+        CHECK(noCopy.rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+    // a phone with no copy's stream to play a big map on does not count as one that plays it: the rotation skips the big-map city it is
+    // in the world for, and the list does not tell it the world's city is one
+    TEST(phone_without_the_stream_counts_as_no_one_that_plays_a_big_map)
+    {
+        ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: 9 is followed by 4; no copy, no stream
+        cfg.bigMapStages = "4";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "9");
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
+
+        ServerConfig listed = rotatingWorldConfig();   // starts on 9, a big map
+        listed.port = static_cast<uint16_t>(cfg.port + 1);
+        listed.worldRotateMs = 60000;
+        listed.bigMapStages = "9";
+        RunningServer rl(listed);
+        LineSocket ph;
+        hello(ph, listed.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        ph.sendLine("LIST");
+        CHECK(readUntil(ph, "LOBBY").find("bigmap") == std::string::npos);
+    }
+    // a lobby of its own has no copy, so no stream: a phone can neither join one on a big-map stage nor have its owner pick one, even
+    // on a server whose world fights have the stream
+    TEST(phone_is_refused_a_big_map_in_a_lobby_of_its_own)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.bigMapStages = "4";
+        RunningServer rs(cfg);
+        LineSocket big;
+        hello(big, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        const std::string code = createLobby(big, "Big", "Bia", 4);
+        CHECK(!code.empty());
+        big.sendLine("SET stage=4");
+        CHECK(!linesUntil(big, "SETTINGS " + code + " stage=4").empty());
+        LineSocket phone;
+        hello(phone, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        phone.sendLine("JOIN " + code + " Ana 3");
+        CHECK(readUntil(phone, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+        LineSocket owner;
+        hello(owner, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        const std::string own = createLobby(owner, "Own", "Ola", 2);
+        CHECK(!own.empty());
+        owner.sendLine("SET stage=4");
+        CHECK(readUntil(owner, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+    // a fight on a big map already running with no copy drawing it (its copy could not start, though copies can): a phone that comes
+    // now would run its own game there, as a fighter or a watcher, so it is refused
+    TEST(phone_is_refused_a_running_big_map_fight_no_copy_draws)
+    {
+        CopyStarts starts;
+        starts.startable = false;   // the fight's copy fails to start
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket keeper, a, w;
+        CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(keeper).at("stage") == "1");
+        const std::string joined = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128");
+        CHECK(joined.rfind("ERROR bigmap-ram ", 0) == 0);
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+#ifndef _WIN32
+    // a phone joined a waiting big-map city while a copy host was there, and the host left before the fight: the world moves to a city
+    // that is none rather than start the phone's own game on the big map
+    TEST(phone_whose_copy_host_left_before_the_fight_moves_the_world_off_the_big_map)
+    {
+        const fs::path dir = tempDir("bigmaphostleft");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = cfg.thinStream = true;
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        HandMadeHost host;
+        CHECK(proveCopyHost(host, cfg.copyPort));
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS").find("stage=1 ") != std::string::npos);   // on the stream it plays the big map
+        host.s.close();
+        CHECK(worldMatch(a).at("stage") == "4");
+    }
+#endif
+    // the one rule every big-map check asks (admission, watching, the world's city, a fight being made, a lobby's stage): a game that
+    // loads big maps, and a 30 Hz device only where the copy's stream draws it
+    TEST(phone_big_map_rule_table)
+    {
+        namespace ws = wotm::worldstages;
+        using P = ws::BigMapPlay;
+        using F = ws::BigMapFight;
+        struct Row
+        {
+            const char *what;
+            ws::BigMapFacts f;
+            P want;
+        };
+        const auto facts = [](int ram, bool half, F fight, bool asks, bool streams, bool canStart, bool thin, bool copy) {
+            ws::BigMapFacts f;
+            f.ramMb = ram, f.halfRate = half, f.fight = fight, f.asksStream = asks, f.worldStreams = streams, f.copyCanStart = canStart;
+            f.thin = thin, f.copyDraws = copy;
+            return f;
+        };
+        const Row rows[] = {
+            {"64 MB, before a fight", facts(64, false, F::none, true, true, true, false, false), P::noRam},
+            {"64 MB, in a fight, thin", facts(64, true, F::running, true, true, true, true, true), P::noRam},
+            {"128 MB at 60 Hz, nothing streams", facts(128, false, F::none, false, false, false, false, false), P::plays},
+            {"128 MB at 60 Hz, in a fight", facts(128, false, F::running, false, false, false, false, false), P::plays},
+            {"30 Hz, before: asks, streams, a copy can start", facts(128, true, F::none, true, true, true, false, false), P::plays},
+            {"30 Hz, before: asks no stream", facts(128, true, F::none, false, true, true, false, false), P::noStream},
+            {"30 Hz, before: the world does not stream (a lobby, a delay, no clock)", facts(128, true, F::none, true, false, true, false, false), P::noStream},
+            {"30 Hz, before: no copy can start", facts(128, true, F::none, true, true, false, false, false), P::noStream},
+            {"30 Hz, being made: thin seat, a copy can start", facts(128, true, F::making, false, false, false, true, true), P::plays},
+            {"30 Hz, being made: its seat not thin", facts(128, true, F::making, true, true, true, false, true), P::noStream},
+            {"30 Hz, being made: no copy can start", facts(128, true, F::making, true, true, true, true, false), P::noStream},
+            {"30 Hz, running: thin, the copy draws", facts(128, true, F::running, false, false, false, true, true), P::plays},
+            {"30 Hz, running: thin, no copy", facts(128, true, F::running, true, true, true, true, false), P::noStream},
+            {"30 Hz, running: not thin", facts(128, true, F::running, true, true, true, false, true), P::noStream},
+        };
+        for (const Row &r : rows)
+            if (ws::bigMapPlay(r.f) != r.want)
+            {
+                std::fprintf(stderr, "  rule row: %s\n", r.what);
+                CHECK(ws::bigMapPlay(r.f) == r.want);
+            }
+        // the refusal says why: a game without the RAM, or a 30 Hz device the stream can't carry there (not "this one has 128")
+        CHECK(ws::bigMapRefusal("1", true, 64).find("this one has 64") != std::string::npos);
+        const std::string stream = ws::bigMapRefusal("1", true, 128, P::noStream);
+        CHECK(stream.rfind("bigmap-ram this world's city, stage 1, is a big map", 0) == 0);
+        CHECK(stream.find("server's stream") != std::string::npos && stream.find("128") == std::string::npos);
+    }
+    // a fight on a big-map city about to start with a 30 Hz fighter it would not draw (the clock is off: a member's build does not know
+    // it, so no seat is thin) moves to a city that is none; the refusal a 30 Hz device with 128 MB gets names the stream, not the RAM
+    TEST(phone_whose_fight_would_not_draw_it_moves_the_world_off_the_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket old, a;
+        hello(old, cfg.port, "b1", "wire=" + std::to_string(p::kWireClock - 1) + " ram=128");
+        old.sendLine("JOIN WRLD Kai 2");
+        CHECK(readUntil(old, "") == "JOINED WRLD");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "4");
+
+        ServerConfig plain = rotatingWorldConfig();   // no stream at all: starts on 9, a big map, which a 128 MB computer holds
+        plain.port = static_cast<uint16_t>(cfg.port + 1);
+        plain.worldRotateMs = 60000;
+        plain.bigMapStages = "9";
+        RunningServer rp(plain);
+        LineSocket k, b;
+        CHECK(joinWorld(k, plain.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        const std::string refused = joinWorld(b, plain.port, "Bia", 4, "b1", "hz=30 ram=128");
+        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("server's stream") != std::string::npos &&
+              refused.find("this one has") == std::string::npos);
+    }
+    // with a spectate delay nobody watches on the stream: a 30 Hz device that asks to watch a big-map city is refused before the fight
+    TEST(phone_watcher_is_refused_a_big_map_where_spectators_see_the_past)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 60000;
+        cfg.spectateDelayMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket k, w;
+        CHECK(joinWorld(k, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+    // the world picks its next city by who can play the next fight there, not by the fight it has now: phones that fight on a stock city
+    // with their own game (no stream on a stock city) can play the big map next on the stream, so the rotation goes there
+    TEST(phone_on_a_stock_city_counts_for_the_next_city_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "9,1,4";   // 9 is followed by 1, the big map
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        const auto fight = worldMatch(a);
+        CHECK(fight.at("stage") == "9" && !fight.count("thin"));
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
+    }
+    // a join that restarts a big-map fight (bots off) is asked about the fight it restarts, in which a phone that asks for the stream is
+    // drawn thin: it is let in
+    TEST(phone_joining_a_big_map_fight_that_restarts_is_asked_about_the_next_fight)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldBots = false;   // a joiner restarts the fight on the same city
+        RunningServer rs(cfg);
+        LineSocket keeper, a;
+        CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(keeper).at("stage") == "1");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+    }
+    // a full world says so to a phone, whatever the big map: the place is what it lacks
+    TEST(phone_refused_by_a_full_world_hears_that_it_is_full)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.maxPlayers = 2;
+        RunningServer rs(cfg);
+        LineSocket k, b, a;
+        CHECK(joinWorld(k, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bob", 4, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(k).at("stage") == "1");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128").rfind("ERROR world-full ", 0) == 0);
+    }
+    // the list tells a phone that would be drawn on the stream that the world's running fight is on a big map, so it warms its 128 MB game
+    TEST(phone_hears_in_the_list_that_a_running_fight_is_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket k, ph;
+        CHECK(joinWorld(k, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(k).at("stage") == "1");
+        hello(ph, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        ph.sendLine("LIST");
+        CHECK(readUntil(ph, "LOBBY WRLD").find(" bigmap=1") != std::string::npos);
+    }
+    // a client is asked about its own seat only in the lobby it is in: one that played under a name in a lobby of its own, left it and joins
+    // the world under another, is asked as a joiner, not by the seat a world player of its old name holds
+    TEST(phone_joining_is_not_judged_by_another_players_seat_of_its_old_name)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket keeper, kai, x;
+        CHECK(joinWorld(keeper, cfg.port, "Bob", 4, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(joinWorld(kai, cfg.port, "Kai", 2, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");   // a phone, thin
+        CHECK(worldMatch(kai).count("thin"));
+        hello(x, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 ram=128");   // no stream asked: it would run its own game
+        const std::string code = createLobby(x, "Own", "Kai", 2);
+        CHECK(!code.empty());
+        x.sendLine("LEAVE");
+        CHECK(readUntil(x, "LEFT") == "LEFT " + code);
+        x.sendLine("JOIN WRLD Ana 3");
+        CHECK(readUntil(x, "").rfind("ERROR bigmap-ram ", 0) == 0);
     }
 
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
@@ -17648,6 +18035,73 @@ namespace
         CHECK(log.find("ok      test_limit_hang_target") != std::string::npos && log.find("1 checks") == std::string::npos &&
               log.find("0 checks, 0 failure(s)") != std::string::npos);
     }
+
+    // ---- the run in shards (main: --shard K/N, tools/test_net.sh WOTM_NET_TEST_SHARDS) ----
+
+    // this program's test names as `args` list them (--list), one per line
+    std::vector<std::string> listedTests(const std::vector<std::string> &args, const std::string &tag, int *status = nullptr)
+    {
+        const fs::path dir = tempDir(tag);
+        wotm_net::ChildProcess c;
+        wotm_net::ChildProcess::Spec s;
+        s.program = g_selfPath;
+        s.args = args;
+        s.dir = dir.string();
+        s.log = (dir / "child.log").string();
+        std::string err;
+        CHECK(c.start(s, err));
+        if (!waitFor([&] { return !c.running(); }, 10000))
+            c.stop(500);
+        if (status)
+            *status = c.exitStatus();
+        std::vector<std::string> names;
+        std::istringstream in(readFile(dir / "child.log"));
+        for (std::string line; std::getline(in, line);)
+            if (!line.empty())
+                names.push_back(line);
+        std::error_code ec;
+        fs::remove_all(dir, ec);   // read: the folder goes
+        return names;
+    }
+
+    // over N shards of the real list, every test runs in exactly one shard, for N from 2 to 4
+    TEST(net_test_shards_list_every_test_exactly_once)
+    {
+        const std::vector<std::string> all = listedTests({"--list"}, "shardall");
+        CHECK(all.size() == tests().size());
+        for (int n = 2; n <= 4; ++n)
+        {
+            std::map<std::string, int> seen;
+            size_t total = 0;
+            for (int k = 1; k <= n; ++k)
+                for (const std::string &name : listedTests({"--list", "--shard", std::to_string(k) + "/" + std::to_string(n)}, "shard"))
+                    ++seen[name], ++total;
+            CHECK(total == all.size() && seen.size() == all.size());
+            for (const std::string &name : all)
+                CHECK(seen[name] == 1);
+        }
+    }
+
+    // a shard that is not K/N with 1 <= K <= N is refused (status 2), never read as "every test"
+    TEST(net_test_shards_refuse_a_bad_shard)
+    {
+        for (const char *bad : {"0/2", "3/2", "1/0", "2", "a/b", "1/2/3", "-1/2"})
+        {
+            int status = -1;
+            listedTests({"--list", "--shard", bad}, "shardbad", &status);
+            CHECK(status == 2);
+        }
+        int status = -1;
+        listedTests({"--list", "--shard"}, "shardbad", &status);   // no value
+        CHECK(status == 2);
+        // an option it does not know, --shard=1/2 included, is refused too: never read as a name filter that runs nothing and passes
+        for (const char *unknown : {"--shard=1/2", "--bogus"})
+        {
+            status = -1;
+            listedTests({unknown}, "shardbad", &status);
+            CHECK(status == 2);
+        }
+    }
 #endif
 
     TEST(repair_watch_tracks_new_repair_snapshot_ready_timeout_and_second_repair)
@@ -17809,17 +18263,62 @@ namespace
 }
 
 // wotm_net_test [part of a name]: runs every test, or only the ones whose name contains that text
+// --shard K/N: "K/N" with 1 <= K <= N, digits only; false for anything else
+static bool parseShard(const std::string &text, int &k, int &n)
+{
+    const size_t slash = text.find('/');
+    const auto digits = [](const std::string &d) { return !d.empty() && d.size() <= 4 && d.find_first_not_of("0123456789") == std::string::npos; };
+    if (slash == std::string::npos || !digits(text.substr(0, slash)) || !digits(text.substr(slash + 1)))
+        return false;
+    k = std::atoi(text.substr(0, slash).c_str()), n = std::atoi(text.substr(slash + 1).c_str());
+    return n >= 1 && k >= 1 && k <= n;
+}
+
+// Usage: wotm_net_test [--list] [--shard K/N] [<part of a test name>]. --shard K/N runs the tests whose place in the list (from 0) is
+// K - 1 modulo N, so N shards run every test exactly once (tools/test_net.sh runs them side by side); --list prints the names it would run
 int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // every line goes out immediately: a hung test shows where it stopped
-    const std::string only = argc > 1 ? argv[1] : "";
+    std::string only;
+    bool list = false;
+    int shardK = 1, shardN = 1;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string a = argv[i];
+        if (a == "--list")
+            list = true;
+        else if (a == "--shard")
+        {
+            if (i + 1 >= argc || !parseShard(argv[++i], shardK, shardN))
+            {
+                std::fprintf(stderr, "--shard takes K/N with 1 <= K <= N\n");
+                return 2;
+            }
+        }
+        else if (a.rfind("--", 0) == 0)
+        {
+            std::fprintf(stderr, "unknown option %s (usage: wotm_net_test [--list] [--shard K/N] [<part of a test name>])\n", a.c_str());
+            return 2;
+        }
+        else
+            only = a;
+    }
     g_selfPath = selfPath(argv[0]);
     const char *limitEnv = std::getenv("WOTM_NET_TEST_LIMIT_S");
     TestLimit limit(limitEnv && std::atoi(limitEnv) > 0 ? std::atoi(limitEnv) : 600);
+    size_t index = 0, ran = 0;
     for (const Test &t : tests())
     {
+        if (static_cast<int>(index++ % static_cast<size_t>(shardN)) != shardK - 1)
+            continue;
         if (!only.empty() && std::string(t.name).find(only) == std::string::npos)
             continue;
+        if (list)
+        {
+            std::printf("%s\n", t.name);
+            continue;
+        }
+        ++ran;
         const int before = g_failures;
         g_testName = t.name;
         TestLog::get().clear();
@@ -17838,6 +18337,9 @@ int main(int argc, char **argv)
             TestLog::get().print();
         std::printf("%s %s\n", g_failures == before ? "ok     " : "FAILED ", t.name);
     }
+    if (list)
+        return 0;
+    std::printf("%zu test(s) run\n", ran);   // tools/test_net.sh adds the shards' up against --list
     std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

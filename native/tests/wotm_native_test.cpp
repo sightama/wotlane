@@ -14798,11 +14798,21 @@ TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo_wide)
     const uint32_t aMon23 = bf::kExtraMonsters + 7u * 4u;
     const uint32_t aInt23 = bf::kExtraInteractives + 7u * 4u;
     const uint32_t aInfo = bf::EnemyInfoWide::infoAddr(23u, 22u) + 0x0Cu;
+    // the last slot (29) and the widened highlights, the end of what the past-16 range saves (#475 review)
+    const uint32_t aSlot29 = bf::kExtraSlots + 13u * bf::kSlotStride + 0x28u;
+    const uint32_t aMon29 = bf::kExtraMonsters + 13u * 4u;
+    const uint32_t aInfo29 = bf::EnemyInfoWide::infoAddr(29u, 28u) + 0x0Cu;
+    const uint32_t aHigh29 = bf::kExtraHighlights + 13u * 4u;
 
     wr32v(ram, aSlot23, 23u); mark(aSlot23, 4u);
     wr32v(ram, aMon23, 0x7F77AF0u); mark(aMon23, 4u);
     wr32v(ram, aInt23, 0x1234u); mark(aInt23, 4u);
     wr32v(ram, aInfo, 0x42C80000u); mark(aInfo, 4u);
+    for (const uint32_t a : {aSlot29, aMon29, aInfo29, aHigh29})
+    {
+        wr32v(ram, a, a ^ 0x29u);
+        mark(a, 4u);
+    }
 
     rb::State state;
     state.addPaged("RAM", ram.data(), flags.data(), [] {
@@ -14816,6 +14826,11 @@ TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo_wide)
     wr32v(ram, aMon23, 0xDEADBEEFu); mark(aMon23, 4u);
     wr32v(ram, aInt23, 0x5678u); mark(aInt23, 4u);
     wr32v(ram, aInfo, 0x43480000u); mark(aInfo, 4u);
+    for (const uint32_t a : {aSlot29, aMon29, aInfo29, aHigh29})
+    {
+        wr32v(ram, a, 0xDEADBEEFu);
+        mark(a, 4u);
+    }
     state.save(snapB, 11u);
     CHECK(state.verify(snapB) == rb::State::kVerified);
     const rb::State::Diff diff = state.compare(snapA, snapB);
@@ -14827,6 +14842,8 @@ TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo_wide)
     CHECK(rd32v(ram, aMon23) == 0x7F77AF0u);
     CHECK(rd32v(ram, aInt23) == 0x1234u);
     CHECK(rd32v(ram, aInfo) == 0x42C80000u);
+    for (const uint32_t a : {aSlot29, aMon29, aInfo29, aHigh29})
+        CHECK(rd32v(ram, a) == (a ^ 0x29u));
 }
 
 TEST(memhash_fold_range_covers_past16_table_only_when_present_in_ranges)
@@ -14864,6 +14881,15 @@ TEST(memhash_fold_range_covers_past16_table_only_when_present_in_ranges)
     ram[aInfo23] ^= 1u;
     ram[aSlot16] ^= 1u;
     CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
+    ram[aSlot16] ^= 1u;
+    // the last slot (29), its EnemyInfo row and the widened highlights are hashed too (#475 review)
+    for (const uint32_t a : {bf::kExtraSlots + 13u * bf::kSlotStride + 0x28u, bf::kExtraMonsters + 13u * 4u,
+                             bf::EnemyInfoWide::infoAddr(29u, 28u) + 0x0Cu, bf::kExtraHighlights + 13u * 4u})
+    {
+        ram[a] ^= 1u;
+        CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
+        ram[a] ^= 1u;
+    }
 }
 
 // ---- seats 9 to 16: their pad read through the input library's port 7, borrowed around loadPadInputs (wotm_padports.hpp) ----

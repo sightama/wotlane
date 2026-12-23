@@ -504,6 +504,20 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   Its page says `ram=128` in the HELLO (its `version.json` names the build), except on a phone, a computer that says it has under 4 GB
   (`navigator.deviceMemory`) or a browser that draws without the graphics card (software rendering: it can't keep a big map's pace).
   Those keep to the 64 MB build, so big maps are refused to them, and the refusal's sentence says why (`web/lobby.js` `bigMapBlock`).
+  A phone's page opened with `?WOTM_BIGMAP_PHONE=1` (off by default, until a real phone shows it holds up) says `ram=128` too, to
+  draw the copy's stream only. The server lets a 30 Hz device (`hz=30` or a phone's User-Agent) onto a big map only where the copy's
+  stream draws it: before a fight, in the world (a lobby of its own has no copy) with the thin stream on, no spectate delay, the server
+  clock for a seat, a copy that can start, and the client asking for the stream (`promote=1`, or `thin=1` to watch); in a fight, where
+  the fight seats it thin (`thinPlayerFor`, `thinFor`) and a copy draws it (live, or restarting). One rule decides it
+  (`wotm::worldstages::bigMapPlay`), asked as one of three questions: the next fight on a stage (`bigMapNextFight`: a waiting world or
+  lobby, a join that restarts the fight, a lobby's stage, the world's next city in the rotation and the vote, the list's `bigmap=1`),
+  joining the running fight now (`bigMapJoinFight`: a drop-in in the seat it would take, a watcher, the watchers waiting as a fight
+  starts) and the seat a fighter holds (`bigMapHeldSeat`: a fight left with no fighter who plays it rotates early; a fight being made
+  moves to a city that is no big map when it would not draw such a fighter, a copy host that left or the clock off). A full or busy
+  world says so first. A refused client gets `bigmap-ram`, which names the stream instead of the RAM when it has the 128 MB game. This holds for a computer measured slow (`hz=30`, `ram=128`) as well, with or without
+  the phone flag. A MATCH that would still have the phone run its own
+  game (no `thin=1`, or `promote=1`) sends the page back to the choice with the same refusal (`phoneOwnGameOnBigMap`).
+  `node tools/browser_mp_test/bigmap_phones.mjs --mods <folder>` checks both ways in an iPhone (WebKit) and an Android phone (Chrome).
   A big-map stage's MATCH carries `bigmap=1`, for which
   the page loads `big/wotm.js` instead of `wotm.js`. Both builds share one simulation id. On a big-map stage the page plays as a thin
   player without `?thin=1`: the server seats a client that asked to join on the stream first (`promote=1`, the page's default) as a
@@ -812,9 +826,11 @@ With `--private-clock` too (`ServerConfig::privateClock`, off by default), a pri
 rule (every member at wire level 6), so one friend's bad link raises only that friend's delay and nobody waits for its inputs. With it
 `--server-clock` needs no copy on the command line (`--sim-exe` or `--copy-secret-file`; `Server::clockArgsError`). What
 differs from a world fight: there is no copy (no referee, no demotion, no repair; a two-member desync ends the match as in lockstep), no
-bot takes a seat, so a member behind the clock is taken out only after `clockLoadMs` (20 s, in place of `clockBehindMs`: a stage
-reloaded mid-match, PLAY AGAIN, REBUILD LEVEL or the pause's RESTART, stops a slow device's game that long, and lockstep waited for it)
-and leaves its seat playing neutral, and a 2-player match seals at 60 Hz. A world (`--world`) on the clock still needs its copy on the
+bot takes a seat, so a member behind the clock is taken out only after `clockLoadMs` (20 s, in place of `clockBehindMs`: REBUILD
+LEVEL loads the stage again mid-match, which stops a slow device's game that long, and lockstep waited for it; PLAY AGAIN does not
+reload) and leaves its seat playing neutral, and a 2-player match seals at 60 Hz. Until then the member's seat repeats its last input
+on every sealed frame: about 25 s for a game that stopped (`clockBehindMs` to fall behind, then `clockLoadMs`), against about 10 s in
+a world fight. A world (`--world`) on the clock still needs its copy on the
 command line.
 
 - **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
