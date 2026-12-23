@@ -687,6 +687,14 @@ namespace
         feed(spell, 4200, [](int t) { return 2 + t / 100; });
         feed(spell, 11200, [](int t) { return std::max(2, 342 - (t - 9200) / 17); }, 9200);
         CHECK(!spell.fallingBehind());
+        // a stop just under 2 s right after a window opened (#599 second review): it is a stop all the same (a gap of a window or more
+        // since the last proposal), so the four small rises before it and the catch-up after it make no switch
+        wotm_net::clock::RateWatch shortStop;
+        for (int sec = 0; sec <= 4; ++sec)   // a frame more each second: four small rises, a window open at 4 s
+            shortStop.add(t0 + ms(sec * 1000), 2 + sec);
+        shortStop.add(t0 + ms(5900), 120);   // 1.9 s with nothing proposed, then the frames sealed meanwhile
+        shortStop.add(t0 + ms(6900), 100);   // catching up
+        CHECK(!shortStop.fallingBehind());
     }
 
     // the fall goes by the window's 1st percentile of slack, not its least: one late outlier in a window of early proposals (a phone's
@@ -12760,6 +12768,34 @@ namespace
         CHECK(waitFor([&] { return ana->frame > from + 30u; }, 10000));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         CHECK(bia->client.firstMissing() + p::kMaxClockWindow < from);   // any window she may run with stops short of it
+        CHECK(!ana->failed);
+    }
+
+    // once a match switched (#124, second review), nobody below the switch's wire level comes into it: a watcher is refused with the
+    // reason, both before the switch frame is sealed and after (it would never get the Step, and the inputs past the switch frame would
+    // be held from it for good)
+    TEST(step_switch_refuses_a_watcher_below_its_wire_once_switched)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startSlowBia(cfg, lobby);
+        WorldMember *ana = ms[0].get();
+        const std::string code = lobby[0]->match.count("lobby") ? lobby[0]->match.at("lobby") : "";
+        CHECK(code.size() == 4u);
+        uint8_t step = 0;
+        CHECK(waitFor([&] { return ana->client.stepFrom(step) != MatchClient::kNoFrame; }, 20000));
+        const uint32_t from = ana->client.stepFrom(step);
+        auto watchFrom = [&](const std::string &name) {
+            LineSocket w;
+            hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWireStepSwitch - 1));
+            w.sendLine("WATCH " + code + " " + name);
+            return readUntil(w, "ERROR");
+        };
+        if (ana->frame < from)   // (the switch frame not sealed yet: it lies about half a second ahead)
+            CHECK(watchFrom("Wes").rfind("ERROR step-switch", 0) == 0);
+        CHECK(waitFor([&] { return ana->frame > from + 30u; }, 10000));
+        CHECK(watchFrom("Wil").rfind("ERROR step-switch", 0) == 0);
         CHECK(!ana->failed);
     }
 

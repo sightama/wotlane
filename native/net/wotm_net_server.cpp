@@ -36,6 +36,9 @@ namespace wotm_net
         // a game that would run a fight past 16 monsters (Match::past16) cannot hold them: only one that draws the copy's stream joins
         const char *const kPast16Refusal = "ERROR past16 this fight has more monsters than a game that runs it can hold; join it as a thin "
                                            "player, or join the next fight";
+        // #124: once a match dropped to 30 Hz, a client below the switch's level cannot follow it (it never gets the Step)
+        const char *const kStepSwitchRefusal = "ERROR step-switch this match dropped to 30 Hz (a player's device could not hold 60) and this "
+                                               "version cannot follow it: reload the page for the current wotlane";
         // a client that draws and knows past16, when no copy draws the fight (it did not start, or it went)
         const char *const kPast16NoDrawingRefusal = "ERROR past16 the server is not drawing this fight right now; join the next fight";
         const char *const kPast16WatchRefusal = "ERROR watch-unsupported this fight has more monsters than a game that runs it can hold; "
@@ -855,6 +858,8 @@ namespace wotm_net
         std::string err;
         if (!midFightDropIn && !monsterFits(l, pick, err))
             return void(c.link->sendLine("ERROR " + err));
+        if (midFightDropIn && l.match->clock.stepFrom != kNoFrame && c.wire < proto::kWireStepSwitch)
+            return void(c.link->sendLine(kStepSwitchRefusal));
         if (midFightDropIn && l.match->past16)   // only a game that draws the copy's stream and knows past16 takes a seat in such a fight
         {
             const int seat = takeableSeat(*l.match, pick.monster);
@@ -918,6 +923,8 @@ namespace wotm_net
         if (!l.build.empty() && l.build != c.build)   // a watcher runs the fight too
             return void(c.link->sendLine("ERROR build differs from the " + std::string(l.world ? "world's" : "lobby's") + " (" + l.build +
                                          "); reload the page for the current wotlane"));
+        if (l.match && l.match->clock.stepFrom != kNoFrame && c.wire < proto::kWireStepSwitch)
+            return void(c.link->sendLine(kStepSwitchRefusal));
         // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4) can send; a thin
         // spectator needs none
         const bool midFight = l.match && l.match->started;
@@ -1031,6 +1038,7 @@ namespace wotm_net
         Match &m = *l.match;
         Slot &s = m.slots[static_cast<size_t>(seat)];
         s.joiner = true;
+        s.stepSeen = false;   // the new holder has said nothing of a switch (#124)
         s.token = newToken();
         s.name = c.name;
         s.reservedAt = Clock::now();
@@ -4930,8 +4938,10 @@ namespace wotm_net
                         s.country = peer.ws->link->country();
                 }
                 dataOf(peer) = peerTag(static_cast<int>(li), kWatcherTag + static_cast<int>(wi));
+                if (m->clock.stepFrom != kNoFrame && s.helloWire < proto::kWireStepSwitch)   // (no way in lets one through: the lobby refuses it)
+                    return refuse(peer, kStepSwitchRefusal);
                 send(peer, proto::kControl, proto::encode(proto::Welcome{proto::kWatcherSlot, static_cast<uint8_t>(m->slots.size())}), true);
-                if (m->clock.stepFrom != kNoFrame && s.helloWire >= proto::kWireStepSwitch)
+                if (m->clock.stepFrom != kNoFrame)
                     s.stepSeen = false, send(peer, proto::kControl, proto::encode(proto::Step{m->clock.stepFrom, static_cast<uint8_t>(m->clock.stepTo)}), true);
                 log("lobby %zu: %s reached the match (watching)", li, s.name.c_str());
                 if (m->started)
@@ -4988,8 +4998,10 @@ namespace wotm_net
                         s.country = peer.ws->link->country();
                 }
                 dataOf(peer) = peerTag(static_cast<int>(li), static_cast<int>(si));
+                if (m->clock.stepFrom != kNoFrame && s.helloWire < proto::kWireStepSwitch)
+                    return refuse(peer, kStepSwitchRefusal);
                 send(peer, proto::kControl, proto::encode(proto::Welcome{static_cast<uint8_t>(si), static_cast<uint8_t>(m->slots.size())}), true);
-                if (m->clock.stepFrom != kNoFrame && s.helloWire >= proto::kWireStepSwitch)
+                if (m->clock.stepFrom != kNoFrame)
                     s.stepSeen = false, send(peer, proto::kControl, proto::encode(proto::Step{m->clock.stepFrom, static_cast<uint8_t>(m->clock.stepTo)}), true);
                 log("lobby %zu: %s reached the match (player %zu)", li, s.name.c_str(), si + 1);
                 if (s.joiner && m->started)
