@@ -1,5 +1,5 @@
 // ABOUTME: Helpers for stream_live.mjs that decide what it may check: where its lobby-only joiners may go, a page log that outlives
-// ABOUTME: the page's reloads (wotmLog starts over on every load), and whether the server's logs were read at all.
+// ABOUTME: the page's reloads (wotmLog starts over on every load), whether the server's logs were read at all, and when --shot may run.
 
 const LIVE_HOST = 'playwotm.com';
 
@@ -32,6 +32,15 @@ export class PageLog {
   text() {
     return [...this.#past, this.#current].filter(Boolean).join('\n');
   }
+}
+
+// --shot: a screenshot of the thin spectator's page, which only the join scenario opens. Returns why the run is refused, or '' when it
+// may go on
+export function shotRefusal({ scenario, shot }) {
+  if (!shot) return '';
+  if (scenario !== 'join') return `--shot is taken from the thin spectator, which only --check join opens (not ${scenario})`;
+  if (!/\.png$/i.test(shot)) return `--shot writes a PNG: give it a .png path (got ${shot})`;
+  return '';
 }
 
 // whether the server's side was read: at least one line names this run's tag (a failed read gives its error text, a wrong tag nothing)

@@ -2,6 +2,9 @@
 // ABOUTME: members join the global world, then one scenario runs (a stream-first joiner, a member made slow, or a member made to desync).
 // Usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full|park-fill [--url https://playwotm.com/] [--browser firefox]
 //          [--join-after 25] [--run-after 40] [--vm <site VM> --zone <zone> --project <project>] [--defaults] [--lobby <host:port>] [--late-copy] [--out <dir>]
+//          [--shot <png>]
+//   --shot        join: a screenshot of the thin spectator's page once it has drawn 300 of the copy's frames, to look at the monsters
+//                 on the server's stream (bent or missing bones)
 //   --defaults    no ?WOTM_STREAMFIRST=1 or ?WOTM_REPAIR=1 in any address: the scenarios rely on the site's defaults
 //   join          a joiner opens with ?WOTM_STREAMFIRST=1&WOTM_REPAIR=1 and must draw the copy's stream, then promote to its own game;
 //                 a thin spectator (?thin=1, neither switch) watches the same fight and must keep drawing
@@ -31,18 +34,18 @@
 //   frames count from the fight's first frame: run it while the world is empty, so the members start the fight.
 // Prints one ok/FAILED line per check, the scenario's timings as JSON, and PASSED or FAILED; logs in --out (default a temp dir).
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 import { envInit } from './lib/player.mjs';
-import { lobbyRefusal, PageLog, serverLogsRead } from './lib/stream_live.mjs';
+import { lobbyRefusal, PageLog, serverLogsRead, shotRefusal } from './lib/stream_live.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (name, d) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : d);
 const USAGE = 'usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full|park-fill [--url <site>] [--browser firefox|chrome|chromium] ' +
-  '[--join-after <s>] [--run-after <s>] [--vm <name> --zone <zone> --project <project> | --server-log <file> --diag-dir <dir>] [--defaults] [--lobby <host:port>] [--late-copy] [--out <dir>]';
+  '[--join-after <s>] [--run-after <s>] [--vm <name> --zone <zone> --project <project> | --server-log <file> --diag-dir <dir>] [--defaults] [--lobby <host:port>] [--late-copy] [--out <dir>] [--shot <png>]';
 const scenario = arg('--check');
 const vm = arg('--vm'), zone = arg('--zone'), project = arg('--project');
 const serverLog = arg('--server-log'), diagDir = arg('--diag-dir');
@@ -54,7 +57,8 @@ if (!['join', 'demote', 'repair', 'repair-twice', 'bots-off', 'seats-full', 'par
 }
 const site = new URL(arg('--url', 'https://playwotm.com/'));
 site.searchParams.set('world', '1');
-const refusal = lobbyRefusal({ scenario, url: site.href, serverLog, lobby });
+const shot = arg('--shot');
+const refusal = lobbyRefusal({ scenario, url: site.href, serverLog, lobby }) || shotRefusal({ scenario, shot });
 if (refusal) {
   console.log(`error: ${refusal}`);
   process.exit(2);
@@ -206,6 +210,14 @@ try {
 
   if (scenario === 'join') {
     const spectator = await watch(`T-${tag}`);
+    // --shot: once the spectator has drawn its first 300 of the copy's frames (the stream is up, not the loading screen), beside the rest
+    const shotDone = !shot ? null : (async () => {
+      const drawn = await waitFor(spectator, /\[thin\] frame \d+: 300 frames drawn/, 120000);
+      if (!drawn) return 'the spectator drew no 300 frames in 120 s';
+      mkdirSync(dirname(shot), { recursive: true });
+      await spectator.page.screenshot({ path: shot });
+      return existsSync(shot) ? '' : 'no file written';
+    })().catch((e) => e.message.split('\n')[0]);
     await sleep(joinAfter * 1000);
     const joinAt = Date.now();
     const joiner = await joinWorld(`J-${tag}`, '1', { query: '&WOTM_STREAMFIRST=1&WOTM_REPAIR=1' });
@@ -232,6 +244,10 @@ try {
       `${windows.length} window(s) of 300 frames, ${windows.map((w) => w[1]).join(', ')} a second`);
     check('the thin spectator ran no game of its own', !/\[net\] hash of frame [1-9]/.test(tText));
     timings.spectatorFps = windows.map((w) => Number(w[1]));
+    if (shotDone) {
+      const why = await shotDone;
+      check(`the thin spectator's screenshot is in ${shot}`, !why, why);
+    }
   } else if (scenario === 'demote') {
     const demoted = await waitFor(m1, /\[dropin\] demotion: server demoted seat at frame \d+[^\n]*/, 240000);
     check('M1 (slow on frames 600 to 730) was demoted to the stream', !!demoted, demoted || 'no demotion');
