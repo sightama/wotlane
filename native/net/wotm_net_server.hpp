@@ -879,6 +879,7 @@ namespace wotm_net
         // a member waiting out a fight on the city's big version, which its game can't play (joinLobby): no seat in that fight
         bool waitsBigMapFight(const Lobby &l, const Conn &c) const;
         int bigMapWaiters(const Lobby &l) const;   // how many members of `l` do
+        static bool holdsPlace(const Slot &s);     // a live seat, or one reserved for a joiner: it holds one of the world's places
         bool servesAtFight(const Match &m, const Slot &s) const;
         void askStateAtFight(Match &m);
         // a watcher more than watchBehindMs of frames behind the newest input (its acks) is dropped; the cache expires
