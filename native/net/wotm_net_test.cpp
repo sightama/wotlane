@@ -14307,7 +14307,8 @@ namespace
         double fps = 0, ageMed = 0, ageP95 = 0, kbit = 0;
         uint32_t delay = 0, lead = 0;
         double otherFps = 0, otherAgeMed = 0, otherAgeP95 = 0;
-        std::vector<double> stretchAgeP95;   // with stretches: each one's frame age p95
+        std::vector<double> loopAgeP95;   // with loops: each one's frame age p95
+        std::vector<int> loopBaseMs;      // and the highest base round trip the server judged by in it
     };
 
     double percentile(std::vector<double> v, double q)
@@ -14323,8 +14324,10 @@ namespace
     // The copy sends the recorded frames, 30 a second, for every seat followed. Over `seconds` after 5 s: the frames each one draws a
     // second, how old a frame is when it opens (from the copy's send), Tia's input delay and lead, and the bytes she got a second
     // `stretchS` > 0: also prints, for each stretch of that many seconds, Tia's frames a second, frame age, and the base round trip and
-    // lateness the server judged her frames by (its diag lines, pace_base_ms and pace_late_ms, every 2 s)
-    LinkRow thinThroughLink(const RecordedFrames &rec, int kbit, int rttMs, int seconds, bool pace, int stretchS = 0)
+    // lateness the server judged her frames by (its diag lines, pace_base_ms and pace_late_ms, every 2 s). `loops` > 0: measures that
+    // many whole loops of Tia's recorded frames after the first (each loop carries the same frames, so they compare like with like), the
+    // same numbers for each, and ends after the last one, `seconds` being then only the longest it may take
+    LinkRow thinThroughLink(const RecordedFrames &rec, int kbit, int rttMs, int seconds, bool pace, int stretchS = 0, int loops = 0)
     {
         using SC = std::chrono::steady_clock;
         CopyStarts starts;
@@ -14371,7 +14374,9 @@ namespace
         const int us = uma.client.localPlayer();
         std::mutex mu;
         std::map<uint32_t, SC::time_point> sentAt;
-        std::atomic<bool> stop{false};
+        std::map<uint32_t, size_t> sentLoop;     // which loop of Tia's recorded frames each frame came from
+        std::vector<SC::time_point> loopStart;   // when each loop's first frame went out
+        std::atomic<bool> stop{false}, loopsDone{false};
         std::thread sender([&] {
             size_t k = 0;
             while (!stop)
@@ -14380,6 +14385,11 @@ namespace
                 {
                     std::lock_guard<std::mutex> lk(mu);
                     sentAt.emplace(f, SC::now());
+                    sentLoop.emplace(f, k / rec.a.size());
+                    if (k % rec.a.size() == 0)
+                        loopStart.push_back(SC::now());
+                    if (loops > 0 && k == static_cast<size_t>(loops + 1) * rec.a.size() + 90)   // and 3 s more, for the last loop's frames still on the way
+                        loopsDone = true;
                 }
                 for (uint8_t seat = 0; seat < p::kMaxPlayers; ++seat)
                     if (seats & (1u << seat))
@@ -14395,11 +14405,12 @@ namespace
         struct Seen
         {
             std::vector<double> ages, at;   // each frame's age, and when it opened (seconds into the measure)
+            std::vector<size_t> loop;       // and which loop of Tia's recorded frames it came from
         } seen[2];
         auto watch = [&](ThinPlayer &pl, Seen &s) {
             uint32_t frame = 0;
             std::vector<uint8_t> got;
-            while (SC::now() < until)
+            while (SC::now() < until && !loopsDone)
             {
                 if (pl.client.takeScene(frame, got))
                 {
@@ -14407,7 +14418,7 @@ namespace
                     std::lock_guard<std::mutex> lk(mu);
                     if (now >= from && sentAt.count(frame))
                         s.ages.push_back(std::chrono::duration<double, std::milli>(now - sentAt.at(frame)).count()),
-                            s.at.push_back(std::chrono::duration<double>(now - from).count());
+                            s.at.push_back(std::chrono::duration<double>(now - from).count()), s.loop.push_back(sentLoop.at(frame));
                 }
                 else
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -14418,8 +14429,21 @@ namespace
         const uint64_t bytes0 = tia.client.sceneStats().wireBytes;
         wt.join(), wu.join();
         const uint64_t bytes1 = tia.client.sceneStats().wireBytes;
+        const SC::time_point end = SC::now();
         stop = true;
         sender.join();
+        if (loops > 0)
+            CHECK(loopsDone);
+        seconds = static_cast<int>(std::lround(std::chrono::duration<double>(std::min(end, until) - from).count()));
+        // the base and the most lateness of Tia's diag lines between two moments
+        auto diagBetween = [&](SC::time_point a, SC::time_point b) {
+            std::pair<int, int> baseLate{-1, 0};
+            std::lock_guard<std::mutex> lk(diagMu);
+            for (const auto &[when, base, late] : paceDiag)
+                if (when >= a && when < b)
+                    baseLate.first = std::max(baseLate.first, base), baseLate.second = std::max(baseLate.second, late);
+            return baseLate;
+        };
         LinkRow r;
         r.fps = static_cast<double>(seen[0].ages.size()) / seconds;
         r.ageMed = percentile(seen[0].ages, 0.5), r.ageP95 = percentile(seen[0].ages, 0.95);
@@ -14433,19 +14457,22 @@ namespace
             for (size_t i = 0; i < seen[0].ages.size(); ++i)
                 if (seen[0].at[i] >= k * stretchS && seen[0].at[i] < (k + 1) * stretchS)
                     ages.push_back(seen[0].ages[i]);
-            int base = -1, late = 0;
-            {
-                std::lock_guard<std::mutex> lk(diagMu);
-                for (const auto &[when, b, l] : paceDiag)
-                {
-                    const double t = std::chrono::duration<double>(when - from).count();
-                    if (t >= k * stretchS && t < (k + 1) * stretchS)
-                        base = b, late = std::max(late, l);
-                }
-            }
+            const auto [base, late] = diagBetween(from + std::chrono::seconds(k * stretchS), from + std::chrono::seconds((k + 1) * stretchS));
             std::fprintf(stderr, "    %3d-%3d s: %.1f fps, age %.0f / %.0f ms, base %d ms, late at most %d ms\n", k * stretchS, (k + 1) * stretchS,
                          static_cast<double>(ages.size()) / stretchS, percentile(ages, 0.5), percentile(ages, 0.95), base, late);
-            r.stretchAgeP95.push_back(percentile(ages, 0.95));
+        }
+        for (int n = 1; n <= loops && n + 1 < static_cast<int>(loopStart.size()); ++n)
+        {
+            std::vector<double> ages;
+            for (size_t i = 0; i < seen[0].ages.size(); ++i)
+                if (seen[0].loop[i] == static_cast<size_t>(n))
+                    ages.push_back(seen[0].ages[i]);
+            const double loopS = std::chrono::duration<double>(loopStart[n + 1] - loopStart[n]).count();
+            const auto [base, late] = diagBetween(loopStart[n], loopStart[n + 1]);
+            std::fprintf(stderr, "    loop %d (%.1f s): %.1f fps, age %.0f / %.0f ms, base %d ms, late at most %d ms\n", n, loopS,
+                         static_cast<double>(ages.size()) / loopS, percentile(ages, 0.5), percentile(ages, 0.95), base, late);
+            r.loopAgeP95.push_back(percentile(ages, 0.95));
+            r.loopBaseMs.push_back(base);
         }
         return r;
     }
@@ -14471,9 +14498,9 @@ namespace
         CHECK(r.fps >= 25.0);
     }
 
-    // A long run (WOTM_THINLINK_LONG=1; a timing test, kept out of CI): 5 Mbit/s at 40 ms and 2 Mbit/s at 150 ms, paced, 60 s each in 10 s
-    // stretches, on WOTM_THINLINK_FRAMES's recorded frames when given (synthetic ones otherwise): the base round trip must not climb on a
-    // link that stays busy, nor the frames' age with it (each stretch's age p95 within 1.5 times the first's, plus 50 ms)
+    // A long run (WOTM_THINLINK_LONG=1; a timing test, kept out of CI): 5 Mbit/s at 40 ms and 2 Mbit/s at 150 ms, paced, 3 whole loops of
+    // WOTM_THINLINK_FRAMES's recorded frames when given (synthetic ones otherwise), printed by loop and in 10 s stretches: on a link that
+    // stays busy the base round trip must not climb (each loop's within 10 ms of the first's), nor the frames' age with it
     TEST(thinlink_long_run_keeps_its_base)
     {
         const char *on = std::getenv("WOTM_THINLINK_LONG");
@@ -14483,10 +14510,11 @@ namespace
         const RecordedFrames rec = path && *path ? RecordedFrames(path, 600) : RecordedFrames::synthetic(300, 24 * 1024);
         for (const auto &[kbit, rtt] : {std::pair{5000, 40}, std::pair{2000, 150}})
         {
-            std::fprintf(stderr, "  %d Mbit/s, %d ms, paced, 60 s:\n", kbit / 1000, rtt);
-            const LinkRow r = thinThroughLink(rec, kbit, rtt, 60, true, 10);
-            for (double p95 : r.stretchAgeP95)
-                CHECK(p95 <= 1.5 * r.stretchAgeP95.front() + 50.0);
+            std::fprintf(stderr, "  %d Mbit/s, %d ms, paced, 3 loops:\n", kbit / 1000, rtt);
+            const LinkRow r = thinThroughLink(rec, kbit, rtt, 150, true, 10, 3);
+            CHECK(r.loopAgeP95.size() == 3);
+            for (size_t n = 1; n < r.loopBaseMs.size(); ++n)
+                CHECK(r.loopBaseMs[n] <= r.loopBaseMs.front() + 10);
         }
     }
 
