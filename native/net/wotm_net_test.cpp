@@ -14214,6 +14214,7 @@ namespace
         cfg.worldBigMapSeats = 30;
         cfg.maxPlayers = 16;
         cfg.worldStartWaitMs = 1500;
+        cfg.clockStartWaitMs = 1000;   // the fight moves well inside the stand-in copy's 3 s frame wait (a slow CI machine took the whole 3 s)
         RunningServer rs(cfg);
         wotm_net::load::Options a;
         a.port = cfg.port, a.world = true, a.thin = true, a.ramMb = 128, a.bots = 16, a.seconds = 12, a.build = "b1", a.prefix = "A";
@@ -14232,6 +14233,7 @@ namespace
             }
         });
         wotm_net::load::Options b = a;
+        CHECK(waitFor([&] { return copy->frame > 30; }, 15000));   // the drop-ins come into a fight in progress
         b.bots = 4, b.seconds = 3, b.dropIn = true, b.prefix = "B";
         rb = wotm_net::load::run(b);
         const bool copyKeptUp = !copy->failed;   // (the fight is still on: the first run plays on, and the copy ends with it)
