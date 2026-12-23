@@ -42,11 +42,12 @@ for pid in $pids; do
     log=$dir/test.$k.log
     echo "shard $k/$n took $(($(cat "$dir/test.$k.end" 2>/dev/null || date +%s) - start)) s"
     grep -v '^ok ' "$log" | sed "s|^|[shard $k/$n] |"
-    ran=$(sed -n 's/^\([0-9][0-9]*\) test(s) run$/\1/p' "$log")
+    # the last such line (a test may print its own), CR left out (a Windows build ends its lines with CR LF)
+    ran=$(tr -d '\r' <"$log" | sed -n 's/^\([0-9][0-9]*\) test(s) run$/\1/p' | tail -1)
     if [ -z "$ran" ]; then
         # the test it stopped in: the first of its share of the list that its log does not end
-        stopped=$("$exe" --list --shard "$k/$n" ${only:+"$only"} | while read -r t; do
-            grep -qE "^(ok |FAILED) +$t\$" "$log" || { echo "$t"; break; }
+        stopped=$("$exe" --list --shard "$k/$n" ${only:+"$only"} | tr -d '\r' | while read -r t; do
+            tr -d '\r' <"$log" | grep -qE "^(ok |FAILED) +$t\$" || { echo "$t"; break; }
         done)
         echo "shard $k/$n printed no result (status $status); it stopped in ${stopped:-a test it does not name} (log: $log)"
         failed=1

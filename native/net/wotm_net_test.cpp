@@ -17674,6 +17674,8 @@ namespace
         for (std::string line; std::getline(in, line);)
             if (!line.empty())
                 names.push_back(line);
+        std::error_code ec;
+        fs::remove_all(dir, ec);   // read: the folder goes
         return names;
     }
 
@@ -17707,6 +17709,13 @@ namespace
         int status = -1;
         listedTests({"--list", "--shard"}, "shardbad", &status);   // no value
         CHECK(status == 2);
+        // an option it does not know, --shard=1/2 included, is refused too: never read as a name filter that runs nothing and passes
+        for (const char *unknown : {"--shard=1/2", "--bogus"})
+        {
+            status = -1;
+            listedTests({unknown}, "shardbad", &status);
+            CHECK(status == 2);
+        }
     }
 #endif
 
@@ -17900,6 +17909,11 @@ int main(int argc, char **argv)
                 std::fprintf(stderr, "--shard takes K/N with 1 <= K <= N\n");
                 return 2;
             }
+        }
+        else if (a.rfind("--", 0) == 0)
+        {
+            std::fprintf(stderr, "unknown option %s (usage: wotm_net_test [--list] [--shard K/N] [<part of a test name>])\n", a.c_str());
+            return 2;
         }
         else
             only = a;
