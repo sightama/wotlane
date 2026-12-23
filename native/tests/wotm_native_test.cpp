@@ -1822,16 +1822,81 @@ namespace
             const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
             donor.st.save(now, 900);
             sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            joiner.a = joiner.b = joiner.c = {};
             rb::Snapshot got;
             std::string why;
             CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && joiner.st.load(got));
             CHECK(sent.back().size() < 600u);   // no samples travel
             CHECK(joiner.a && joiner.b && joiner.c && (*joiner.a)[0] == 9 && (*joiner.b)[0] == 9 && (*joiner.c)[0] == 4);   // each sound's own
-            for (const rb::Blob *b : {&joiner.a, &joiner.b, &joiner.c})   // the joiner's own buffers
-                CHECK(b->get() == joinerBase.blobs[0].get() || b->get() == joinerBase.blobs[1].get() || b->get() == joinerBase.blobs[2].get());
+            // the joiner's own buffers: a and b as the first frame's first stream of their samples, c as its own
+            CHECK(joiner.a.get() == joinerBase.blobs[0].get() && joiner.b.get() == joinerBase.blobs[0].get() &&
+                  joiner.c.get() == joinerBase.blobs[2].get());
         }
         CHECK(sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
+    }
+
+    // streams that stop or start after the first frame move the others' places in the table, and one started after it may share a
+    // first-frame load on one PC and have its own on another: two donors still send the same bytes, and the joiner gets each sound's own
+    // stream, one the first frame held from its own first frame and a new one with its samples
+    TEST(dropin_state_names_each_stream_after_streams_stop_and_start_however_each_pc_shared_its_loads)
+    {
+        struct Streams
+        {
+            std::vector<rb::Blob> playing;
+            rb::State st;
+            Streams()
+            {
+                st.add({"streams",
+                        [this](rb::Writer &w) {
+                            w.pod(static_cast<uint32_t>(playing.size()));
+                            for (const rb::Blob &b : playing)
+                                w.blob(b);
+                        },
+                        [this](rb::Reader &r) {
+                            playing.resize(r.count(sizeof(uint32_t)));
+                            for (rb::Blob &b : playing)
+                                b = r.blob();
+                        }});
+            }
+        };
+        const auto samples = [](uint8_t v) { return std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, v)); };
+        // the first frame: x1 and x2 one stream (of 9), y another (of 4); `shared`: x1 and x2 share one load
+        const auto firstFrame = [&](Streams &pc, bool shared) {
+            const rb::Blob x1 = samples(9);
+            pc.playing = {x1, shared ? x1 : samples(9), samples(4)};
+        };
+        std::vector<std::vector<uint8_t>> sent;
+        for (const bool donorShared : {false, true})
+        {
+            Streams donor, joiner;
+            firstFrame(donor, donorShared);
+            firstFrame(joiner, !donorShared);
+            rb::Snapshot donorBase, joinerBase, now;
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            // by frame 900 x1 stopped (x2 and y move up a place), d started x's stream again (sharing x1's load where x1 and x2 shared
+            // one, a load of its own where they did not) and z started one the first frame did not hold (of 5)
+            const rb::Blob x1 = donor.playing[0], d = donorShared ? x1 : samples(9);
+            donor.playing = {donor.playing[1], donor.playing[2], d, samples(5)};
+            donor.st.save(now, 900);
+            sent.push_back(wotm::dropin::encode(donor.st, now, baseline));
+            CHECK(sent.back().size() < 5000u + 600u);   // only z's samples travel
+            joiner.playing.clear();
+            rb::Snapshot got;
+            std::string why;
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(why.empty() && joiner.st.load(got) && joiner.playing.size() == 4u);
+            if (joiner.playing.size() != 4u)
+                continue;
+            // x2 and d as the first frame's x (its first place), y as its own, z with the donor's samples
+            CHECK(joiner.playing[0].get() == joinerBase.blobs[0].get() && joiner.playing[2].get() == joinerBase.blobs[0].get());
+            CHECK(joiner.playing[1].get() == joinerBase.blobs[2].get());
+            CHECK(joiner.playing[3] && *joiner.playing[3] == *samples(5));
+            CHECK(*joiner.playing[0] == *samples(9) && *joiner.playing[1] == *samples(4));
+        }
+        CHECK(sent.size() == 2u && sent[0] == sent[1]);   // the donors' loads were shared differently, their states are the same bytes
     }
 
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
@@ -2027,6 +2092,34 @@ namespace
             for (int want = 1; want <= 4; ++want)
                 inRange = inRange && seats - 1 - st::fightGamePlayers(seats, want) < 12;   // the last seat's pad AI index
         CHECK(inRange);
+    }
+
+    // past 16 seats the game holds 26 AIs on the past-16 tables (TheGame::m_monsters[4..29], wotm_bigfight.hpp): a fight of 30 seats
+    // has its 4 players and 26 pad seats, each with a chase camera
+    TEST(seat_game_players_past_16_seats_use_the_past_16_tables)
+    {
+        namespace st = wotm::seats;
+        CHECK(st::fightGamePlayers(30, 4) == 4 && st::fightGamePlayers(30, 1) == 4 && st::fightGamePlayers(29, 2) == 3);
+        CHECK(st::fightGamePlayers(17, 1) == 1 && st::fightGamePlayers(16, 1) == 4);   // 16 seats: the game's 12 AIs, as before
+        bool inRange = true;
+        for (int seats = 17; seats <= 30; ++seats)
+            for (int want = 1; want <= 4; ++want)
+                inRange = inRange && seats - 1 - st::fightGamePlayers(seats, want) < 26;   // the last seat's pad AI index
+        CHECK(inRange && wotm::chasecam::kSeats == 26);
+    }
+
+    // seats past 16 need the past-16 tables (WOTM_PAST16=1, 128 MB): without them the game holds 12 AIs, so WOTM_PLAYERS past 16 is
+    // refused rather than putting pad seats on AI slots the fight has not formed
+    TEST(seat_players_past_16_only_with_the_past_16_tables)
+    {
+        namespace st = wotm::seats;
+        CHECK(st::maxSeats(false) == 16 && st::maxSeats(true) == 30);
+        CHECK(st::maxSeats(false) - st::fightGamePlayers(st::maxSeats(false), 4) <= st::gameAiSeats(st::maxSeats(false)));
+        CHECK(st::maxSeats(true) - st::fightGamePlayers(st::maxSeats(true), 4) <= st::gameAiSeats(st::maxSeats(true)));
+        // the game players from the environment: WOTM_PLAYERS past 16 counts only on the past-16 tables (else the game ignores it, as the
+        // runtime does: wotm_overrides.cpp), so the slots every reader of the seats computes match the game's
+        CHECK(st::gamePlayersOf("30", "1", true) == 4 && st::gamePlayersOf("30", "1", false) == 1);
+        CHECK(st::gamePlayersOf("20", "2", true) == 2 && st::gamePlayersOf("16", "1", false) == 4 && st::gamePlayersOf(nullptr, "2", false) == 2);
     }
 
     // a spectator never follows a parked seat (it would see the place far below the stage): one it picks or follows that parks moves
@@ -12765,26 +12858,30 @@ TEST(matchresult_addresses_are_the_games_fields)
     CHECK(mr::kInSession == 0x414D80u + 0x2BCCu);
 }
 
-// kills and deaths per monster slot (the global world): cell 21 says the game counts them, 22 to 37 are deaths, 38 to 53 kills, for up to 16
-// seats (the score's own cells stay at 8 fighters); web/kd_overlay.js reads these indices
-TEST(matchresult_publishes_kills_and_deaths_of_16_seats_in_cells_21_to_53)
+// kills and deaths per monster slot (the global world): cell 21 says the game counts them, 22 to 51 are deaths, 52 to 81 kills, for up to 30
+// seats (a big-map world seats past 16; the score's own cells stay at 8 fighters); web/kd_overlay.js reads these indices
+TEST(matchresult_publishes_kills_and_deaths_of_30_seats_in_cells_21_to_81)
 {
     namespace mr = wotm::matchresult;
-    CHECK(mr::kKdTracked == 21 && mr::kKdDeaths == 22 && mr::kKdKills == 38 && mr::kCells == 54);
-    const int kills[16] = {3, 0, 1, 0, 0, 0, 0, 7, 9, 0, 0, 0, 0, 0, 0, 4};
-    const int deaths[16] = {1, 2, 0, 0, 0, 0, 0, 5, 9, 0, 0, 0, 0, 0, 0, 6};
-    mr::publishKillsAndDeaths(true, kills, deaths, 17);
-    CHECK(mr::cell(mr::kKdTracked).load() == 16);   // the slots counted, at most 16
+    CHECK(mr::kMaxSeats == 30 && mr::kKdTracked == 21 && mr::kKdDeaths == 22 && mr::kKdKills == 52 && mr::kCells == 82);
+    if (mr::kMaxSeats < 30)   // the cells below hold fewer seats: no read past them
+        return;
+    int kills[30] = {3, 0, 1, 0, 0, 0, 0, 7, 9, 0, 0, 0, 0, 0, 0, 4};
+    int deaths[30] = {1, 2, 0, 0, 0, 0, 0, 5, 9, 0, 0, 0, 0, 0, 0, 6};
+    kills[29] = 11, deaths[20] = 2;
+    mr::publishKillsAndDeaths(true, kills, deaths, 31);
+    CHECK(mr::cell(mr::kKdTracked).load() == 30);   // the slots counted, at most 30
     mr::publishKillsAndDeaths(true, kills, deaths, 3);
     CHECK(mr::cell(mr::kKdTracked).load() == 3);
-    mr::publishKillsAndDeaths(true, kills, deaths, 16);
+    mr::publishKillsAndDeaths(true, kills, deaths, 30);
     CHECK(mr::cell(mr::kKdKills + 0).load() == 3 && mr::cell(mr::kKdKills + 7).load() == 7 && mr::cell(mr::kKdKills + 15).load() == 4);
+    CHECK(mr::cell(mr::kKdKills + 29).load() == 11 && mr::cell(mr::kKdDeaths + 20).load() == 2);
     CHECK(mr::cell(mr::kKdDeaths + 1).load() == 2 && mr::cell(mr::kKdDeaths + 8).load() == 9 && mr::cell(mr::kKdDeaths + 15).load() == 6);
     mr::publishKillsAndDeaths(true, kills, deaths, 0);   // no slots known: untracked, never a read of the arrays
     CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 1).load() == 0);
-    mr::publishKillsAndDeaths(true, kills, deaths, 16);
-    mr::publishKillsAndDeaths(false, kills, deaths, 16);   // not counting: tracked 0 and no numbers
-    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 15).load() == 0);
+    mr::publishKillsAndDeaths(true, kills, deaths, 30);
+    mr::publishKillsAndDeaths(false, kills, deaths, 30);   // not counting: tracked 0 and no numbers
+    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 29).load() == 0);
 }
 
 TEST(matchresult_reads_only_inside_a_session)
@@ -12893,6 +12990,29 @@ TEST(voicepos_reads_the_seats_of_a_game_with_one_player)
     CHECK(f.count == 2 && f.has[0] && f.pos[0][0] == 1.f && f.has[1] && f.pos[1][0] == -4.f);
 }
 
+// a fight of 30 seats (a big-map world past 16): seats past slot 16 have their monsters on the past-16 table (wotm_bigfight.hpp
+// monsterEntryAddr), and every one of the 30 has its cells
+TEST(voicepos_reads_the_seats_past_16_from_the_past_16_table)
+{
+    namespace vp = wotm::voicepos;
+    namespace mr = wotm::matchresult;
+    namespace bf = wotm::bigfight;
+    FakeRam ram;
+    ram.m.resize(0x8000000);   // a 128 MB game: the past-16 table is near its top
+    const auto setF = [&ram](uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); ram.set(a, v); };
+    wotm::GameCamera cam;
+    CHECK(vp::kSlots == 30);
+    if (vp::kSlots < 30)   // a Frame of fewer slots: no read past them
+        return;
+    ram.set(mr::kInSession, 1);
+    ram.set(mr::kNumMonsters, 30);
+    ram.set(bf::monsterEntryAddr(wotm::sym::shellGame, 29), 0x80100000u);   // seat 30: slot 29, on the past-16 table
+    ram.set(0x100000 + vp::kCs, 0x80110000u);
+    setF(0x110000 + 0x10, 7.f);
+    const vp::Frame f = vp::read(ram, cam, 4);
+    CHECK(f.count == 30 && f.has[29] && f.pos[29][0] == 7.f && !f.has[28]);
+}
+
 // cell 0 is a sequence number, odd while a frame is being written, so the page keeps only a read whose number was even and the same
 // before and after
 TEST(voicepos_publishes_cells_behind_a_sequence_number)
@@ -12916,7 +13036,7 @@ TEST(voicepos_publishes_cells_behind_a_sequence_number)
     CHECK(vp::cell(vp::kCamRight + 2).load() == -1.f);
     CHECK(vp::cell(vp::kHeight + 1).load() == 75.f);
     CHECK(vp::kHeight == vp::kCamRight + 3 && vp::kCells == vp::kHeight + vp::kSlots);
-    CHECK(vp::kSlots == 16 && vp::kPos == 18 && vp::kCamOk == 66 && vp::kHeight == 79 && vp::kCells == 95);   // web/voice_space.js CELLS
+    CHECK(vp::kSlots == 30 && vp::kPos == 32 && vp::kCamOk == 122 && vp::kHeight == 135 && vp::kCells == 165);   // web/voice_space.js CELLS
 }
 
 // the screen's right in the world, from the game's world-to-screen matrix: row 0 is 384 * right + 2048 * forward (readGameCamera),
@@ -14678,11 +14798,21 @@ TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo_wide)
     const uint32_t aMon23 = bf::kExtraMonsters + 7u * 4u;
     const uint32_t aInt23 = bf::kExtraInteractives + 7u * 4u;
     const uint32_t aInfo = bf::EnemyInfoWide::infoAddr(23u, 22u) + 0x0Cu;
+    // the last slot (29) and the widened highlights, the end of what the past-16 range saves (#475 review)
+    const uint32_t aSlot29 = bf::kExtraSlots + 13u * bf::kSlotStride + 0x28u;
+    const uint32_t aMon29 = bf::kExtraMonsters + 13u * 4u;
+    const uint32_t aInfo29 = bf::EnemyInfoWide::infoAddr(29u, 28u) + 0x0Cu;
+    const uint32_t aHigh29 = bf::kExtraHighlights + 13u * 4u;
 
     wr32v(ram, aSlot23, 23u); mark(aSlot23, 4u);
     wr32v(ram, aMon23, 0x7F77AF0u); mark(aMon23, 4u);
     wr32v(ram, aInt23, 0x1234u); mark(aInt23, 4u);
     wr32v(ram, aInfo, 0x42C80000u); mark(aInfo, 4u);
+    for (const uint32_t a : {aSlot29, aMon29, aInfo29, aHigh29})
+    {
+        wr32v(ram, a, a ^ 0x29u);
+        mark(a, 4u);
+    }
 
     rb::State state;
     state.addPaged("RAM", ram.data(), flags.data(), [] {
@@ -14696,6 +14826,11 @@ TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo_wide)
     wr32v(ram, aMon23, 0xDEADBEEFu); mark(aMon23, 4u);
     wr32v(ram, aInt23, 0x5678u); mark(aInt23, 4u);
     wr32v(ram, aInfo, 0x43480000u); mark(aInfo, 4u);
+    for (const uint32_t a : {aSlot29, aMon29, aInfo29, aHigh29})
+    {
+        wr32v(ram, a, 0xDEADBEEFu);
+        mark(a, 4u);
+    }
     state.save(snapB, 11u);
     CHECK(state.verify(snapB) == rb::State::kVerified);
     const rb::State::Diff diff = state.compare(snapA, snapB);
@@ -14707,6 +14842,8 @@ TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo_wide)
     CHECK(rd32v(ram, aMon23) == 0x7F77AF0u);
     CHECK(rd32v(ram, aInt23) == 0x1234u);
     CHECK(rd32v(ram, aInfo) == 0x42C80000u);
+    for (const uint32_t a : {aSlot29, aMon29, aInfo29, aHigh29})
+        CHECK(rd32v(ram, a) == (a ^ 0x29u));
 }
 
 TEST(memhash_fold_range_covers_past16_table_only_when_present_in_ranges)
@@ -14744,6 +14881,15 @@ TEST(memhash_fold_range_covers_past16_table_only_when_present_in_ranges)
     ram[aInfo23] ^= 1u;
     ram[aSlot16] ^= 1u;
     CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
+    ram[aSlot16] ^= 1u;
+    // the last slot (29), its EnemyInfo row and the widened highlights are hashed too (#475 review)
+    for (const uint32_t a : {bf::kExtraSlots + 13u * bf::kSlotStride + 0x28u, bf::kExtraMonsters + 13u * 4u,
+                             bf::EnemyInfoWide::infoAddr(29u, 28u) + 0x0Cu, bf::kExtraHighlights + 13u * 4u})
+    {
+        ram[a] ^= 1u;
+        CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
+        ram[a] ^= 1u;
+    }
 }
 
 // ---- seats 9 to 16: their pad read through the input library's port 7, borrowed around loadPadInputs (wotm_padports.hpp) ----
@@ -14791,15 +14937,20 @@ TEST(padports_two_seats_keep_their_own_latch_through_port_7)
     CHECK(rd32v(ram, pp::kLatch + 4 * pp::kPort) == 7u);
 }
 
-// seats 9 to 16 on their own PC: their chase view's bars carry views 8 to 15, the local view they are drawn for (Scene's mine())
-TEST(hudedge_bar_view_reaches_seats_9_to_16)
+// seats 9 to 30 on their own PC, or followed on the server's copy: their chase view's bars carry views 8 to 29, the view they are
+// drawn for (Scene's mine(), and the thin frame that takes a seat's bars by barView == its slot)
+TEST(hudedge_bar_view_reaches_seats_9_to_30)
 {
     CHECK(wotm::hudedge::barView(-3) == 0);
     CHECK(wotm::hudedge::barView(7) == 7);
     CHECK(wotm::hudedge::barView(8) == 8);
     CHECK(wotm::hudedge::barView(15) == 15);
-    CHECK(wotm::hudedge::barView(16) == 15);
+    CHECK(wotm::hudedge::barView(16) == 16);   // seat 17: its own, not seat 16's
+    CHECK(wotm::hudedge::barView(29) == 29);   // seat 30
+    CHECK(wotm::hudedge::barView(30) == 29);
+    CHECK(wotm::hudedge::barView(4 + wotm::chasecam::kSeats - 1) == 4 + wotm::chasecam::kSeats - 1);
     CHECK(wotm::hudedge::barView(wotm_netstatus::localViewOf("16")) == wotm_netstatus::localViewOf("16"));
+    CHECK(wotm::hudedge::barView(wotm_netstatus::localViewOf("30")) == wotm_netstatus::localViewOf("30"));
 }
 
 // a line clears only while it is still the one the caller set: another's (a stream-first "catching up") stays
@@ -14814,7 +14965,7 @@ TEST(netstatus_clears_a_message_only_while_it_is_that_one)
     wotm_netstatus::setMessage("");
 }
 
-TEST(netstatus_local_view_reaches_seats_9_to_16)
+TEST(netstatus_local_view_reaches_seats_9_to_30)
 {
     CHECK(wotm_netstatus::localViewOf(nullptr) == -1);
     CHECK(wotm_netstatus::localViewOf("0") == -1);
@@ -14822,7 +14973,9 @@ TEST(netstatus_local_view_reaches_seats_9_to_16)
     CHECK(wotm_netstatus::localViewOf("8") == 7);
     CHECK(wotm_netstatus::localViewOf("9") == 8);     // seat 9: the chase camera on m_monsters[8]
     CHECK(wotm_netstatus::localViewOf("16") == 15);
-    CHECK(wotm_netstatus::localViewOf("17") == -1);
+    CHECK(wotm_netstatus::localViewOf("17") == 16);   // a big-map world's seats past 16 (WOTM_LOCALPLAYER from its MATCH)
+    CHECK(wotm_netstatus::localViewOf("30") == 29);
+    CHECK(wotm_netstatus::localViewOf("31") == -1);
 }
 
 TEST(padports_seats_and_ports)
@@ -14889,38 +15042,49 @@ TEST(parallel_for_runs_each_index_once_and_returns_when_all_are_done)
             if (threads == 0)
                 CHECK(offCaller.load() == 0);
         }
-        // slow calls: the pool's threads take some of them
+        // the pool's threads take some of the calls: with a pool, the caller's calls wait (10 s at most in all) until a call has run on
+        // another thread, so a pool that never works fails here however busy the machine is
         std::atomic<int> offCaller{0};
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         pool.run(8, [&](unsigned) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
             if (std::this_thread::get_id() != caller)
                 offCaller.fetch_add(1);
+            else
+                while (threads > 0 && offCaller.load() == 0 && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
         });
         CHECK(threads == 0 ? offCaller.load() == 0 : offCaller.load() > 0);
     }
 }
 
 // A call that throws: run waits for the batch's other calls, then throws the first exception on the caller, whichever thread it was
-// thrown on; the pool takes the next batch
+// thrown on; the pool takes the next batch. With a pool, the call that throws is one on a pool thread (the caller's calls wait, 10 s at
+// most in all, until one has thrown), so the exception crosses threads
 TEST(parallel_for_rethrows_a_call_s_exception_on_the_caller_after_the_batch)
 {
     for (unsigned threads : {0u, 3u})
     {
         wotm::ParallelFor pool(threads);
         std::vector<std::atomic<int>> calls(12);
+        const std::thread::id caller = std::this_thread::get_id();
+        std::atomic<bool> workerThrew{false};
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         bool thrown = false;
         try
         {
             pool.run(12, [&](unsigned i) {
-                std::this_thread::sleep_for(std::chrono::microseconds(300));
-                if (i == 5)
+                if (threads == 0 && i == 5)
                     throw std::runtime_error("call 5");
+                if (threads > 0 && std::this_thread::get_id() != caller && !workerThrew.exchange(true))
+                    throw std::runtime_error("a pool thread's call");
+                while (threads > 0 && std::this_thread::get_id() == caller && !workerThrew.load() && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
                 calls[i].fetch_add(1);
             });
         }
         catch (const std::runtime_error &e)
         {
-            thrown = std::string(e.what()) == "call 5";
+            thrown = std::string(e.what()) == (threads == 0 ? "call 5" : "a pool thread's call");
         }
         CHECK(thrown);
         int ran = 0;

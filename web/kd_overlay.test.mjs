@@ -46,14 +46,14 @@ test('the standings show the top 8 and, ranked lower, your own row: 16 rows woul
   assert.equal(shownRows(rows.slice(0, 6)).length, 6);
 });
 
-test('the seats counted stop at 16', () => {
-  const c = new Array(KILLS + 16).fill(0);
-  c[0] = 1; c[TRACKED] = 20;
-  assert.equal(read(c).fighters.length, 16);
+test('the seats counted stop at the 30 published', () => {
+  const c = new Array(KILLS + 30).fill(0);
+  c[0] = 1; c[TRACKED] = 34;
+  assert.equal(read(c).fighters.length, 30);
 });
 
 test('a world of 16 seats: every seat\'s kills and deaths are read, in the cells after the score\'s 8 fighters', () => {
-  assert.deepEqual([TRACKED, DEATHS, KILLS], [21, 22, 38]);   // native/wotm_matchresult.hpp kKdTracked, kKdDeaths, kKdKills
+  assert.deepEqual([TRACKED, DEATHS, KILLS], [21, 22, 52]);   // native/wotm_matchresult.hpp kKdTracked, kKdDeaths, kKdKills
   const c = new Array(KILLS + 16).fill(0);
   c[0] = 1; c[1] = 4;
   c[TRACKED] = 16;
@@ -63,6 +63,17 @@ test('a world of 16 seats: every seat\'s kills and deaths are read, in the cells
   assert.deepEqual(r.fighters[15], { type: -1, kills: 5, deaths: 2 });
   assert.equal(r.fighters[8].kills, 1);
   assert.equal(standings(r, [], 15).find((s) => s.you).kills, 5);
+});
+
+test('a big-map world of 30 seats: seats past 16 have their kills and deaths too (wotm_matchresult.hpp kMaxSeats 30)', () => {
+  const c = new Array(KILLS + 30).fill(0);
+  c[0] = 1; c[1] = 4;
+  c[TRACKED] = 30;
+  c[DEATHS + 29] = 3; c[KILLS + 29] = 8; c[KILLS + 20] = 2;
+  const r = read(c);
+  assert.equal(r.fighters.length, 30);
+  assert.deepEqual(r.fighters[29], { type: -1, kills: 8, deaths: 3 });
+  assert.equal(r.fighters[20].kills, 2);
 });
 
 test('TRACKED carries the slots counted, so fighters past the score\'s own (players 5 and up) are read too', () => {

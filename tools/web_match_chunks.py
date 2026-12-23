@@ -105,7 +105,10 @@ def banks_in_code(code):
 
 def read_file(iso, files, name):
     """The bytes of the ISO's file `name`."""
-    lsn, size = next((lsn, size) for lsn, size, n in files if n == name)
+    found = next(((lsn, size) for lsn, size, n in files if n == name), None)
+    if found is None:
+        raise ValueError(f'{name} is not on {iso}')
+    lsn, size = found
     with open(iso, 'rb') as f:
         f.seek(lsn * SECTOR)
         return f.read(size)
@@ -158,6 +161,8 @@ def with_disc_lists(t, files, code):
     music = {stage: music_chunks(chunks, files) for stage, chunks in t['stages'].items()}
     loads = banks_in_code(code)
     many = chunks_of([name for _, _, name in files if name.startswith('SND/') and name.endswith('_LS.BNK') and name in loads], files)
+    if not many:
+        raise ValueError('the game\'s code names no SND/*_LS.BNK on the disc: not the NTSC-U SCUS_971.97?')
     return {**t, 'music': {stage: chunks for stage, chunks in music.items() if chunks}, 'many': many}
 
 
