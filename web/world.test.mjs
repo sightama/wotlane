@@ -43,6 +43,9 @@ test('the Watch button shows when the server knows watching, and the line counts
 test('the waiting card tells a watcher it is watching', () => {
   assert.equal(worldStatusLine({ fighting: false, seats: 2, max: 8, startIn: 11 }, { watching: true }), 'The fight starts in 11 s. 2 of 8 seated. You are watching.');
   assert.equal(worldStatusLine({ fighting: true, seats: 3, max: 8, startIn: null }, { watching: true }), 'The fight is on: 3 of 8. You are watching.');
+  // a member that waits out a fight on the big map it cannot play: it joins the next one
+  assert.equal(worldStatusLine({ fighting: true, seats: 3, max: 8, startIn: null, stage: '9', waitBigMap: true }),
+    `The fight on now plays the big map of ${cityName('9')}, which this game can't load. You'll join the next fight.`);
   assert.equal(worldStatusLine({ rotating: true, fighting: false, seats: 0, max: 8, next: '7', stage: '9' }, { watching: true }), 'The fight is over. Next city: Baytown.');
 });
 

@@ -7554,8 +7554,9 @@ namespace
         CHECK(match.at("stage") == "9" && !match.count("bigmap"));
     }
 
-    // a 128 MB game plays the big-map city; a 64 MB one that comes while it is there is refused, with the reason
-    TEST(bigmap_world_refuses_a_64_mb_player_while_a_128_mb_one_plays_a_big_map)
+    // a 128 MB game plays the big-map city; a 64 MB one that comes while that fight runs joins the world without a seat and waits for the
+    // next fight: its WORLD lines say why (wait=bigmap), it gets no MATCH now, and the fighters' lines do not say it
+    TEST(bigmap_world_64_mb_player_waits_while_a_big_fight_runs)
     {
         ServerConfig cfg = rotatingWorldConfig();
         cfg.worldRotateMs = 60000;
@@ -7565,8 +7566,11 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(a).at("bigmap") == "1");   // her fight runs, big
         LineSocket b;
-        const std::string refused = joinWorld(b, cfg.port, "Bia", 4);
-        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("128 MB") != std::string::npos);
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
+        const std::string waiting = readUntil(b, "WORLD WRLD");
+        CHECK(waiting.find(" fighting ") != std::string::npos && waiting.find(" wait=bigmap") != std::string::npos);
+        CHECK(readUntil(b, "MATCH", 1500).empty());
+        CHECK(readUntil(a, "WORLD WRLD").find("wait=") == std::string::npos);
     }
 
     // a fight on a big-map stage says so in its MATCH (bigmap=1): the page loads its 128 MB build for it and the game arms the gate
@@ -15469,9 +15473,9 @@ namespace
         const auto match = worldMatch(a);
         CHECK(match.at("bigmap") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("promote"));
     }
-    // ...and refused a running big fight, with the big-map reason, when it would run its own game: it asked for no stream, or no copy
-    // can start to draw
-    TEST(phone_that_would_run_its_own_game_is_refused_a_big_map)
+    // ...and waits for the next fight when it would run its own game in the running big one: it asked for no stream, or no copy can
+    // start to draw
+    TEST(phone_that_would_run_its_own_game_waits_out_a_big_fight)
     {
         CopyStarts starts;
         ServerConfig cfg = thinPlayerConfig(starts);
@@ -15482,8 +15486,8 @@ namespace
         LineSocket keeper, a;
         CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");   // a computer that plays the big map holds the city
         CHECK(worldMatch(keeper).at("bigmap") == "1");   // its fight runs, big
-        const std::string noStream = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 ram=128");
-        CHECK(noStream.rfind("ERROR bigmap-ram ", 0) == 0);
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
 
         const fs::path dir = tempDir("bigmapphone");
         ServerConfig hosted = hostedCopyConfig(dir);   // the copy only from a copy host: none here
@@ -15496,8 +15500,8 @@ namespace
         LineSocket k2, b;
         CHECK(joinWorld(k2, hosted.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(k2).at("bigmap") == "1");
-        const std::string noCopy = joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128");
-        CHECK(noCopy.rfind("ERROR bigmap-ram ", 0) == 0);
+        CHECK(joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(b, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
     }
     // a phone with no copy's stream to play a big map on does not play the big version: the rotation keeps the big-map city and its
     // fight plays the stock version, and the list does not tell it the world's city is one
@@ -15547,7 +15551,7 @@ namespace
     }
     // a fight on a big map already running with no copy drawing it (its copy could not start, though copies can): a phone that comes
     // now would run its own game there, as a fighter or a watcher, so it is refused
-    TEST(phone_is_refused_a_running_big_map_fight_no_copy_draws)
+    TEST(phone_waits_out_a_running_big_map_fight_no_copy_draws)
     {
         CopyStarts starts;
         starts.startable = false;   // the fight's copy fails to start
@@ -15559,9 +15563,9 @@ namespace
         LineSocket keeper, a, w;
         CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(keeper).at("stage") == "1");
-        const std::string joined = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128");
-        CHECK(joined.rfind("ERROR bigmap-ram ", 0) == 0);
-        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");   // a watcher wants this fight: refused
         w.sendLine("WATCH WRLD Wes");
         CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
     }
@@ -15662,9 +15666,8 @@ namespace
         LineSocket k, b;
         CHECK(joinWorld(k, plain.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(k).at("bigmap") == "1");   // its fight runs, big
-        const std::string refused = joinWorld(b, plain.port, "Bia", 4, "b1", "hz=30 ram=128");
-        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("server's stream") != std::string::npos &&
-              refused.find("this one has") == std::string::npos);
+        CHECK(joinWorld(b, plain.port, "Bia", 4, "b1", "hz=30 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(b, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
     }
     // with a spectate delay nobody watches on the stream: a 30 Hz device that asks to watch a big-map city is refused before the fight
     TEST(phone_watcher_is_refused_a_big_map_where_spectators_see_the_past)
