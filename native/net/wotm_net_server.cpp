@@ -3436,7 +3436,7 @@ namespace wotm_net
         auto m = std::make_unique<Match>();
         m->lobby = li;
         m->created = Clock::now();
-        const int humans = static_cast<int>(seated.size());
+        int humans = static_cast<int>(seated.size());
         m->botsOff = l.world && l.worldBotsOff;
         l.worldStarter = -1;
         // a bots-off fight parks its free seats (--world-park-seats) when every member knows parked seats (proto::kWirePark)
@@ -3453,6 +3453,11 @@ namespace wotm_net
         m->dropIn = l.world && (!m->botsOff || m->parked) &&
                     std::all_of(seated.begin(), seated.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
         const int players = m->dropIn ? cfg_.maxPlayers : humans;
+        if (humans > players)   // never more fighters than seats: the admission counts every member, and this is its last guard (the
+        {                        // members past the seats take none and join the next fight)
+            log("lobby %s: %d members for %d seats: the first %d fight", l.code.c_str(), humans, players, players);
+            humans = players;
+        }
         // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight whose members all know it, with or without the
         // server's copy (its host may be asleep or still booting: docs/investigacoes/2026-12-15/global-lag); sealing needs no copy. With
         // --private-clock a private lobby's match too (#525)
