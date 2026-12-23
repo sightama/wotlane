@@ -1220,7 +1220,7 @@ cause can be read afterwards without asking anyone to copy logs.
   start whose first frames came late with a large `disc_net_mb` waited on its download.
 - **What the server adds.** Every 5 s of a started match, one line per player: `transport` (ws or enet), `hz`, `delay`, `rtt_ms`,
   `rtt_high_ms`, `rtt_level_ms` (the round trip the delay covers: what the ping stays at or under 4/5 of the last 8 s), `in_pkts`
-  (input packets since the last line), `in_gap_avg_ms` and `in_gap_max_ms` (how far apart the player's input packets arrived),
+  (input packets since the last line), `out_pkts` (the input packets the server sent the player since then), `in_gap_avg_ms` and `in_gap_max_ms` (how far apart the player's input packets arrived),
   `behind_max` and `behind_avg` (frames the player's inputs trailed the player furthest ahead, sampled every 100 ms; in lockstep this
   is who the others wait for), `hold_behind_max` (the most frames the Holdback judged the player behind by, after what its longer
   path explains), `away` and `state_kb` (a joiner: how much of the room's state has been sent to it, in KB). Events: `join` (with

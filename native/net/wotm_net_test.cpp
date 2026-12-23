@@ -14224,6 +14224,20 @@ namespace
         CHECK(copy->client.sceneSeats() == 0x4u && !ana->failed && !copy->failed);
     }
 
+    // where a thin joiner's inputs start (its ThinStart), read once it has come: the server sends it right after the Start that
+    // waitStartedRunning sees, so a read at once may still find the match's start (its delay, 15 frames at most; these joiners come
+    // into fights past frame 100). The client keeps no copy of the ThinStart frame, so this is its first missing frame, read once, the
+    // first time it is past the match's start: the ThinStart frame, or a frame or two after it when sealed inputs already came (they
+    // come at the seal's pace, and it is polled every 5 ms). It can be later than the ThinStart, never earlier. A ThinStart that never
+    // comes fails a check (and gives 0)
+    uint32_t thinStartOf(MatchClient &c)
+    {
+        uint32_t seen = 0;
+        const bool came = waitFor([&] { return (seen = c.firstMissing()) > 30u; }, 5000);
+        CHECK(came);
+        return came ? seen : 0u;
+    }
+
     // a thin player (docs/ONLINE.md "Thin players"): a member that runs no game. It takes a pad sample whenever one is due
     // (MatchClient::sampleDue), sends them as proposals and never a hash; a joiner says it is ready until its takeover. `stallMs`: once, at
     // frame `stallAt`, it takes nothing for that long (a page busy loading); `lead` is the most its proposals ran past the sealed frames
@@ -15297,7 +15311,7 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();   // its ThinStart
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));   // seated at once, as a thin player
         std::vector<uint8_t> state;
@@ -15349,7 +15363,7 @@ namespace
             std::string err;
             CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
                   waitStartedRunning(tia.client, 5000));
-            const uint32_t start = tia.client.firstMissing();   // its ThinStart
+            const uint32_t start = thinStartOf(tia.client);   // its ThinStart
             std::vector<uint8_t> state;
             uint32_t from = 0;
             if (atFight)
@@ -15370,6 +15384,61 @@ namespace
             CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
         }
     }
+
+    // the largest value of `field` (key=number) on the diag lines naming `player`
+    uint32_t maxDiagField(const std::string &diag, const std::string &player, const std::string &field)
+    {
+        uint32_t most = 0;
+        std::istringstream in(diag);
+        for (std::string line; std::getline(in, line);)
+            if (line.find(" player=" + player + " ") != std::string::npos)
+                if (const size_t at = line.find(" " + field + "="); at != std::string::npos)
+                    most = std::max(most, static_cast<uint32_t>(std::stoul(line.substr(at + field.size() + 2))));
+        return most;
+    }
+
+    // A joiner that waits for its state while the fight runs (its upload takes 4 s here) gets the room's inputs and sends its acks at the
+    // fight's pace, never faster: no packet that brings nothing new is answered with another, which made a waiting joiner and the server
+    // trade packets as fast as the line went (a Windows CI run: 53475 of its packets in one diag window, 226 to 302 from the others).
+    // Counted both ways on the server's diag lines (in_pkts, out_pkts), on ENet and on a WebSocket
+    void checkCatchUpPackets(bool ws)
+    {
+        const fs::path dir = tempDir(ws ? "echows" : "echoenet");
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.diagDir = (dir / "diag").string();
+        cfg.diagEveryMs = 1000;
+        if (ws)
+            cfg.wsPort = freePort();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(4000);   // the joiner waits for its state, the fight running
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        auto bia = std::make_unique<WorldMember>();
+        bia->joiner = true;
+        ClientConfig cc = joinerConfig(cfg, worldMatch(b, worldMatchDue(cfg)));
+        if (ws)
+            cc.host = "ws://127.0.0.1:" + std::to_string(cfg.wsPort) + "/match";
+        std::string err;
+        CHECK(bia->client.start(cc, err) && waitStartedRunning(bia->client, 5000));
+        bia->play();
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // the diag window it waited in is written
+        const std::string diag = readDiagDir(dir / "diag");
+        const uint32_t biaIn = maxDiagField(diag, "Bia", "in_pkts"), anaIn = maxDiagField(diag, "Ana", "in_pkts");
+        const uint32_t biaOut = maxDiagField(diag, "Bia", "out_pkts"), anaOut = maxDiagField(diag, "Ana", "out_pkts");
+        std::printf("  %s: Bia's packets in a diag window at most %u in, %u out; Ana's %u in, %u out\n", ws ? "WebSocket" : "ENet", biaIn, biaOut, anaIn,
+                    anaOut);
+        CHECK(anaIn > 0 && biaIn > 0 && biaIn <= 2u * anaIn + 30u);
+        CHECK(anaOut > 0 && biaOut > 0 && biaOut <= 2u * anaOut + 30u);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+    TEST(catch_up_joiner_and_server_answer_no_packet_with_another_enet) { checkCatchUpPackets(false); }
+    TEST(catch_up_joiner_and_server_answer_no_packet_with_another_websocket) { checkCatchUpPackets(true); }
 
     // ...and one whose first sample comes while a state of a frame before its inputs' start is on its way to another joiner waits for
     // that one to end, then gets one of its own (it cannot run from a frame before its ThinStart)
@@ -15394,7 +15463,7 @@ namespace
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
               waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         CHECK(start > biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's transfer, of an earlier frame, still open
         tia.play(start);
         std::vector<uint8_t> state;
@@ -15428,7 +15497,7 @@ namespace
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
               waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         CHECK(start <= biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's, of a frame Tia's inputs reach, still open
         tia.play(start);
         std::vector<uint8_t> state;
@@ -15461,7 +15530,7 @@ namespace
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
               waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         CHECK(start <= biaAsked);
         CHECK(waitFor([&] { return bia->snapshotFrame == biaAsked; }, 15000));   // Bia has it: the state is kept, nobody on it
         tia.play(start);   // its first sample only now
@@ -16785,7 +16854,7 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
         // wait > 280 sealed frames past start while thin sampling runs every frame
@@ -16837,6 +16906,38 @@ namespace
         CHECK(g.reconnecting(30000.0));
         g.frame(30000.0);
         CHECK(!g.reconnecting(30000.0) && !g.reconnecting(30000.0 + G::kReconnectingMs - 1.0));
+    }
+
+    // the "Reconnecting" line (ReconnectingLine): shown and said once while the drawing is stopped, gone at the next frame; the watchdog
+    // held only while the game is stopped, also when it stops with the line already up (a stream-first game that falls back to staying
+    // on the stream, #568 review); at the match's end the line and the hold go without saying the drawing came back
+    TEST(reconnecting_line_holds_the_watchdog_whenever_the_game_is_stopped)
+    {
+        using L = wotm_net::ReconnectingLine;
+        L plain;
+        L::Change c = plain.say(true, true);
+        CHECK(c.show && c.hold && c.saidStopped && plain.shown() && plain.held());
+        c = plain.say(true, true);
+        CHECK(!c.show && !c.hold && !c.saidStopped);   // said once
+        c = plain.say(false, true);
+        CHECK(c.hide && c.release && c.saidBack && !plain.shown() && !plain.held());
+
+        L hidden;   // a stream-first game running hidden: its own frames count for the watchdog
+        c = hidden.say(true, false);
+        CHECK(c.show && !c.hold && !hidden.held());
+        c = hidden.say(true, true);   // it falls back to staying on the stream: its game stops, the line already up
+        CHECK(c.hold && !c.show && !c.saidStopped && hidden.held());
+        // its game runs again with the drawing still away (wotmThinWaitFor leaves at its limit, wotmThinStep goes on): the hold goes, so
+        // a real hang of the running game is not hidden; the line stays (#608 review)
+        c = hidden.say(true, false);
+        CHECK(c.release && !c.hide && !c.saidBack && hidden.shown() && !hidden.held());
+
+        L ended;
+        ended.say(true, true);
+        c = ended.end();   // the match is over while the drawing was still away
+        CHECK(c.hide && c.release && !c.saidBack && !ended.shown() && !ended.held());
+        c = ended.end();
+        CHECK(!c.hide && !c.release);
     }
 
     TEST(state_wait_watch_resets_on_progress_and_times_out_on_stall)
@@ -17327,7 +17428,7 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
         // Wait well past 2 * snapshotTimeoutMs (both copy and ana fail to donate) and past 260 frames
