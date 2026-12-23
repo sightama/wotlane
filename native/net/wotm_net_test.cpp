@@ -16441,7 +16441,8 @@ namespace
         std::vector<uint8_t> got;
         uint32_t from = 0;
         CHECK(waitFor([&] { return tia.client.snapshot(got, from); }, 10000));
-        CHECK(tia.client.snapshotBytesReceived() >= 60000u);
+        CHECK(got == copy->state);
+        CHECK(tia.client.snapshotBytesReceived() >= wotm_net::statezip::pack(copy->state).size());   // the bytes over its line: packed
         CHECK(!ana->failed && !copy->failed);
     }
 

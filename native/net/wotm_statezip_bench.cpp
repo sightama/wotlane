@@ -60,9 +60,12 @@ int main(int argc, char **argv)
             exact = exact && ok && u.take() == raw;
         }
         const auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
-        std::printf("%s: raw %zu, packed %zu (%.1f%%); pack %.1f ms, unpack %.1f ms, longest unpack step %.2f ms (medians of %d)%s\n",
-                    argv[i], raw.size(), packed.size(), raw.empty() ? 0.0 : 100.0 * packed.size() / raw.size(), median(packMs), median(unpackMs),
-                    median(stepMs), kRuns, exact ? "" : "; NOT EXACT");
+        uint64_t h = 0xcbf29ce484222325ull;   // FNV-1a of the packed bytes: the same on every machine (donors' copies are compared)
+        for (const uint8_t c : packed)
+            h = (h ^ c) * 0x100000001b3ull;
+        std::printf("%s: raw %zu, packed %zu (%.1f%%, hash %016llx); pack %.1f ms, unpack %.1f ms, longest unpack step %.2f ms (medians of %d)%s\n",
+                    argv[i], raw.size(), packed.size(), raw.empty() ? 0.0 : 100.0 * packed.size() / raw.size(), static_cast<unsigned long long>(h),
+                    median(packMs), median(unpackMs), median(stepMs), kRuns, exact ? "" : "; NOT EXACT");
         if (!exact)
             status = 1;
     }
