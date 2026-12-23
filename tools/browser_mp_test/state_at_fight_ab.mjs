@@ -6,7 +6,7 @@ import { tmpdir, loadavg, cpus } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO } from './lib/infra.mjs';
-import { abPlan, guardReasons, probeOutcome } from './lib/ab_plan.mjs';
+import { abPlan, guardReasons, probeOutcome, parseAbArgs } from './lib/ab_plan.mjs';
 import { armSummary, decide, median, RULE } from './lib/ab_stats.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,22 +32,20 @@ to start (a guard, or something the runs need is missing).`;
 
 const args = process.argv.slice(2);
 if (args.includes('-h') || args.includes('--help')) { console.log(HELP); process.exit(0); }
-const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
-const dryRun = args.includes('--dry-run');
-const browsers = opt('browsers', 'firefox,chromium').split(',').filter(Boolean);
-const blocks = Number(opt('blocks', '4')), visitors = Number(opt('visitors', '3'));
-const mbps = opt('mbps', '20'), delay = opt('delay', '15'), fight = opt('fight', '20');
-const server = resolve(opt('server', join(REPO, 'native/net/build/wotm_server')));
-const dist = resolve(opt('dist', join(REPO, 'runtime/web_dist')));
-const runtime = resolve(opt('runtime', join(REPO, 'runtime')));
-const data = resolve(opt('data', join(REPO, 'runtime/prod_site/data')));
-if (!browsers.length || browsers.some((b) => !['firefox', 'chromium'].includes(b)) || !(blocks >= 1) || !(visitors >= 1)) {
-  console.error(HELP);
+const o = parseAbArgs(args);
+if (o.error) {
+  console.error(`${o.error}\n\n${HELP}`);
   process.exit(2);
 }
+const { dryRun, browsers, blocks, visitors } = o;
+const mbps = String(o.mbps), delay = String(o.delay), fight = String(o.fight);
+const server = resolve(o.server ?? join(REPO, 'native/net/build/wotm_server'));
+const dist = resolve(o.dist ?? join(REPO, 'runtime/web_dist'));
+const runtime = resolve(o.runtime ?? join(REPO, 'runtime'));
+const data = resolve(o.data ?? join(REPO, 'runtime/prod_site/data'));
 
 // what stops a run from starting: the guards, and what the runs need
-const ps = spawnSync('ps', ['-axo', 'command='], { encoding: 'utf8' });
+const ps = spawnSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8', maxBuffer: 64 << 20 });   // whole command lines
 const refusals = guardReasons(ps.error || ps.status !== 0 ? null : ps.stdout.split('\n'));
 const needs = [];
 const help = existsSync(server) ? spawnSync(server, ['--help'], { encoding: 'utf8', timeout: 5000 }) : null;
@@ -63,7 +61,7 @@ if (!existsSync(data)) needs.push(`no data folder ${data}`);
 
 const plan = abPlan({ browsers, blocks });
 // the run's folder: made only once the run may start (or for a dry run), and a temporary one only when --out is not given
-const outGiven = opt('out', null);
+const outGiven = o.out;
 const out = outGiven ? resolve(outGiven) : join(tmpdir(), 'state-at-fight-ab-<made at the start>');
 const probeArgs = (p, base = out) => ['--browser', p.browser, '--runs', String(visitors), '--mbps', mbps, '--delay', delay, '--fight', fight,
   '--server', server, '--dist', dist, '--runtime', runtime, '--data', data, '--out', join(base, `${p.block}-${p.browser}-${p.arm}`),
@@ -73,7 +71,7 @@ const rule = [
   `state-at-fight A/B, ${new Date().toISOString()}: ${blocks} block(s) x ${visitors} visitor(s) per arm and browser (${blocks * visitors} visits each), `
     + `${mbps} Mbit/s, ${Number(delay) * 2} ms round trip, ${fight} s of fight first; machine load ${loadavg().map((x) => x.toFixed(1)).join(' ')} on ${cpus().length} cores`,
   'The flag goes on only if all of these hold; otherwise it stays off, with the reasons:',
-  `- Firefox: the median Join-to-promotion is at least ${RULE.firefoxGainS} s shorter with the flag, and the Mann-Whitney test of the two arms gives p < ${RULE.firefoxP};`,
+  `- Firefox: the median Join-to-promotion is at least ${RULE.firefoxGainS} s shorter with the flag, and the Mann-Whitney test of the two arms gives p < ${RULE.firefoxP} with the flag the faster on the whole;`,
   `- Chromium: the median Join-to-promotion is no more than ${RULE.chromiumLossS} s longer with the flag;`,
   '- in each browser, no more failed joins (a visit with no promotion) with the flag than without;',
   `- in each browser, the median worst frame gap of the keeping member and of the joiner on its own game grows by no more than ${RULE.gapGrowthMs} ms;`,
@@ -115,9 +113,8 @@ function runProbe(p) {
     const finish = (rows, why) => {
       if (settled) return;
       settled = true;
-      log.end();
       console.log(`  ${p.block} ${p.browser} ${p.arm}: ${why}`);
-      done(rows);
+      log.end(() => done(rows));   // once the log is on disk
     };
     const child = spawn(process.execPath, [join(HERE, 'join_probe.mjs'), ...probeArgs(p, runOut)], { stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.pipe(log, { end: false }), child.stderr.pipe(log, { end: false });

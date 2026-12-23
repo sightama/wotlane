@@ -14,10 +14,11 @@ export function abPlan({ browsers, blocks }) {
 
 // Why the A/B must not start, from the machine's process command lines (ps -axo command=): the Teamfight Tactics client running (Lane
 // plays), or gaming_mode.sh running (the orchestrator keeps the Mac light for a game), its shell's flags or not. A command that only
-// names them is not them. `commands` null (ps failed): the guards cannot be checked, so it refuses
+// names them is not them (a shell started through env, or with options, is a shell). `commands` null (ps failed): the guards cannot be checked, so it refuses
 const GUARDS = [
   [/\.app\/Contents\/MacOS\/TFTClient/, 'the Teamfight Tactics client is running (Lane plays)'],
-  [/^(\S*\/)?(ba|z)?sh(\s+-\S+)*\s+(\S*\/)?gaming_mode\.sh(\s|$)|^(\S*\/)?gaming_mode\.sh(\s|$)/, 'gaming_mode.sh is running (the Mac is kept light for a game)'],
+  [/^((\S*\/)?env\s+)?(\S*\/)?(ba|z)?sh(\s+(-o\s+\S+|-\S+))*\s+(\S*\/)?gaming_mode\.sh(\s|$)|^(\S*\/)?gaming_mode\.sh(\s|$)/,
+    'gaming_mode.sh is running (the Mac is kept light for a game)'],
 ];
 export function guardReasons(commands) {
   if (!commands) return ['could not list the processes (ps failed): the guards cannot be checked'];
@@ -35,4 +36,29 @@ export function probeOutcome({ code, parsed, visitors }) {
   const failed = rows.map((r) => ({ ...r, probeFailed: true }));
   for (let i = failed.length; i < visitors; ++i) failed.push({ marks: {}, errors: ['probe run failed'], gaps: {}, probeFailed: true });
   return { rows: failed, ok };
+}
+
+// state_at_fight_ab.mjs's options: { browsers, blocks, visitors, mbps, delay, fight, out, server, dist, runtime, data, dryRun }, or
+// { error } for an option with no value, a count that is not a whole number of at least 1, a line figure that is not a number of at
+// least 0, or browsers other than firefox and chromium, each once
+export function parseAbArgs(args) {
+  const valued = ['browsers', 'blocks', 'visitors', 'mbps', 'delay', 'fight', 'out', 'server', 'dist', 'runtime', 'data'];
+  const got = {};
+  for (let i = 0; i < args.length; ++i) {
+    const name = args[i].startsWith('--') ? args[i].slice(2) : null;
+    if (name === 'dry-run') { got.dryRun = true; continue; }
+    if (!valued.includes(name)) return { error: `unknown option ${args[i]}` };
+    if (i + 1 >= args.length || args[i + 1].startsWith('--')) return { error: `--${name} needs a value` };
+    got[name] = args[++i];
+  }
+  const browsers = (got.browsers ?? 'firefox,chromium').split(',').filter(Boolean);
+  if (!browsers.length || browsers.some((b) => !['firefox', 'chromium'].includes(b)) || new Set(browsers).size !== browsers.length)
+    return { error: `--browsers takes firefox and chromium, each once (got ${got.browsers})` };
+  const whole = (k, d) => { const v = Number(got[k] ?? d); return Number.isInteger(v) && v >= 1 ? v : null; };
+  const figure = (k, d) => { const v = Number(got[k] ?? d); return Number.isFinite(v) && v >= 0 ? v : null; };
+  const out = { browsers, blocks: whole('blocks', 4), visitors: whole('visitors', 3), mbps: figure('mbps', 20), delay: figure('delay', 15),
+    fight: figure('fight', 20), out: got.out ?? null, server: got.server, dist: got.dist, runtime: got.runtime, data: got.data, dryRun: !!got.dryRun };
+  for (const k of ['blocks', 'visitors']) if (out[k] === null) return { error: `--${k} takes a whole number of at least 1 (got ${got[k]})` };
+  for (const k of ['mbps', 'delay', 'fight']) if (out[k] === null) return { error: `--${k} takes a number of at least 0 (got ${got[k]})` };
+  return out;
 }

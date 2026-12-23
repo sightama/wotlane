@@ -15,7 +15,7 @@ function normalCdf(z) {
 }
 
 // Mann-Whitney U, two-sided, by the normal approximation with the tie and continuity corrections: u is the smaller U, p the chance of a
-// difference at least this large between two samples of one distribution
+// difference at least this large between two samples of one distribution; u1 (a's U) against mu says which way: above, a is the larger
 export function mannWhitney(a, b) {
   const all = [...a.map((v) => [v, 0]), ...b.map((v) => [v, 1])].sort((x, y) => x[0] - y[0]);
   const n1 = a.length, n2 = b.length, n = n1 + n2;
@@ -30,9 +30,9 @@ export function mannWhitney(a, b) {
   }
   const u1 = r1 - (n1 * (n1 + 1)) / 2, mu = (n1 * n2) / 2;
   const sigma = Math.sqrt(((n1 * n2) / 12) * (n + 1 - ties / (n * (n - 1))));
-  if (!(sigma > 0)) return { u: Math.min(u1, n1 * n2 - u1), z: 0, p: 1 };
+  if (!(sigma > 0)) return { u: Math.min(u1, n1 * n2 - u1), u1, mu, z: 0, p: 1 };
   const z = Math.max(0, (Math.abs(u1 - mu) - 0.5) / sigma);
-  return { u: Math.min(u1, n1 * n2 - u1), z, p: Math.min(1, 2 * (1 - normalCdf(z))) };
+  return { u: Math.min(u1, n1 * n2 - u1), u1, mu, z, p: Math.min(1, 2 * (1 - normalCdf(z))) };
 }
 
 const MiB = (b) => b / (1 << 20);
@@ -63,7 +63,7 @@ export function armSummary(rows) {
 
 // The rule, fixed before the first run. The flag goes on only if every condition holds; otherwise it stays off, with the reasons:
 // - Firefox (whose slow promotion it is for): the median Join-to-promotion is at least 1.0 s shorter with the flag, and the
-//   Mann-Whitney test of the two arms gives p < 0.05;
+//   Mann-Whitney test of the two arms gives p < 0.05 in that direction (the off arm the slower on the whole);
 // - Chromium: the median Join-to-promotion is no more than 0.5 s longer with the flag;
 // - in each browser, no more failed joins with the flag than without;
 // - in each browser, the median worst frame gap of the keeper (the others) and of the joiner on its own game grows by no more than 50 ms;
@@ -91,8 +91,9 @@ export function decide(byBrowser) {
     }
     const gain = median(off.promotedS) - median(on.promotedS), mw = mannWhitney(off.promotedS, on.promotedS);
     numbers.push(`${browser}: promotion median ${median(off.promotedS).toFixed(1)} s off, ${median(on.promotedS).toFixed(1)} s on (p ${mw.p.toFixed(3)})`);
-    if (browser === 'firefox' && !(gain >= RULE.firefoxGainS && mw.p < RULE.firefoxP))
-      reasons.push(`firefox: promotion ${gain.toFixed(1)} s sooner (p ${mw.p.toFixed(3)}); ${RULE.firefoxGainS} s and p < ${RULE.firefoxP} needed`);
+    if (browser === 'firefox' && !(gain >= RULE.firefoxGainS && mw.p < RULE.firefoxP && mw.u1 > mw.mu))
+      reasons.push(`firefox: promotion ${gain.toFixed(1)} s sooner by median (p ${mw.p.toFixed(3)}, ${mw.u1 > mw.mu ? 'faster' : 'not faster'} on the whole); `
+        + `${RULE.firefoxGainS} s, p < ${RULE.firefoxP} and faster on the whole needed`);
     if (browser === 'chromium' && !(-gain <= RULE.chromiumLossS))
       reasons.push(`chromium: promotion ${(-gain).toFixed(1)} s later; no more than ${RULE.chromiumLossS} s allowed`);
     if (on.failed > off.failed) reasons.push(`${browser}: ${on.failed} failed join(s) on, ${off.failed} off`);

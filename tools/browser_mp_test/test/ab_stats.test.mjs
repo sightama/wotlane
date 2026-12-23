@@ -104,3 +104,17 @@ test('decide: a failed probe run, made-up visits or a crashed visitor keep the f
   }
   assert.equal(decide(good()).on, true);
 });
+
+test('mannWhitney gives the direction: u1 above its mean when the first sample is the larger', () => {
+  const m = mannWhitney([30, 31, 32, 33, 34, 35, 36, 37], [20, 21, 22, 23, 24, 25, 26, 27]);
+  assert.ok(m.u1 > m.mu);
+  assert.ok(mannWhitney([20, 21, 22, 23, 24, 25, 26, 27], [30, 31, 32, 33, 34, 35, 36, 37]).u1 < m.mu);
+});
+
+test('decide: the flag stays off when Firefox is not faster on the whole with it, however the medians fall', () => {
+  // the review's bimodal case: off twelve 10 s and twelve 50 s (median 30), on thirteen 28 s and eleven 100 s (median 28)
+  const off = arm([...Array(12).fill(10), ...Array(12).fill(50)]), on = arm([...Array(13).fill(28), ...Array(11).fill(100)]);
+  const d = decide({ firefox: { off, on }, chromium: { off: arm(chromiumOff), on: arm(chromiumOff) } });
+  assert.equal(d.on, false);
+  assert.match(d.reasons.join(' '), /firefox.*promotion/);
+});

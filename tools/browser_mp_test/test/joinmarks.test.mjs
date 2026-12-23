@@ -107,26 +107,58 @@ test('windowGap: the longest wait ending within the window, the one going on at 
   assert.equal(windowGap(record([], 3000, 5000), 1000, 5000), 2000);
 });
 
-test('sampleFrameGaps: in a page, records waits of the given length or more between presents, and times the marks as they are logged', () => {
-  let now = 0, tick = null;
+// the game's present as native/wotm_webfs.cpp does it (wotm_web_wait_frame): one wotmFrames object, made if missing, whose fields it
+// adds to; `at` is the time the animation frame resolves
+function gamePresent(win, perf, at) {
+  const s = win.wotmFrames = win.wotmFrames || { frames: 0, workMs: 0, waitMs: 0, last: perf.now() };
+  const t0 = perf.now();
+  s.workMs += t0 - s.last;
+  perf.set(at);
+  s.last = perf.now();
+  s.waitMs += s.last - t0;
+  s.frames++;
+}
+
+test('sampleFrameGaps: records each wait between presents at the present itself (no timer), and times the marks as they are logged', () => {
+  let now = 0;
+  const perf = { now: () => now, set: (t) => { now = t; } };
   const win = {};
-  const g = { window: win, performance: { now: () => now }, setInterval: (f) => { tick = f; } };
-  sampleFrameGaps.call(null, 34, g);
+  sampleFrameGaps.call(null, 34, { window: win, performance: perf });   // no setInterval: nothing polls
   const lines = [];
   win.wotmLog = lines;   // boot.js
-  const present = (t) => { now = t; win.wotmFrames.frames++; tick(); };
-  win.wotmFrames = { frames: 0 };
-  now = 5; tick();   // no present ended yet: nothing seen
   assert.equal(win.__fg.seen, false);
-  present(10), present(26), present(43);
+  gamePresent(win, perf, 10), gamePresent(win, perf, 26), gamePresent(win, perf, 43), gamePresent(win, perf, 60);
+  assert.deepEqual(win.__fg.gaps, []);   // smooth frames are no gap, however late anything else ran
   now = 300;
   lines.push('[dropin] stream-first: promoted at frame 900');   // logged at 300, then the page stalls
-  present(700), present(717);
-  assert.deepEqual(win.__fg.gaps, [[43, 700]]);
+  gamePresent(win, perf, 700), gamePresent(win, perf, 717);
+  assert.deepEqual(win.__fg.gaps, [[60, 700]]);
   assert.equal(win.__fg.marks.promoted, 300);
   assert.equal(win.__fg.marks.firstFrame, undefined);
-  assert.equal(lines.length, 1);
-  // read as join_probe does: the stall after the promotion is the own game's
+  assert.equal(win.wotmFrames.frames, 6);
+  assert.ok(Number.isFinite(win.wotmFrames.workMs) && win.wotmFrames.workMs < 300, `${win.wotmFrames.workMs}`);   // the game's own sums intact
   const r = { seen: win.__fg.seen, gaps: win.__fg.gaps, last: win.__fg.last, now: 720, marks: win.__fg.marks };
-  assert.equal(phaseGaps(r, { firstFrameAt: 0, promotedAt: r.marks.promoted }).joinerOwnMs, 657);
+  assert.equal(phaseGaps(r, { firstFrameAt: 0, promotedAt: r.marks.promoted }).joinerOwnMs, 640);
+});
+
+test('sampleFrameGaps: a null log is kept as it is, and a log set twice is not wrapped twice', () => {
+  const win = {};
+  sampleFrameGaps.call(null, 34, { window: win, performance: { now: () => 0 } });
+  win.wotmLog = null;
+  assert.equal(win.wotmLog, null);
+  const lines = [];
+  win.wotmLog = lines;
+  win.wotmLog = lines;
+  lines.push('[thin] stream-first: first frame');
+  assert.deepEqual(lines, ['[thin] stream-first: first frame']);
+  assert.equal(win.__fg.marks.firstFrame, 0);
+});
+
+test('windowGap and phaseGaps: a wait that began before the window counts only from the window\'s start', () => {
+  // the keeper stalled from 49000 to 50001; the visit began at 50000: 1 ms of it is the visit's, no gap
+  assert.equal(windowGap(record([[49000, 50001]], 60000, 60010), 50000, 60010), 0);
+  assert.equal(windowGap(record([[49000, 50200]], 60000, 60010), 50000, 60010), 200);
+  // the joiner's boot stall ends just after its first stream frame: only what follows the first frame is the stream's
+  const g = phaseGaps(record([[500, 10002], [12000, 12100]], 15000, 15010), { firstFrameAt: 10000, promotedAt: 14000 });
+  assert.equal(g.joinerStreamMs, 100);
 });

@@ -2,7 +2,7 @@
 // ABOUTME: from starting while Lane plays. Run with `node --test tools/browser_mp_test/test/`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { abPlan, guardReasons, probeOutcome } from '../lib/ab_plan.mjs';
+import { abPlan, guardReasons, probeOutcome, parseAbArgs } from '../lib/ab_plan.mjs';
 
 test('abPlan: each block runs both arms in each browser, the arms in turn first (off-on, then on-off), browsers interleaved', () => {
   const plan = abPlan({ browsers: ['firefox', 'chromium'], blocks: 2 });
@@ -53,4 +53,19 @@ test('probeOutcome: a whole run is kept; a bad exit, fewer visits, no results or
   assert.ok(madeUp.rows.every((r) => r.probeFailed && !r.marks.promoted));
   const notRows = probeOutcome({ code: 0, parsed: { rows: 'x' }, visitors: 3 });
   assert.equal(notRows.ok, false);
+});
+
+test('guardReasons: gaming_mode.sh run through env, or with a shell option that takes a value, is still it', () => {
+  assert.match(guardReasons(['/usr/bin/env bash /x/gaming_mode.sh']).join(' '), /gaming_mode\.sh/);
+  assert.match(guardReasons(['bash -o pipefail /x/gaming_mode.sh']).join(' '), /gaming_mode\.sh/);
+});
+
+test('parseAbArgs: the defaults, and bad options refused with the reason', () => {
+  const ok = parseAbArgs([]);
+  assert.equal(ok.error, undefined);
+  assert.deepEqual([ok.browsers, ok.blocks, ok.visitors, ok.mbps, ok.delay, ok.fight], [['firefox', 'chromium'], 4, 3, 20, 15, 20]);
+  for (const bad of [['--blocks', '1.5'], ['--visitors', '0'], ['--browsers', 'firefox,firefox'], ['--browsers', 'safari'], ['--mbps', '-1'],
+    ['--delay', 'x'], ['--fight', 'NaN'], ['--out'], ['--server']])
+    assert.ok(parseAbArgs(bad).error, bad.join(' '));
+  assert.equal(parseAbArgs(['--out', '/tmp/x', '--dry-run']).dryRun, true);
 });
