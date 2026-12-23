@@ -971,9 +971,11 @@ namespace wotm_net
 
     bool Server::waitsBigMapFight(const Lobby &l, const Conn &c) const
     {
-        // any seat of its name counts, gone or not: a joiner's reserved seat stays gone until its takeover
+        // a live seat of its name, or one reserved for it (a joiner's seat stays gone until its takeover); a bot's seat or a departed
+        // player's does not, whatever its name
         return l.world && l.match && l.match->bigMap && !l.match->restartsOnJoin() && !c.watcher &&
-               std::none_of(l.match->slots.begin(), l.match->slots.end(), [&](const Slot &s) { return s.name == c.name; });
+               std::none_of(l.match->slots.begin(), l.match->slots.end(),
+                            [&](const Slot &s) { return (!s.gone || s.joiner) && s.name == c.name; });
     }
 
     int Server::bigMapWaiters(const Lobby &l) const
