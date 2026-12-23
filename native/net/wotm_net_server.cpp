@@ -5669,6 +5669,8 @@ namespace wotm_net
     bool Server::canSwitchStep(const Match &m) const
     {
         const Match::ClockState &c = m.clock;
+        // not a world: it takes drop-ins, and a joiner loads a state that may be from before the switch while Step carries only the new
+        // step; whoever lets drop-ins into a switched match must first send the step the fight started with
         if (lobbies_[static_cast<size_t>(m.lobby)].world || !c.on || !c.moving || m.step != 1 || c.stepFrom != kNoFrame)
             return false;
         auto knows = [](const Slot &s) { return s.gone || s.bot || s.helloWire >= proto::kWireStepSwitch; };

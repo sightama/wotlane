@@ -687,13 +687,13 @@ namespace
         feed(spell, 4200, [](int t) { return 2 + t / 100; });
         feed(spell, 11200, [](int t) { return std::max(2, 342 - (t - 9200) / 17); }, 9200);
         CHECK(!spell.fallingBehind());
-        // a stop just under 2 s right after a window opened (#599 second review): it is a stop all the same (a gap of a window or more
-        // since the last proposal), so the four small rises before it and the catch-up after it make no switch
+        // a stop just under 2 s right after a window opened (#599 reviews): it is a stop all the same (a gap of a window or more since the
+        // last proposal), so the four small rises before it and the catch-up after it make no switch. Fed every 17 ms as a game proposes:
+        // a frame more each second for 5 s (windows closing at 2, 3, 4, 5, 6: four rises), a window opened at 5015 ms, nothing for 1.9 s,
+        // then the 114 frames sealed meanwhile caught up at 60 a second. Checked at 8.2 s, before a later window could clear a wrong rise
         wotm_net::clock::RateWatch shortStop;
-        for (int sec = 0; sec <= 4; ++sec)   // a frame more each second: four small rises, a window open at 4 s
-            shortStop.add(t0 + ms(sec * 1000), 2 + sec);
-        shortStop.add(t0 + ms(5900), 120);   // 1.9 s with nothing proposed, then the frames sealed meanwhile
-        shortStop.add(t0 + ms(6900), 100);   // catching up
+        feed(shortStop, 5015, [](int t) { return 2 + t / 1000; });
+        feed(shortStop, 8200, [](int t) { return std::max(2, 121 - (t - 6915) / 17); }, 6915);
         CHECK(!shortStop.fallingBehind());
     }
 
