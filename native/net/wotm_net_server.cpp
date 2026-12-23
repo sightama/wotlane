@@ -1058,6 +1058,7 @@ namespace wotm_net
         s.helloWire = c.wire;
         s.repairable = c.repair;
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
+        s.rttGate = {}, s.pongsSeen = 0;
         s.noDonor = false;
         if (s.away)
             setAway(m, seat, false);
@@ -1444,6 +1445,18 @@ namespace wotm_net
         else
             beginTransfer(m);
         diagEvent(l, "event=watch_attached player=" + s.name + " from=" + std::to_string(t.active ? t.asked : 0u));
+    }
+
+    bool Server::carriesTransfer(const Match &m, size_t slot) const
+    {
+        const Slot &s = m.slots[slot];
+        if ((s.joiner || s.promote) && !s.hasState && s.stateSent > 0)   // the state on its way to it
+            return true;
+        if (m.transfer.active)   // a donor still sending its copy
+            for (const Match::Transfer::Copy &c : m.transfer.copies)
+                if (c.donor == static_cast<int>(slot) && !c.complete)
+                    return true;
+        return false;
     }
 
     std::vector<Server::Slot *> Server::stateWaiters(Match &m)
@@ -1844,6 +1857,11 @@ namespace wotm_net
 
     void Server::onSnapshotPart(Match &m, int si, const proto::SnapshotPart &part)
     {
+        // a member's connection carried part of a state (RttGate), whether or not this transfer still wants it: an upload the server
+        // gave up on still runs on that connection
+        if (si >= 0 && static_cast<size_t>(si) < m.slots.size())
+            m.slots[static_cast<size_t>(si)].rttGate.carried(
+                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
         Match::Transfer &t = m.transfer;
         const auto copy = std::find_if(t.copies.begin(), t.copies.end(), [si](const Match::Transfer::Copy &c) { return c.donor == si; });
         if (!t.active || t.complete || copy == t.copies.end() || copy->complete || part.frame != t.asked)
@@ -1982,6 +2000,8 @@ namespace wotm_net
                 s->hasState = t.complete && s->stateSent == t.total;
                 if (s->hasState)   // the state it loads, and only that one, says whether a copy started mid-fight may referee
                     s->stateTrusted = t.trusted;
+                // its connection carries this part (RttGate), even when the whole state goes between two ticks
+                s->rttGate.carried(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
             }
             left = left || !s->hasState;
         }
@@ -3299,6 +3319,9 @@ namespace wotm_net
         const uint32_t frame = judged.frame;
         const std::vector<Holdback::Member> &members = judged.holdback;
         const std::vector<PaceWatch::Member> &watched = judged.pace;
+        for (size_t i = 0; i < m.slots.size() && i < members.size(); ++i)
+            if (members[i].active)
+                m.slots[i].window.holdBehindMax = std::max(m.slots[i].window.holdBehindMax, members[i].behind);
         const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
         const int hz = 60 / std::max(1, m.step);
         if (frame != 0xFFFFFFFFu)
@@ -3367,10 +3390,10 @@ namespace wotm_net
             if (s.gone || !s.peer)
                 continue;
             const uint32_t rtt = rttOf(s.peer);
-            char stats[240];
-            std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f away=%d rb_budget=%u", rtt,
+            char stats[280];
+            std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f hold_behind_max=%u away=%d rb_budget=%u state_kb=%u", rtt,
                           rttHighOf(s.peer), s.rtt.riseLevel(), w.packets, w.packets ? w.gapSumMs / w.packets : 0.0, w.gapMaxMs, w.behindMax,
-                          w.behindSamples ? w.behindSum / w.behindSamples : 0.0, s.away ? 1 : 0, s.budget);
+                          w.behindSamples ? w.behindSum / w.behindSamples : 0.0, w.holdBehindMax, s.away ? 1 : 0, s.budget, s.stateSent / 1024u);
             std::string clockStats;   // on the clock: how far its game trails the sealed frames (frames), and its proposals' slack
             if (m.clock.on && m.clock.moving && !s.bot)
             {
@@ -4608,12 +4631,31 @@ namespace wotm_net
             else if (!ownStart)
                 return;
         }
-        for (Slot &s : m.slots)
-            if (s.peer && !s.gone && (m.paceWarmedUp || s.warmedUp))
-                {
-                    s.rtt.add(rttHighOf(s.peer));
-                    s.stats.addRtt(rttOf(s.peer));
-                }
+        // a round trip measured while the connection carries a state transfer, or soon after, is our own bytes' (RttGate): left out.
+        // The gate hears of a browser's pongs; an ENet peer is not gated (ENet times each command from when it goes out, and its
+        // window bounds what is in flight, so our queued state does not stretch its round trip the way it does a WebSocket ping)
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        for (size_t i = 0; i < m.slots.size(); ++i)
+        {
+            Slot &s = m.slots[i];
+            if (!s.peer || s.gone)
+                continue;
+            const uint32_t high = rttHighOf(s.peer);
+            if (carriesTransfer(m, i))
+                s.rttGate.carried(nowMs);
+            if (s.peer.ws && s.peer.ws->link->pongs() != s.pongsSeen)
+            {
+                s.pongsSeen = s.peer.ws->link->pongs();
+                s.rttGate.pong(static_cast<int64_t>(s.peer.ws->link->lastPongSentUs() / 1000u), nowMs);
+            }
+            const bool counts = !s.peer.ws || s.rttGate.counts();
+            if (m.paceWarmedUp || s.warmedUp)
+            {
+                if (counts)
+                    s.rtt.add(high);
+                s.stats.addRtt(rttOf(s.peer));
+            }
+        }
         const std::vector<uint32_t> levels = rttLevels(m), fallLevels = rttLevels(m, true);
         const double frame = proto::frameMs(m.step);
         if (m.clock.on)   // each member's delay from its own round trip and window, corrected by how early its proposals come

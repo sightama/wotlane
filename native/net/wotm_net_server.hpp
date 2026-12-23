@@ -8,6 +8,7 @@
 #include "wotm_monsters.hpp"
 #include "wotm_net_clock.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_rttgate.hpp"
 #include "wotm_net_pacewatch.hpp"
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
@@ -437,6 +438,8 @@ namespace wotm_net
             std::vector<uint32_t> sent;   // per player, the first frame not sent to this client yet
             uint32_t lastAckOwn = 0;
             proto::RttWindow rtt;            // recent round trips (sampled every paceMs)
+            RttGate rttGate;                 // which of them count after a state transfer on its connection (#590)
+            uint64_t pongsSeen = 0;          // its WebSocket's pongs the gate has been told of
             uint32_t advised = 0;            // the delay last sent to this player (Start or Pace)
             uint32_t path = 0;               // the delay its round trips call for, before the rollback cut (advised = path less the cut)
             uint32_t budget = 0;             // rollback: the frames this PC can run past its newest confirmed input (Window; 0: none)
@@ -447,6 +450,7 @@ namespace wotm_net
             struct InputWindow
             {
                 uint32_t packets = 0, behindSamples = 0, behindMax = 0;
+                uint32_t holdBehindMax = 0;   // the most frames the Holdback judged it behind by (holdbackTick)
                 double gapSumMs = 0, gapMaxMs = 0, behindSum = 0;
             } window;
             Clock::time_point lastInput{};
@@ -876,6 +880,7 @@ namespace wotm_net
         std::chrono::milliseconds stateCacheLife() const;   // stateCacheMs, cut to half the watcher lag limit
         // the slots and watchers still waiting for the room's state (Transfer), joiners first
         std::vector<Slot *> stateWaiters(Match &m);
+        bool carriesTransfer(const Match &m, size_t slot) const;   // its connection carries the room's state now (either way)
         bool servesAtFight(const Match &m, const Slot &s) const;
         void askStateAtFight(Match &m);
         // a watcher more than watchBehindMs of frames behind the newest input (its acks) is dropped; the cache expires
