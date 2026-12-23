@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tabBrowsers } from '../lib/tabs.mjs';
+import { browsersToLaunch, tabBrowsers } from '../lib/tabs.mjs';
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));   // tools/browser_mp_test
 
@@ -52,4 +52,10 @@ test('latency.mjs refuses software-GL tabs that do not fit, and on a live site (
   const live = run('--players', '2', '--url', 'https://example.invalid', '--software-gl', '1');
   assert.equal(live.status, 2);
   assert.match(live.stderr, /--software-gl.*local only/);
+});
+
+test('only the browsers some tab uses are launched (with every tab in Firefox, no Chromium starts)', () => {
+  assert.deepEqual(browsersToLaunch(tabBrowsers({ players: 2, firefox: 2 })), ['firefox']);
+  assert.deepEqual(browsersToLaunch(tabBrowsers({ players: 3, softwareGl: 1 })), ['main', 'software-gl']);
+  assert.deepEqual(browsersToLaunch(tabBrowsers({ players: 2 })), ['main']);
 });

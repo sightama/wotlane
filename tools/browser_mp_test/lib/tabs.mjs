@@ -12,3 +12,8 @@ export function tabBrowsers({ players, firefox = 0, softwareGl = 0 }) {
   if (ff + soft > players) throw new Error(`--firefox and --software-gl: ${ff + soft} tabs of ${players}`);
   return Array.from({ length: players }, (_, i) => (i >= players - ff ? 'firefox' : i >= players - ff - soft ? 'software-gl' : 'main'));
 }
+
+// the browsers to launch for those tabs, each once, in the order 'main', 'software-gl', 'firefox': none that no tab uses
+export function browsersToLaunch(tabs) {
+  return ['main', 'software-gl', 'firefox'].filter((kind) => tabs.includes(kind));
+}

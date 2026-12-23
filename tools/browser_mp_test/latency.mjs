@@ -5,7 +5,7 @@ import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO, chromiumOptions, launchBrowsers, launchFirefox, loadPlaywright, startLagProxy, startLocal } from './lib/infra.mjs';
-import { tabBrowsers } from './lib/tabs.mjs';
+import { browsersToLaunch, tabBrowsers } from './lib/tabs.mjs';
 import { Player, sleep } from './lib/player.mjs';
 import { formLobby, startMatch, waitAll, hasStart, stopped, MONSTER_IDS } from './lib/session.mjs';
 import { latencySummary } from './lib/latency.mjs';
@@ -178,10 +178,12 @@ async function main() {
       // one link per tab: link i listens on proxy.ports[i]
       const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: jitterOf(i) }));
       proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, losses: o.losses, uplinks: o.uplinks, logPath: join(o.out, 'proxy.log') });
-      [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
-      firefox = o.firefox > 0 ? await launchFirefox(pw, { headed: o.headed }) : null;
-      // a slow device: Playwright's Chromium, headless, drawing with SwiftShader (chromiumOptions' default for it)
-      softwareGl = o.softwareGl > 0 ? await pw.chromium.launch(chromiumOptions({ browser: 'chromium' })) : null;
+      const launch = browsersToLaunch(o.tabs);   // only those some tab uses (with every tab in Firefox, no Chromium starts)
+      if (launch.includes('main'))
+        [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
+      firefox = launch.includes('firefox') ? await launchFirefox(pw, { headed: o.headed }) : null;
+      // a slow device: Playwright's Chromium, headless, drawing with SwiftShader (chromiumOptions' default for it, muted as every launch)
+      softwareGl = launch.includes('software-gl') ? await pw.chromium.launch(chromiumOptions({ browser: 'chromium' })) : null;
       for (let i = 0; i < o.players; i++)
         urlOf.push(`http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[i]}&WOTM_AIVSAI=1${o.world ? '&world=1' : ''}`);
     }
