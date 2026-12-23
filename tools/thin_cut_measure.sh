@@ -49,6 +49,13 @@ while [ $# -gt 0 ]; do
         *) usage >&2; exit 2 ;;
     esac
 done
+# a --match is one fight: every --seats must be its length
+if [ -n "$match" ]; then
+    count=$(printf '%s\n' "$match" | tr ',' '\n' | grep -c .)
+    for n in $(printf '%s\n' "$seats" | tr ',' ' '); do
+        [ "$n" = "$count" ] || fail "--match has $count monsters, but --seats asks for $n (give --seats $count)"
+    done
+fi
 rt=$(runtime_dir)
 exe=$rt/$build/ps2xRuntime/wotm
 [ -x "$exe" ] || fail "no $exe (sh tools/build_runtime.sh)"
@@ -76,14 +83,12 @@ for n in $(printf '%s\n' "$seats" | tr ',' ' '); do
     mask=$(awk -v n="$n" 'BEGIN { m = 0; for (i = 1; i < n; i++) m += 2 ^ i; printf "0x%X", m }')
     for r in $(printf '%s\n' "$aoi" | tr ',' ' '); do
         log=$out/${n}s_aoi$r.log
-        bytes=
-        [ -n "$byteslog" ] && bytes=WOTM_THIN_BYTESLOG=$out/${n}s_aoi$r.bytes.csv
         echo "run: $n seats, area of interest $r${extra:+, with$extra}; log $log"
         # shellcheck disable=SC2086
         (cd "$rt/discroot" && env PS2X_CD_IMAGE="$(cat "$rt/.wotm_iso")" PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 \
             PS2X_SKIP_MOVIES=1 PS2X_SKIP_CMOVIE=1 WOTM_MATCH="$(match_for "$n" "$stage")" WOTM_PLAYERS="${players:-$n}" WOTM_AIVSAI=1 WOTM_SEED=7 \
             WOTM_FIXEDSTEP=2 WOTM_LOCALPLAYER=1 WOTM_HEADLESS=1 WOTM_MUTE=1 WOTM_SETTINGS=0 WOTM_BACKGROUND=2 WOTM_THIN_SELFTEST=1 \
-            WOTM_THIN_SEATS="$mask" WOTM_THIN_AOI="$r" $bytes $extra gtimeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
+            WOTM_THIN_SEATS="$mask" WOTM_THIN_AOI="$r" WOTM_THIN_BYTESLOG="${byteslog:+$out/${n}s_aoi$r.bytes.csv}" $extra gtimeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
         seat1raw=$(mean_of 'round trip: 300 frames' '/round trip: 300 frames/ { match($0, /recorded, [0-9.]+ KB/); v = substr($0, RSTART + 10, RLENGTH - 13) + 0; if (!n++) first = v; s += v }' "$log")
         seat1packed=$(mean_of 'packed' '/round trip: 300 frames/ { match($0, /packed [0-9.]+ KB/); v = substr($0, RSTART + 7, RLENGTH - 10) + 0; if (!n++) first = v; s += v }' "$log")
         otherraw=$(mean_of 'other seats' '/\[thin\] other seats:/ { match($0, /and [0-9.]+ KB each/); v = substr($0, RSTART + 4, RLENGTH - 12) + 0; if (!n++) first = v; s += v }' "$log")

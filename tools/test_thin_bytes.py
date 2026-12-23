@@ -35,6 +35,12 @@ class Parse(unittest.TestCase):
         text = log([row(1, 1, 100), row(2, 1, 100)]) + '3,1,0,40'
         self.assertEqual([r['frame'] for r in thin_bytes.parse(text)], [1, 2])
 
+    def test_a_last_row_cut_in_its_last_column_is_dropped(self):
+        whole = row(3, 1, 100)
+        for cut in (whole[:-1], whole.rsplit(',', 1)[0] + ','):   # mid-number, and right after the last comma
+            text = log([row(1, 1, 100), row(2, 1, 100)]) + cut
+            self.assertEqual([r['frame'] for r in thin_bytes.parse(text)], [1, 2])
+
     def test_a_log_without_its_header_is_refused(self):
         with self.assertRaises(ValueError):
             thin_bytes.parse(row(1, 1, 100) + '\n')

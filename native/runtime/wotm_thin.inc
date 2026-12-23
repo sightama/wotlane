@@ -946,7 +946,22 @@ struct PackedFrame
     size_t size = 0, whole = 0, raw[Sections::kParts] = {}, packed[Sections::kParts] = {};
     double ms = 0;   // packing the whole
 };
-static PackedFrame packSeat(SeatPackers &pk, uint32_t frame, const std::vector<uint8_t> &bytes, const Sections &sections)
+// a seat's packers, made on first use: only the round trip packs (a copy that streams makes none)
+static SeatPackers &seatPackers(int seat)
+{
+    static std::unique_ptr<SeatPackers> all[4 + wotm::chasecam::kSeats];
+    if (!all[seat])
+        all[seat] = std::make_unique<SeatPackers>();
+    return *all[seat];
+}
+// WOTM_THIN_BYTESLOG is on: the other seats' frames are packed part by part too
+static bool bytesLog()
+{
+    static const bool on = [] { const char *p = std::getenv("WOTM_THIN_BYTESLOG"); return p && *p; }();
+    return on;
+}
+// `parts`: each part too (seat 1's for the report, the others' only for the byte log)
+static PackedFrame packSeat(SeatPackers &pk, uint32_t frame, const std::vector<uint8_t> &bytes, const Sections &sections, bool parts)
 {
     PackedFrame f;
     f.size = bytes.size();
@@ -956,7 +971,7 @@ static PackedFrame packSeat(SeatPackers &pk, uint32_t frame, const std::vector<u
     f.ms = msSince(t);
     if (whole)
         f.ok = true, f.alone = out[0] == 0, f.whole = out.size();
-    for (int p = 0; p < Sections::kParts; ++p)
+    for (int p = 0; p < Sections::kParts && parts; ++p)
     {
         const size_t begin = p ? sections.end[p - 1] : 0u;
         const std::vector<uint8_t> part(bytes.begin() + static_cast<ptrdiff_t>(begin), bytes.begin() + static_cast<ptrdiff_t>(sections.end[p]));
@@ -980,7 +995,7 @@ static void logBytes(uint32_t frame, int seat, const PackedFrame &f, const Secti
             std::fprintf(stderr, "[thin] WOTM_THIN_BYTESLOG: cannot write %s\n", path);
         if (o)
         {
-            std::setvbuf(o, nullptr, _IOLBF, 0);   // a row at a time: the measuring runs end the game with a signal
+            std::setvbuf(o, nullptr, _IOFBF, BUFSIZ);   // flushed a row at a time: the measuring runs end the game with a signal
             std::fprintf(o, "frame,seat,alone,raw,packed");
             for (const char *s : kSlugs)
                 std::fprintf(o, ",%s_raw,%s_packed,%s_n", s, s, s);
@@ -994,6 +1009,7 @@ static void logBytes(uint32_t frame, int seat, const PackedFrame &f, const Secti
     for (int p = 0; p < Sections::kParts; ++p)
         std::fprintf(out, ",%zu,%zu,%zu", f.raw[p], f.packed[p], sections.count[p]);
     std::fprintf(out, "\n");
+    std::fflush(out);
 }
 
 // A captured frame on its way to the present (wotmCollectFrame): the copy sends it; the round-trip check swaps it for what came back.
@@ -1060,7 +1076,6 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
     static const uint32_t testSeats = [] { const char *e = std::getenv("WOTM_THIN_SEATS"); return static_cast<uint32_t>(e ? std::strtoul(e, nullptr, 0) : 0u); }();
     const uint32_t seatsWanted = streaming() && wotmNetRunning() ? wotmNetSceneSeats() : testSeats;
     static double seatMs = 0, seatBytes = 0, seatPacked = 0;
-    static SeatPackers seatPackers[4 + wotm::chasecam::kSeats];   // seat 1's (the copy's view) and every other seat's
     static unsigned seatFrames = 0;
     for (int seat = 1; seat < 4 + wotm::chasecam::kSeats; ++seat)
     {
@@ -1090,7 +1105,7 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
             wotmNetSendScene(sent, seatBytes1, static_cast<uint8_t>(seat));
         if (selftest())   // packed as the server packs it for a client following that seat, against that seat's frame before
         {
-            const PackedFrame f = packSeat(seatPackers[seat], sent, seatBytes1, seatSections);
+            const PackedFrame f = packSeat(seatPackers(seat), sent, seatBytes1, seatSections, bytesLog());
             seatPacked += static_cast<double>(f.whole);
             logBytes(sent, seat, f, seatSections);
         }
@@ -1134,7 +1149,7 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
         // as the server packs each frame for a thin spectator, against the one before (here the frame captured before: a spectator that
         // gets fewer frames than are captured packs each against an older one, a little bigger), and each part alone against its own the
         // frame before
-        const PackedFrame f = packSeat(seatPackers[0], sent, bytes, sections);
+        const PackedFrame f = packSeat(seatPackers(0), sent, bytes, sections, true);
         packedSum += static_cast<double>(f.whole);
         packMs += f.ms;
         for (int p = 0; p < Sections::kParts; ++p)

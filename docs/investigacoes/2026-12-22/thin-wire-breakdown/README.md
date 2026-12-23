@@ -20,6 +20,8 @@ sh tools/thin_cut_measure.sh --build build_server --seats 30 --players 4 --aoi 1
 The fight: 30 monsters (4 players, 26 AIs), the dense big CENTRAL (40 driving cars), 30 Hz, headless, the 128 MB `build_server`, every
 other seat followed (`WOTM_THIN_SEATS`). A phone's view is any seat's frame: the copy draws the same frame whatever the screen, so the
 chase seats stand for most phones. The first runs were before #587, with chase seats 5 to 16; the last one has seats 5 to 30.
+Those runs also packed every other seat part by part (only the byte log does now), which costs the round trip time, not bytes:
+the bytes a frame are the same.
 
 ## Results
 

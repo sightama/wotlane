@@ -34,7 +34,9 @@ GROUPS = ['seat 1', 'seats 2-4', 'chase seats']
 
 
 def parse(text):
-    """The log's rows as dicts of ints; a row cut off at the end (the game was ended mid-write) is dropped."""
+    """The log's rows as dicts of ints; a row cut off at the end (the game was ended mid-write: no newline after it) is dropped."""
+    if not text.endswith('\n'):
+        text = text[:text.rfind('\n') + 1]
     reader = csv.reader(io.StringIO(text))
     header = next(reader, None)
     if not header or header[:5] != ['frame', 'seat', 'alone', 'raw', 'packed']:
