@@ -15281,6 +15281,318 @@ namespace
         CHECK(!ana->failed);
     }
 
+    // A phone (HELLO hz=30) that says it can load big maps (ram=128: a page opened with WOTM_BIGMAP_PHONE=1, web/lobby.js bigMapBlock)
+    // plays a big map only on the copy's stream, never its own game: it is let in when it asks for the stream and a copy can start
+    TEST(phone_on_the_stream_starts_thin_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";   // starts on 1, the big map
+        cfg.bigMapStages = "1";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        const auto match = worldMatch(a);
+        CHECK(match.at("bigmap") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("promote"));
+    }
+    // ...and refused, with the big-map reason, when it would run its own game: it asked for no stream, or no copy can start to draw
+    TEST(phone_that_would_run_its_own_game_is_refused_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket keeper, a;
+        CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");   // a computer that plays the big map holds the city
+        CHECK(readUntil(keeper, "SETTINGS").find("stage=1 ") != std::string::npos);
+        const std::string noStream = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 ram=128");
+        CHECK(noStream.rfind("ERROR bigmap-ram ", 0) == 0);
+
+        const fs::path dir = tempDir("bigmapphone");
+        ServerConfig hosted = hostedCopyConfig(dir);   // the copy only from a copy host: none here
+        hosted.port = static_cast<uint16_t>(cfg.port + 1);
+        hosted.serverClock = hosted.thinStream = true;
+        hosted.worldStages = "1,4";
+        hosted.bigMapStages = "1";
+        hosted.worldRotateMs = 60000;
+        RunningServer rh(hosted);
+        LineSocket k2, b;
+        CHECK(joinWorld(k2, hosted.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(readUntil(k2, "SETTINGS").find("stage=1 ") != std::string::npos);
+        const std::string noCopy = joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128");
+        CHECK(noCopy.rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+    // a phone with no copy's stream to play a big map on does not count as one that plays it: the rotation skips the big-map city it is
+    // in the world for, and the list does not tell it the world's city is one
+    TEST(phone_without_the_stream_counts_as_no_one_that_plays_a_big_map)
+    {
+        ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: 9 is followed by 4; no copy, no stream
+        cfg.bigMapStages = "4";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "9");
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
+
+        ServerConfig listed = rotatingWorldConfig();   // starts on 9, a big map
+        listed.port = static_cast<uint16_t>(cfg.port + 1);
+        listed.worldRotateMs = 60000;
+        listed.bigMapStages = "9";
+        RunningServer rl(listed);
+        LineSocket ph;
+        hello(ph, listed.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        ph.sendLine("LIST");
+        CHECK(readUntil(ph, "LOBBY").find("bigmap") == std::string::npos);
+    }
+    // a lobby of its own has no copy, so no stream: a phone can neither join one on a big-map stage nor have its owner pick one, even
+    // on a server whose world fights have the stream
+    TEST(phone_is_refused_a_big_map_in_a_lobby_of_its_own)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.bigMapStages = "4";
+        RunningServer rs(cfg);
+        LineSocket big;
+        hello(big, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        const std::string code = createLobby(big, "Big", "Bia", 4);
+        CHECK(!code.empty());
+        big.sendLine("SET stage=4");
+        CHECK(!linesUntil(big, "SETTINGS " + code + " stage=4").empty());
+        LineSocket phone;
+        hello(phone, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        phone.sendLine("JOIN " + code + " Ana 3");
+        CHECK(readUntil(phone, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+        LineSocket owner;
+        hello(owner, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        const std::string own = createLobby(owner, "Own", "Ola", 2);
+        CHECK(!own.empty());
+        owner.sendLine("SET stage=4");
+        CHECK(readUntil(owner, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+    // a fight on a big map already running with no copy drawing it (its copy could not start, though copies can): a phone that comes
+    // now would run its own game there, as a fighter or a watcher, so it is refused
+    TEST(phone_is_refused_a_running_big_map_fight_no_copy_draws)
+    {
+        CopyStarts starts;
+        starts.startable = false;   // the fight's copy fails to start
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket keeper, a, w;
+        CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(keeper).at("stage") == "1");
+        const std::string joined = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128");
+        CHECK(joined.rfind("ERROR bigmap-ram ", 0) == 0);
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+#ifndef _WIN32
+    // a phone joined a waiting big-map city while a copy host was there, and the host left before the fight: the world moves to a city
+    // that is none rather than start the phone's own game on the big map
+    TEST(phone_whose_copy_host_left_before_the_fight_moves_the_world_off_the_big_map)
+    {
+        const fs::path dir = tempDir("bigmaphostleft");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = cfg.thinStream = true;
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        HandMadeHost host;
+        CHECK(proveCopyHost(host, cfg.copyPort));
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS").find("stage=1 ") != std::string::npos);   // on the stream it plays the big map
+        host.s.close();
+        CHECK(worldMatch(a).at("stage") == "4");
+    }
+#endif
+    // the one rule every big-map check asks (admission, watching, the world's city, a fight being made, a lobby's stage): a game that
+    // loads big maps, and a 30 Hz device only where the copy's stream draws it
+    TEST(phone_big_map_rule_table)
+    {
+        namespace ws = wotm::worldstages;
+        using P = ws::BigMapPlay;
+        using F = ws::BigMapFight;
+        struct Row
+        {
+            const char *what;
+            ws::BigMapFacts f;
+            P want;
+        };
+        const auto facts = [](int ram, bool half, F fight, bool asks, bool streams, bool canStart, bool thin, bool copy) {
+            ws::BigMapFacts f;
+            f.ramMb = ram, f.halfRate = half, f.fight = fight, f.asksStream = asks, f.worldStreams = streams, f.copyCanStart = canStart;
+            f.thin = thin, f.copyDraws = copy;
+            return f;
+        };
+        const Row rows[] = {
+            {"64 MB, before a fight", facts(64, false, F::none, true, true, true, false, false), P::noRam},
+            {"64 MB, in a fight, thin", facts(64, true, F::running, true, true, true, true, true), P::noRam},
+            {"128 MB at 60 Hz, nothing streams", facts(128, false, F::none, false, false, false, false, false), P::plays},
+            {"128 MB at 60 Hz, in a fight", facts(128, false, F::running, false, false, false, false, false), P::plays},
+            {"30 Hz, before: asks, streams, a copy can start", facts(128, true, F::none, true, true, true, false, false), P::plays},
+            {"30 Hz, before: asks no stream", facts(128, true, F::none, false, true, true, false, false), P::noStream},
+            {"30 Hz, before: the world does not stream (a lobby, a delay, no clock)", facts(128, true, F::none, true, false, true, false, false), P::noStream},
+            {"30 Hz, before: no copy can start", facts(128, true, F::none, true, true, false, false, false), P::noStream},
+            {"30 Hz, being made: thin seat, a copy can start", facts(128, true, F::making, false, false, false, true, true), P::plays},
+            {"30 Hz, being made: its seat not thin", facts(128, true, F::making, true, true, true, false, true), P::noStream},
+            {"30 Hz, being made: no copy can start", facts(128, true, F::making, true, true, true, true, false), P::noStream},
+            {"30 Hz, running: thin, the copy draws", facts(128, true, F::running, false, false, false, true, true), P::plays},
+            {"30 Hz, running: thin, no copy", facts(128, true, F::running, true, true, true, true, false), P::noStream},
+            {"30 Hz, running: not thin", facts(128, true, F::running, true, true, true, false, true), P::noStream},
+        };
+        for (const Row &r : rows)
+            if (ws::bigMapPlay(r.f) != r.want)
+            {
+                std::fprintf(stderr, "  rule row: %s\n", r.what);
+                CHECK(ws::bigMapPlay(r.f) == r.want);
+            }
+        // the refusal says why: a game without the RAM, or a 30 Hz device the stream can't carry there (not "this one has 128")
+        CHECK(ws::bigMapRefusal("1", true, 64).find("this one has 64") != std::string::npos);
+        const std::string stream = ws::bigMapRefusal("1", true, 128, P::noStream);
+        CHECK(stream.rfind("bigmap-ram this world's city, stage 1, is a big map", 0) == 0);
+        CHECK(stream.find("server's stream") != std::string::npos && stream.find("128") == std::string::npos);
+    }
+    // a fight on a big-map city about to start with a 30 Hz fighter it would not draw (the clock is off: a member's build does not know
+    // it, so no seat is thin) moves to a city that is none; the refusal a 30 Hz device with 128 MB gets names the stream, not the RAM
+    TEST(phone_whose_fight_would_not_draw_it_moves_the_world_off_the_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket old, a;
+        hello(old, cfg.port, "b1", "wire=" + std::to_string(p::kWireClock - 1) + " ram=128");
+        old.sendLine("JOIN WRLD Kai 2");
+        CHECK(readUntil(old, "") == "JOINED WRLD");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("stage") == "4");
+
+        ServerConfig plain = rotatingWorldConfig();   // no stream at all: starts on 9, a big map, which a 128 MB computer holds
+        plain.port = static_cast<uint16_t>(cfg.port + 1);
+        plain.worldRotateMs = 60000;
+        plain.bigMapStages = "9";
+        RunningServer rp(plain);
+        LineSocket k, b;
+        CHECK(joinWorld(k, plain.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        const std::string refused = joinWorld(b, plain.port, "Bia", 4, "b1", "hz=30 ram=128");
+        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("server's stream") != std::string::npos &&
+              refused.find("this one has") == std::string::npos);
+    }
+    // with a spectate delay nobody watches on the stream: a 30 Hz device that asks to watch a big-map city is refused before the fight
+    TEST(phone_watcher_is_refused_a_big_map_where_spectators_see_the_past)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldStartWaitMs = 60000;
+        cfg.spectateDelayMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket k, w;
+        CHECK(joinWorld(k, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");
+        w.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+    // the world picks its next city by who can play the next fight there, not by the fight it has now: phones that fight on a stock city
+    // with their own game (no stream on a stock city) can play the big map next on the stream, so the rotation goes there
+    TEST(phone_on_a_stock_city_counts_for_the_next_city_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "9,1,4";   // 9 is followed by 1, the big map
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        const auto fight = worldMatch(a);
+        CHECK(fight.at("stage") == "9" && !fight.count("thin"));
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
+    }
+    // a join that restarts a big-map fight (bots off) is asked about the fight it restarts, in which a phone that asks for the stream is
+    // drawn thin: it is let in
+    TEST(phone_joining_a_big_map_fight_that_restarts_is_asked_about_the_next_fight)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.worldBots = false;   // a joiner restarts the fight on the same city
+        RunningServer rs(cfg);
+        LineSocket keeper, a;
+        CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(keeper).at("stage") == "1");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+    }
+    // a full world says so to a phone, whatever the big map: the place is what it lacks
+    TEST(phone_refused_by_a_full_world_hears_that_it_is_full)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        cfg.maxPlayers = 2;
+        RunningServer rs(cfg);
+        LineSocket k, b, a;
+        CHECK(joinWorld(k, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bob", 4, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(k).at("stage") == "1");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128").rfind("ERROR world-full ", 0) == 0);
+    }
+    // the list tells a phone that would be drawn on the stream that the world's running fight is on a big map, so it warms its 128 MB game
+    TEST(phone_hears_in_the_list_that_a_running_fight_is_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket k, ph;
+        CHECK(joinWorld(k, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(k).at("stage") == "1");
+        hello(ph, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
+        ph.sendLine("LIST");
+        CHECK(readUntil(ph, "LOBBY WRLD").find(" bigmap=1") != std::string::npos);
+    }
+    // a client is asked about its own seat only in the lobby it is in: one that played under a name in a lobby of its own, left it and joins
+    // the world under another, is asked as a joiner, not by the seat a world player of its old name holds
+    TEST(phone_joining_is_not_judged_by_another_players_seat_of_its_old_name)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket keeper, kai, x;
+        CHECK(joinWorld(keeper, cfg.port, "Bob", 4, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(joinWorld(kai, cfg.port, "Kai", 2, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");   // a phone, thin
+        CHECK(worldMatch(kai).count("thin"));
+        hello(x, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 ram=128");   // no stream asked: it would run its own game
+        const std::string code = createLobby(x, "Own", "Kai", 2);
+        CHECK(!code.empty());
+        x.sendLine("LEAVE");
+        CHECK(readUntil(x, "LEFT") == "LEFT " + code);
+        x.sendLine("JOIN WRLD Ana 3");
+        CHECK(readUntil(x, "").rfind("ERROR bigmap-ram ", 0) == 0);
+    }
+
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
     // being sealed when it came: its inputs then start at the state's frame, so its game can run from there
     TEST(stream_first_joiner_sharing_a_transfer_gets_inputs_from_the_states_frame)

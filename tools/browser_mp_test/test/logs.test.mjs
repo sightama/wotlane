@@ -146,16 +146,16 @@ test('joinerChecked finds the server confirming a joiner\'s state after its take
   assert.equal(joinerChecked('', 'J9249'), false);
 });
 
-test('worldJoined finds the server letting `name` into the world as a fighter, not as a watcher, for that name only', async () => {
-  const { worldJoined } = await import('../lib/logs.mjs');
+test('worldJoinLine returns the server line that lets `name` into the world as a fighter (not a watcher), for that name only', async () => {
+  const { worldJoinLine } = await import('../lib/logs.mjs');
   const server = '[server] lobby WRLD: W17 joined (monster 3 Agamo), 1 player(s)\n' +
     '[server] lobby WRLD: V2 joined (watching), 2 player(s)\n' +
     '[server] lobby ABCD: L5 joined (monster 1 Congar), 1 player(s)\n';
-  assert.equal(worldJoined(server, 'W17'), true);
-  assert.equal(worldJoined(server, 'V2'), false);    // a watcher has no seat
-  assert.equal(worldJoined(server, 'L5'), false);    // another lobby
-  assert.equal(worldJoined(server, 'W1'), false);    // a name is matched whole
-  assert.equal(worldJoined('', 'W17'), false);
+  assert.equal(worldJoinLine(server, 'W17'), '[server] lobby WRLD: W17 joined (monster 3 Agamo), 1 player(s)');
+  assert.equal(worldJoinLine(server, 'V2'), null);    // a watcher has no seat
+  assert.equal(worldJoinLine(server, 'L5'), null);    // another lobby
+  assert.equal(worldJoinLine(server, 'W1'), null);    // a name is matched whole
+  assert.equal(worldJoinLine('', 'W17'), null);
 });
 
 test('unexpectedConsoleErrors keeps every console error but the signed-out answer from /api/me', async () => {
@@ -175,7 +175,8 @@ test('unexpectedConsoleErrors with localSite also lets through what only tools/s
   const lobby = { text: "WebSocket connection to 'ws://127.0.0.1:8771/lobby' failed: There was a bad response from the server.", url: '' };
   const otherLobby = { text: "WebSocket connection to 'ws://127.0.0.1:9999/lobby' failed: There was a bad response from the server.", url: '' };
   const missingScript = notFound('/front.js');
-  const local = [notFound('/manifest.webmanifest'), notFound('/api/config'), lobby, lobby, otherLobby, missingScript];
-  assert.deepEqual(unexpectedConsoleErrors(local, { localSite: 'http://127.0.0.1:8771/' }), [otherLobby, missingScript]);
+  const elsewhere = { ...notFound('/manifest.webmanifest'), url: 'https://playwotm.com/manifest.webmanifest' };   // not the local site's
+  const local = [notFound('/manifest.webmanifest'), notFound('/api/config'), lobby, lobby, otherLobby, missingScript, elsewhere];
+  assert.deepEqual(unexpectedConsoleErrors(local, { localSite: 'http://127.0.0.1:8771/' }), [otherLobby, missingScript, elsewhere]);
   assert.equal(unexpectedConsoleErrors(local).length, local.length);   // on the live site every one of them is a problem
 });
