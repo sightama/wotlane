@@ -1,12 +1,20 @@
-# ABOUTME: Builds and tests everything that needs no game files, on every push and on a pull request's newest commit: the netcode, the
-# ABOUTME: native layer's unit tests, the tools' Python tests, the launcher, the browser build's own code (Emscripten) and the doc linter.
+# ABOUTME: Builds and tests everything that needs no game files, on a pull request's newest commit and every push to wip/browser and
+# ABOUTME: master: the netcode, the native layer's unit tests, the tools' Python tests, the launcher, the Emscripten code and the doc linter.
 # The runners never get game files or secrets: the game itself (runtime, browser build of the game) is not built here.
 name: tests
-on: [push, pull_request]
+# A branch's push runs nothing: its pull request runs every test on its head (a push run of the same head was the same tests twice).
+# A branch with no pull request yet, a mutant or a red test that must keep its result asks for a run by hand: gh workflow run tests.yml
+# --ref <branch>. The merge scripts want SUCCESS on every check, so nothing here is skipped by a condition: an event either runs it all
+# or makes no check at all
+on:
+  pull_request:
+  push:
+    branches: [wip/browser, master]
+  workflow_dispatch:
 
-# a pull request's run is cancelled by its next push (one group per pull request); a push run is never cancelled (its group is its
-# own run): a red test pushed alone on purpose, and every commit of wip/browser, keep their result. Groups are per repository, hence
-# the workflow's name in them
+# a pull request's run is cancelled by its next push (one group per pull request); any other run is never cancelled (its group is its
+# own run): a red test run by hand, and every commit of wip/browser, keep their result. Groups are per repository, hence the workflow's
+# name in them
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

@@ -74,6 +74,8 @@ big_json=''
 if [ "$big" = 1 ]; then   # the 128 MB build beside it: the page loads big/wotm.js for a big-map stage
     mkdir -p "$dist/big"
     cp "$rt/build_web128/ps2xRuntime/wotm.js" "$rt/build_web128/ps2xRuntime/wotm.wasm" "$dist/big/"
+    # its workers load the disc cache beside their own script (web/data_retry.js, disc_cache.js importScripts): big/, not the root
+    cp "$dist/disc_cache.js" "$dist/disc_chunks.js" "$dist/big/"
     big_json=$(printf ', "big": {"wasm": "%s", "ram": 128}' "$(sha256 "$dist/big/wotm.wasm")")
 fi
 # build: the full id (which build this is); sim: the simulation id (tools/build_id.py), the one the page sends and lobbies compare

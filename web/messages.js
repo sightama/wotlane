@@ -9,13 +9,24 @@ const MESSAGES = [
   [/^world-full/, 'The world is full: all 8 places are taken. Watch the fight, or try again in a minute.'],
   [/^world-busy(?: a fight is on \((\d+)\/(\d+)\))?/, (m) => `A fight is on in the world${m[1] ? ` (${m[1]} of ${m[2]} fighting)` : ''}. ` +
     'It can\'t take new players right now. Watch it, or try again in a minute.'],
-  // the page says why it has no 128 MB game (lobby.js bigMapBlock, window.wotmBigMapBlock): software rendering gets its own words
-  [/^bigmap-ram this world's city/, () => (softwareGl()
+  // the page says why it can't play a big map (lobby.js bigMapWording, window.wotmBigMapBlock): a phone (with WOTM_BIGMAP_PHONE or
+  // without), a 30 Hz device the server's stream can't carry (the server says so) and software rendering get their own words
+  [/^bigmap-ram this world's city/, (m) => (phone()
+    ? 'The world is on a big map, which this phone can\'t play right now. ' +
+      'The world moves to another city when nobody can play it: try again in a few minutes.'
+    : streamOnly(m)
+    ? 'The world is on a big map, which this device can\'t play right now. ' +
+      'The world moves to another city when nobody can play it: try again in a few minutes.'
+    : softwareGl()
     ? 'The world is on a big map, and this browser draws without the graphics card, which can\'t keep up with it. Turn on hardware ' +
       'acceleration in the browser\'s settings, or try again in a few minutes: the world moves to another city when nobody can play it.'
     : 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version). ' +
       'The world moves to another city when nobody can play it: try again in a few minutes.')],
-  [/^bigmap-ram stage (\S+)/, (m) => (softwareGl()
+  [/^bigmap-ram stage (\S+)/, (m) => (phone()
+    ? `Stage ${m[1]} is a big map, which a phone can't play in a lobby. Pick another stage.`
+    : streamOnly(m)
+    ? `Stage ${m[1]} is a big map, which this device can't play here. Pick another stage.`
+    : softwareGl()
     ? `Stage ${m[1]} is a big map, and this browser draws without the graphics card, which can't keep up with it. Pick another stage.`
     : `Stage ${m[1]} is a big map that this game can't load yet (it needs the 128 MB version). Pick another stage.`)],
   [/^watch-full/, 'Too many people are watching that fight already. Try again in a minute.'],
@@ -90,6 +101,13 @@ const MESSAGES = [
 
 function softwareGl() {
   return globalThis.wotmBigMapBlock === 'gl';
+}
+function phone() {
+  return globalThis.wotmBigMapBlock === 'phone';
+}
+// the server refused a 30 Hz device that has the 128 MB game: only the server's stream carries one on a big map
+function streamOnly(m) {
+  return /server's stream/.test(m.input);
 }
 
 function friendlyError(text) {
