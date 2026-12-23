@@ -84,7 +84,15 @@ velocities derived from the positions and the packets rebuilt by the page (about
 
 So the particle part stays as it is.
 
+**Palettes as change, measured and dropped.** With quantized palettes on (what a big-map world sends since coord #46), a chase seat
+is 8.22 Mbit/s mean (8.17 median, 13.4 p95; 34710 frames), palettes 1.67 of it. A prototype sent each palette (keyed by the node of
+its first item, which a reader finds again in the frame) as change from that seat's frames before: each bone's turn and scale against
+the last frame, its translation against the last two, planar (`WOTM_THIN_PALPROTO`, `native/wotm_palmotion.hpp`, commit `668f84ca` on
+the local branch `sightama/thin-wire-breakdown`). Palettes went from 1.67 to 1.33 Mbit/s, 0.34 less (seat 1 and seats 2 to 4: 0.35 and
+0.39); planar alone, with no history, is 1.61. Encode 0.06 ms median a frame (0.10 p95), decode 0.04; every frame decoded back the
+same. The bar was 0.75 Mbit/s less a seat on top of quantized palettes, so no wire level was designed: how a page would get back in
+step after a skipped frame, a promotion or a rejoin, and what the extra whole frames would cost, stay unwritten.
+
 ## Open
 
-- Palettes as change from the frame before, measured against the quantized palettes (what a big-map world sends since coord #46).
 - A particles-only radius of 800 (monsters and buildings kept to 1500): a screenshot pair on a phone viewport for Lane to judge.
