@@ -492,10 +492,12 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   to, and a 30 Hz device plays a big map only on the stream, which needs the clock. A client
   says its game's RAM in its HELLO (`ram=<MB>`; none means 64). A 64 MB client is refused the world's big-map city with
   `ERROR bigmap-ram ...`, which the page shows as a sentence (`web/messages.js`): it can't join or watch the world on one. A lobby of its
-  own is not refused anything for it: it plays the city's stock version. The world moves off a big-map city nobody in it can play: when such a client joins the waiting world,
-  when the rotation or the vote would land on one (the next city of the list that is no big map and not the one being left instead; the
-  vote's tally announces that city as `next`), and at once when a fight on one has no fighter whose game can play it left (a watcher's
-  does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
+  own is not refused anything for it: it plays the city's stock version. The world never moves off a big-map city for it: a fight on one
+  plays the big version only when every fighter seated in it can play that (a 128 MB game, and a 30 Hz device only on the copy's stream);
+  otherwise it plays the city's stock version, with no `bigmap=1` for anyone and no `WOTM_BIGMAP` for the copy (`startMatch`,
+  `Match::bigMap`). So a 64 MB client is refused only a fight that is running on the big version, and joins the next one; the rotation
+  and the vote go to a big-map city like any other. A fight on the big version whose last fighter that can play it leaves rotates at once
+  (a watcher's game does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
   that said `ram=128` or more: only builds that know big maps say `ram=`, so the field needs no wire level, and the page warms its 128 MB
   build on it before the player joins (`docs/passos/WEB.md`). Design:
   `docs/investigacoes/2026-12-16/supermap-phase2-arena/README.md`.

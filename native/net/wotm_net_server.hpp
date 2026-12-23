@@ -727,9 +727,6 @@ namespace wotm_net
         wotm::worldstages::BigMapPlay bigMapHeldSeat(const Conn &c, const Lobby &l, const Match &m, int seat) const;
         // the ERROR line refusing client `c` big-map `stage` for `why`
         std::string bigMapRefusalFor(const Conn &c, const Lobby &l, const std::string &stage, wotm::worldstages::BigMapPlay why) const;
-        bool anyPlaysBigMaps(const Lobby &l) const;   // someone in the lobby plays the next fight on a big map
-        // the city the world plays instead (big maps), never `leaving` (the city a rotation moves off) when there is another
-        std::string worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving = "") const;
         void tickWorld();
         void tickWorldRotation();
         // the world's names and when each last did something (real input in a fight, a chat, vote or monster change; its first join

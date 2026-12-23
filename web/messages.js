@@ -13,15 +13,15 @@ const MESSAGES = [
   // without), a 30 Hz device the server's stream can't carry (the server says so) and software rendering get their own words
   [/^bigmap-ram this world's city/, (m) => (phone()
     ? 'The world is on a big map, which this phone can\'t play right now. ' +
-      'The world moves to another city when nobody can play it: try again in a few minutes.'
+      'The next fight plays the city\'s stock version, which this game loads: try again when this fight ends.'
     : streamOnly(m)
     ? 'The world is on a big map, which this device can\'t play right now. ' +
-      'The world moves to another city when nobody can play it: try again in a few minutes.'
+      'The next fight plays the city\'s stock version, which this game loads: try again when this fight ends.'
     : softwareGl()
     ? 'The world is on a big map, and this browser draws without the graphics card, which can\'t keep up with it. Turn on hardware ' +
-      'acceleration in the browser\'s settings, or try again in a few minutes: the world moves to another city when nobody can play it.'
+      'acceleration in the browser\'s settings, or try again when this fight ends: the next one plays the city\'s stock version.'
     : 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version). ' +
-      'The world moves to another city when nobody can play it: try again in a few minutes.')],
+      'The next fight plays the city\'s stock version, which this game loads: try again when this fight ends.')],
   [/^bigmap-ram stage (\S+)/, (m) => (phone()
     ? `Stage ${m[1]} is a big map, which a phone can't play in a lobby. Pick another stage.`
     : streamOnly(m)
