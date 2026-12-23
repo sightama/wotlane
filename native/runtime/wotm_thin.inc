@@ -1465,7 +1465,7 @@ struct Watcher
         if (on == saidReconnecting)
             return;
         saidReconnecting = on;
-        static const std::string kReconnecting = "Reconnecting to the server's drawing";
+        static constexpr char kReconnecting[] = "Reconnecting to the server's drawing";   // (no static object to outlive at exit)
         if (on)
             wotm_netstatus::setMessage(kReconnecting);
         else   // another line set since (a stream-first one) stays

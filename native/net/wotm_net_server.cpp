@@ -3686,9 +3686,14 @@ namespace wotm_net
             m.watchers[at].gone = true;
             log("lobby %s: the server's copy of the fight did not start (%s): the fight goes on without it", l.code.c_str(), err.c_str());
             diagEvent(l, "event=sim_failed why=" + err.substr(0, err.find(' ')));
-            m.copyRestarting = false, m.copyGoneAt = {};
-            dropThinSpectators(m, "the server could not draw this fight; watch again");
-            dropThinPlayers(m, "the server could not draw this fight; join again");
+            if (midFight)
+                copyNotComingBack(m);
+            else
+            {
+                m.copyRestarting = false, m.copyGoneAt = {};
+                dropThinSpectators(m, "the server could not draw this fight; watch again");
+                dropThinPlayers(m, "the server could not draw this fight; join again");
+            }
             return false;
         }
         if (!midFight)
@@ -4312,6 +4317,27 @@ namespace wotm_net
             dropWatcher(m, static_cast<size_t>(m.referee), why, desyncFrame);
     }
 
+    void Server::dropCopy(Match &m, const std::string &why)
+    {
+        dropReferee(m, why);
+        for (size_t wi = 0; wi < m.watchers.size(); ++wi)   // one started mid-fight is a late copy until it referees
+            if (m.watchers[wi].lateCopy && !m.watchers[wi].gone)
+                dropWatcher(m, wi, why);
+    }
+
+    void Server::copyNotComingBack(Match &m)
+    {
+        // as a copy that left with no restart (dropWatcher): with copyStallKeepsSeats a seat whose game runs has copyLostMs from the
+        // first copy leaving to take over
+        m.copyRestarting = false;
+        if (!cfg_.copyStallKeepsSeats)
+            m.copyGoneAt = {};
+        else if (m.copyGoneAt == Clock::time_point{})
+            m.copyGoneAt = Clock::now();
+        dropThinSpectators(m, "the server could not draw this fight; watch again");
+        dropThinPlayers(m, "the server could not draw this fight; join again", cfg_.copyStallKeepsSeats);
+    }
+
     Server::Slot *Server::donorSlot(Match &m, int donor)
     {
         if (donor == kRefereeDonor)
@@ -4417,7 +4443,7 @@ namespace wotm_net
                 log("lobby %s: the server's copy of the fight ended (exit status %s)", l.code.c_str(), how.c_str());
                 diagEvent(l, "event=sim_exit status=" + how);
                 l.match->copy.reset();
-                dropReferee(*l.match, "exited (exit status " + how + ")");
+                dropCopy(*l.match, "exited (exit status " + how + ")");
             }
         for (Lobby &l : lobbies_)   // ServerConfig::copyRestart: a copy that left starts again, from a member's state
             if (l.match && l.match->copyRestartDue)
@@ -4429,11 +4455,7 @@ namespace wotm_net
                     m.copyRestarts, kCopyRestarts);
                 diagEvent(l, "event=sim_restart restarts=" + std::to_string(m.copyRestarts));
                 if (!startCopy(l, m, true) && m.copyRestarting)   // (one that failed to start let them go already; this is any other way)
-                {
-                    m.copyRestarting = false, m.copyGoneAt = {};
-                    dropThinSpectators(m, "the server could not draw this fight; watch again");
-                    dropThinPlayers(m, "the server could not draw this fight; join again");
-                }
+                    copyNotComingBack(m);
             }
         for (auto it = retiring_.begin(); it != retiring_.end();)
         {

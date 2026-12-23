@@ -929,6 +929,10 @@ namespace wotm_net
         // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too
         // keepGames: the seats whose game runs (a stream-first joiner's, a demoted member's: Slot::promote) stay
         void dropThinPlayers(Match &m, const std::string &why, bool keepGames = false);
+        // the server's copy is out, the referee or one started mid-fight that has not refereed yet (Slot::lateCopy)
+        void dropCopy(Match &m, const std::string &why);
+        // ServerConfig::copyRestart: the copy started again cannot draw (it failed to start); its thin seats go as with no restart
+        void copyNotComingBack(Match &m);
         void refereeLate(Match &m, uint32_t frame);   // ServerConfig::copyStallKeepsSeats: the copy's hash is late
         // the thin spectators' and thin players' frames of the copy's drawing, a part at a time as each one's connection takes them
         void sendScenes(Match &m);
