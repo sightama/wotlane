@@ -14039,12 +14039,18 @@ namespace
         CHECK(copy->client.sceneSeats() == 0x4u && !ana->failed && !copy->failed);
     }
 
-    // the frame a thin joiner's inputs start at (its ThinStart), read once it has come: the server sends it right after the Start that
+    // where a thin joiner's inputs start (its ThinStart), read once it has come: the server sends it right after the Start that
     // waitStartedRunning sees, so a read at once may still find the match's start (its delay, 15 frames at most; these joiners come
-    // into fights past frame 100). 0 if it never comes
+    // into fights past frame 100). The client keeps no copy of the ThinStart frame, so this is its first missing frame, read once, the
+    // first time it is past the match's start: the ThinStart frame, or a frame or two after it when sealed inputs already came (they
+    // come at the seal's pace, and it is polled every 5 ms). It can be later than the ThinStart, never earlier. A ThinStart that never
+    // comes fails a check (and gives 0)
     uint32_t thinStartOf(MatchClient &c)
     {
-        return waitFor([&] { return c.firstMissing() > 30u; }, 5000) ? c.firstMissing() : 0u;
+        uint32_t seen = 0;
+        const bool came = waitFor([&] { return (seen = c.firstMissing()) > 30u; }, 5000);
+        CHECK(came);
+        return came ? seen : 0u;
     }
 
     // a thin player (docs/ONLINE.md "Thin players"): a member that runs no game. It takes a pad sample whenever one is due
@@ -15242,8 +15248,8 @@ namespace
         const uint32_t biaOut = maxDiagField(diag, "Bia", "out_pkts"), anaOut = maxDiagField(diag, "Ana", "out_pkts");
         std::printf("  %s: Bia's packets in a diag window at most %u in, %u out; Ana's %u in, %u out\n", ws ? "WebSocket" : "ENet", biaIn, biaOut, anaIn,
                     anaOut);
-        CHECK(anaIn > 0 && biaIn <= 2u * anaIn + 30u);
-        CHECK(anaOut > 0 && biaOut <= 2u * anaOut + 30u);
+        CHECK(anaIn > 0 && biaIn > 0 && biaIn <= 2u * anaIn + 30u);
+        CHECK(anaOut > 0 && biaOut > 0 && biaOut <= 2u * anaOut + 30u);
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
     TEST(catch_up_joiner_and_server_answer_no_packet_with_another_enet) { checkCatchUpPackets(false); }
