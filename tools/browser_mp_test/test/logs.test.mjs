@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  netStart, netStopped, hashes, compareHashes, gameFps, lastWaits, desyncs, padButtons, hasLine, serverLobbyLines, roundsEnded,
+  netStart, netStopped, hashes, compareHashes, gameFps, lastWaits, desyncs, padButtons, hasLine, serverLobbyLines, roundsEnded, seatKept,
 } from '../lib/logs.mjs';
 
 const log = [
@@ -179,4 +179,14 @@ test('unexpectedConsoleErrors with localSite also lets through what only tools/s
   const local = [notFound('/manifest.webmanifest'), notFound('/api/config'), lobby, lobby, otherLobby, missingScript, elsewhere];
   assert.deepEqual(unexpectedConsoleErrors(local, { localSite: 'http://127.0.0.1:8771/' }), [otherLobby, missingScript, elsewhere]);
   assert.equal(unexpectedConsoleErrors(local).length, local.length);   // on the live site every one of them is a problem
+});
+
+// dropin_live's verdict on whether the joiner kept its seat. Its page log starts over on a reload, so a joiner taken out and reloaded
+// before its takeover was even seen (2026-12-23: taken out 15 s after it took seat 5, reloaded, joined the next fight) must fail on
+// the reload counted from its join, not from the moment its takeover was seen
+test('seatKept: a joiner whose page loaded again at any time after its join did not keep its seat', () => {
+  assert.deepEqual(seatKept({ lost: null, loadsAtJoin: 1, loadsNow: 1 }), { kept: true, why: 'kept its seat' });
+  assert.deepEqual(seatKept({ lost: null, loadsAtJoin: 1, loadsNow: 2 }), { kept: false, why: 'its page loaded again after its join' });
+  assert.deepEqual(seatKept({ lost: '[net] stopped: taken out', loadsAtJoin: 1, loadsNow: 1 }), { kept: false, why: 'lost its seat: [net] stopped: taken out' });
+  assert.equal(seatKept({ lost: null, loadsAtJoin: 1, loadsNow: -1 }).kept, false);   // the count could not be read
 });

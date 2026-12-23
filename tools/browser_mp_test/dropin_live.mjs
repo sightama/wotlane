@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve } from 'node:path';
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
-import { dropInLost, dropInSeat, joinerChecked } from './lib/logs.mjs';
+import { dropInLost, dropInSeat, joinerChecked, seatKept } from './lib/logs.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
 const site = new URL(arg('--url', 'https://playwotm.com/'));
@@ -64,6 +64,7 @@ try {
   console.log(`members in the fight: ${pages.map((p) => p.name).join(', ')}; the joiner comes in ${joinAfter} s later`);
   await sleep(joinAfter * 1000);
   const joiner = await join(`J${tag}`, '1');
+  const loadsAtJoin = await loadsOf(joiner);   // a reload from here on, before or after its takeover, means it did not keep its seat
   const until = Date.now() + 240000;
   let text = '';
   while (Date.now() < until && !/\[net\] start/.test(text = await logOf(joiner))) await sleep(1000);
@@ -75,7 +76,6 @@ try {
   const { restored, seat, how } = dropInSeat(text);
   console.log(restored ? `J${tag} ${restored}` : `J${tag} never restored a state`);
   console.log(seat ? `J${tag} took its seat over (${how}): ${seat}` : `J${tag} never took its seat over`);
-  const loadsAtSeat = await loadsOf(joiner);
   // the server's own check of the joiner's state after its takeover (it compares the hashes from there on); only with --server-log
   let checked = true;
   if (serverLog) {
@@ -87,11 +87,11 @@ try {
   const texts = await Promise.all(pages.map((p) => logOf(p.page)));
   const desync = texts.some((t) => /state differs|desync/i.test(t));
   console.log(desync ? 'a page reported a desync' : 'no page reported a desync');
-  // the joiner kept its seat to the end: no stop, no return to the stream, no reload of its page since it was seated
+  // the joiner kept its seat to the end: no stop, no return to the stream, no reload of its page since it joined
   const lost = dropInLost(await logOf(joiner));
-  const reloaded = (await loadsOf(joiner)) !== loadsAtSeat;
-  console.log(lost ? `J${tag} lost its seat: ${lost}` : reloaded ? `J${tag}'s page loaded again after its seat` : `J${tag} kept its seat`);
-  ok = joined && !!restored && !!seat && checked && !desync && !lost && !reloaded;
+  const verdict = seatKept({ lost, loadsAtJoin, loadsNow: await loadsOf(joiner) });
+  console.log(`J${tag} ${verdict.why}`);
+  ok = joined && !!restored && !!seat && checked && !desync && verdict.kept;
   console.log(`names: M1-${tag} M2-${tag} J${tag} (the server's journal shows the same takeover as "J${tag} takes seat N over")`);
 } finally {
   // every page's log, pass or fail: a run that fails on a live site can't be run again the same way
