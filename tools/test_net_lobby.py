@@ -381,7 +381,9 @@ class BigMapRamTest(unittest.TestCase):
     def test_cli_without_ram_plays_the_stock_version(self):
         small = self.run_tool('--name', 'Bia')
         self.assertEqual(small.returncode, 0, small.stderr)
-        self.assertIn(',9', small.stdout)   # the big-map city, stage 9 (WOTM_MATCH ends with it)
+        match = [l for l in small.stdout.splitlines() if l.startswith('WOTM_MATCH=')]
+        self.assertEqual(len(match), 1, small.stdout)
+        self.assertTrue(match[0].endswith(',9'), match[0])   # the stage field: the big-map city, stage 9
         self.assertNotIn('WOTM_BIGMAP', small.stdout)
 
 

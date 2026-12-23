@@ -14240,7 +14240,9 @@ namespace
         LineSocket w;
         hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
         w.sendLine("WATCH WRLD Wes");
-        CHECK(readUntil(w, "") == "JOINED WRLD");   // a 64 MB watcher too
+        CHECK(readUntil(w, "") == "JOINED WRLD");   // a 64 MB watcher too, on the stock version
+        const auto watched = worldMatch(w);
+        CHECK(watched.at("stage") == "1" && !watched.count("bigmap") && watched.count("watch"));
     }
 
     // the copy plays the version the players' MATCH names: WOTM_BIGMAP=1 when it says bigmap=1 (the same configuration hash), and no
