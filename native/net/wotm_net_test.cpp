@@ -6550,6 +6550,67 @@ namespace
         CHECK(!server->open());
     }
 
+    // The pongs a WsLink counts for RttGate (pongs, lastPongSentUs: round trips) are its plain pings' alone; a pace ping's pong only
+    // tells SendLag the frame before it was read (#612, #624): neither kind takes the other's
+    TEST(ws_pace_pings_and_round_trip_pongs_do_not_count_each_other)
+    {
+        wotm_net::Listener listener;
+        const uint16_t port = freePort();
+        CHECK(listener.listen(port, "127.0.0.1"));
+        wotm_net::WsLink client;
+        std::unique_ptr<wotm_net::WsLink> server;
+        std::thread acceptThread([&] {
+            for (int i = 0; i < 200 && !server; ++i)
+            {
+                wotm_net::LineSocket s;
+                if (listener.accept(s))
+                {
+                    server = std::make_unique<wotm_net::WsLink>(std::move(s));
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            for (int i = 0; i < 200 && server && !server->ready(); ++i)
+            {
+                server->pump();
+                server->waitReadable(10);
+            }
+        });
+        std::string err;
+        CHECK(client.connect("ws://127.0.0.1:" + std::to_string(port) + "/match", 2000, err));
+        acceptThread.join();
+        CHECK(server && server->ready());
+        // both ends pumped (the client answers each ping) until every ping is answered and 100 ms more have passed
+        const auto settle = [&] {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            auto quietFrom = std::chrono::steady_clock::now();
+            while (std::chrono::steady_clock::now() < until)
+            {
+                CHECK(client.pump() && server->pump());
+                if (server->lateUs() > 0 || std::chrono::steady_clock::now() - quietFrom < std::chrono::milliseconds(100))
+                    server->waitReadable(5);
+                else
+                    break;
+            }
+        };
+
+        server->pacePing(), server->ping(), server->pacePing();
+        settle();
+        CHECK(server->pongs() == 1u && server->lastPongSentUs() > 0);   // the plain ping's pong alone, between two pace pings
+        CHECK(server->lateUs() == 0);                                   // and SendLag heard all three
+        const uint64_t roundTripPing = server->lastPongSentUs();
+
+        server->pacePing(), server->pacePing();
+        settle();
+        CHECK(server->pongs() == 1u && server->lastPongSentUs() == roundTripPing);   // pace pings alone: RttGate sees nothing new
+        CHECK(server->lateUs() == 0);
+
+        server->ping();
+        settle();
+        CHECK(server->pongs() == 2u && server->lastPongSentUs() > roundTripPing);   // the next plain ping counts, after the pace pings
+        CHECK(server->lateUs() == 0);
+    }
+
     // Issue #437: Server::refuse gracefully drains a refused WebSocket peer without TCP RST when the client has in-flight bytes
     // (such as a Pong), detaches the match slot immediately, and evicts a non-closing peer after wsCloseGraceMs.
     TEST(ws_refuse_drains_in_flight_pong_without_reset_and_frees_slot_immediately)
@@ -14687,7 +14748,8 @@ namespace
     // WOTM_THINLINK_FRAMES's recorded frames when given (synthetic ones otherwise), printed by loop and in 10 s stretches: on a link that
     // stays busy the base round trip must not climb (each loop's within 10 ms of the first's), nor the frames' age with it (each loop's
     // p95 within 12% of the first's plus 33 ms: the loops measured on the same frames, paced and not, rose at most 6% over the first,
-    // doubled for a loaded machine, and a p95 moves by whole frames, one every 33 ms)
+    // doubled for a loaded machine, and a p95 moves by whole frames, one every 33 ms), and under a limit of its own from the first loop
+    // on: 400 ms at 5 Mbit/s, 1400 ms at 2 Mbit/s
     TEST(thinlink_long_run_keeps_its_base)
     {
         const char *on = std::getenv("WOTM_THINLINK_LONG");
@@ -14695,7 +14757,7 @@ namespace
             return;
         const char *path = std::getenv("WOTM_THINLINK_FRAMES");
         const RecordedFrames rec = path && *path ? RecordedFrames(path, 600) : RecordedFrames::synthetic(300, 24 * 1024);
-        for (const auto &[kbit, rtt] : {std::pair{5000, 40}, std::pair{2000, 150}})
+        for (const auto &[kbit, rtt, mostAgeMs] : {std::tuple{5000, 40, 400.0}, std::tuple{2000, 150, 1400.0}})
         {
             std::fprintf(stderr, "  %d Mbit/s, %d ms, paced, 3 loops:\n", kbit / 1000, rtt);
             const LinkRow r = thinThroughLink(rec, kbit, rtt, 150, true, 10, 3);
@@ -14704,6 +14766,8 @@ namespace
                 CHECK(r.loopBaseMs[n] <= r.loopBaseMs.front() + 10);
             for (size_t n = 1; n < r.loopAgeP95.size(); ++n)
                 CHECK(r.loopAgeP95[n] <= 1.12 * r.loopAgeP95.front() + 33.0);
+            for (double p95 : r.loopAgeP95)
+                CHECK(p95 < mostAgeMs);
         }
     }
 
