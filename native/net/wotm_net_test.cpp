@@ -12519,6 +12519,26 @@ namespace
         CHECK(!ana->failed && !bia->failed && !cy->failed);
     }
 
+    // the same in a 2-player match, at 60 Hz: the delay is in frames of 16.7 ms (clock::adviseDelay), so the far friend's is higher still
+    // (at most clock::kMaxDelayFrames, 250 ms here) and the other's stays at its loopback path
+    TEST(private_clock_far_member_at_60_hz_raises_nobody_elses_delay)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        rs.server.setTestRtt(600, bia->client.localPlayer());
+        CHECK(waitFor([&] { return bia->client.delayTarget() >= 14u; }, 8000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 48.0 && fps < 72.0);   // 2 players: 60 Hz
+        CHECK(ana->client.delayTarget() <= 4u);
+        rs.server.setTestRtt(0);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed);
+    }
+
     // a friend whose game stops holds nobody back, and once it has been behind the server's frames for ServerConfig::clockLoadMs it is
     // taken out (no bot takes a private seat: it plays neutral) while the others play on at the server's pace
     TEST(private_clock_member_behind_is_taken_out_and_the_match_goes_on)
@@ -12532,7 +12552,10 @@ namespace
         auto ms = startPrivateMembers(cfg, {"Ana", "Bia", "Cy"}, lobby);
         WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
         CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
+        // stopped on a frame whose input presses something (a member presses frame & 0xFF; 0 would be neutral, like the drop's)
+        CHECK(waitFor([&] { const uint32_t b = bia->frame & 0xFFu; return b > 20u && b < 200u; }, 10000));
         bia->halt();
+        const uint32_t biaLast = bia->frame;
         const double fps = framesPerSecond(*ana, 1000);
         CHECK(fps > 24.0 && fps < 36.0);
         CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 6000));
@@ -12541,12 +12564,16 @@ namespace
         CHECK(waitFor([&] { return ana->frame > at + 30 && cy->frame > at + 30; }));
         const uint32_t f = std::min(ana->frame.load(), cy->frame.load()) - 10u;
         CHECK(ana->inputsOf(f) == cy->inputsOf(f));
+        const auto seats = ana->inputsOf(f), stopped = ana->inputsOf(biaLast + 20u);
+        const size_t biaSeat = static_cast<size_t>(bia->client.localPlayer());
+        CHECK(biaSeat < stopped.size() && stopped[biaSeat] != PadState{});   // while stopped its seat repeats its last input
+        CHECK(biaSeat < seats.size() && seats[biaSeat] == PadState{});   // taken out: its seat plays neutral, not that input or a bot's
         CHECK(ana->client.status() == MatchClient::Status::Running && cy->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !cy->failed);
     }
 
-    // a friend whose game stops for a stage reload mid-match (PLAY AGAIN, REBUILD LEVEL, the pause's RESTART: lockstep waited for it)
-    // keeps its seat for ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile
+    // a friend whose game stops for a stage reload mid-match (REBUILD LEVEL: lockstep waited for it) keeps its seat for
+    // ServerConfig::clockLoadMs, longer than the world's clockBehindMs, and catches up on the frames sealed meanwhile; the others play on
     TEST(private_clock_member_reloading_keeps_its_seat_for_the_load_allowance)
     {
         ServerConfig cfg = privateClockConfig(true);
@@ -12559,8 +12586,10 @@ namespace
         WorldMember *ana = ms[0].get(), *bia = ms[1].get(), *cy = ms[2].get();
         CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60 && cy->frame > 60; }, 10000));
         bia->halt();   // its game loads; its connection stays
+        const uint32_t anaAt = ana->frame, cyAt = cy->frame;
         std::this_thread::sleep_for(std::chrono::milliseconds(3500));
         CHECK(bia->client.status() == MatchClient::Status::Running);
+        CHECK(ana->frame > anaAt + 50u && cy->frame > cyAt + 50u);   // nobody waited for Bia (3.5 s is about 105 frames at 30 Hz)
         bia->stop = false;
         bia->pace = std::chrono::milliseconds(1);   // loaded: it runs the frames sealed meanwhile
         bia->play();
@@ -12570,6 +12599,34 @@ namespace
         const uint32_t f = std::min({ana->frame.load(), bia->frame.load(), cy->frame.load()}) - 10u;
         CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == cy->inputsOf(f));
         CHECK(!ana->failed && !bia->failed && !cy->failed);
+    }
+
+    // with the allowances the server runs with (clockBehindMs 5 s, clockLoadMs 20 s: out about 25 s into a stop), a friend in a 2-player
+    // match (60 Hz) whose game stops for 18 s keeps its seat and catches up on the 1,000 frames or so sealed meanwhile (the server keeps
+    // every input it has not acked); the other plays on
+    TEST(private_clock_member_at_60_hz_stopped_18_s_catches_up)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 120 && bia->frame > 120; }, 10000));
+        bia->halt();
+        const uint32_t anaAt = ana->frame;
+        std::this_thread::sleep_for(std::chrono::milliseconds(18000));
+        CHECK(ana->frame > anaAt + 500u);   // nobody waited for Bia (18 s is 1,080 frames at 60 Hz; a loaded machine runs fewer)
+        CHECK(bia->client.status() == MatchClient::Status::Running);
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(0);   // as fast as the frames come (a 1 ms sleep is a timer tick on Windows)
+        bia->play();
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 20000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
+        const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed);
     }
 
     // the world keeps its rule: a member whose game stops that long is taken out after clockBehindMs (a bot takes its seat)
