@@ -62,6 +62,8 @@
 #include <poll.h>
 #include <sys/file.h>
 #include <unistd.h>
+#else
+#include <windows.h>   // CreateFileW (claimPort)
 #endif
 
 namespace
@@ -2549,7 +2551,23 @@ namespace
         return true;
     }
 #else
-    bool claimPort(uint16_t) { return true; }
+    // the same claim on Windows: the block's file opened with no sharing, kept open until this process exits (the shards of one run
+    // and other agents' runs then never hand out the same port)
+    bool claimPort(uint16_t port)
+    {
+        static std::set<uint16_t> claimed;
+        if (claimed.count(port / kPortBlock))
+            return true;
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wotm_net_test_ports";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const HANDLE h = CreateFileW((dir / std::to_wstring(port / kPortBlock)).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+            return false;
+        claimed.insert(port / kPortBlock);   // the handle stays open: it is the claim
+        return true;
+    }
 #endif
 
     // a port free on TCP (0.0.0.0 and 127.0.0.1) and UDP (an earlier test process that is still shutting down may be holding its
@@ -17944,6 +17962,73 @@ namespace
         CHECK(log.find("ok      test_limit_hang_target") != std::string::npos && log.find("1 checks") == std::string::npos &&
               log.find("0 checks, 0 failure(s)") != std::string::npos);
     }
+
+    // ---- the run in shards (main: --shard K/N, tools/test_net.sh WOTM_NET_TEST_SHARDS) ----
+
+    // this program's test names as `args` list them (--list), one per line
+    std::vector<std::string> listedTests(const std::vector<std::string> &args, const std::string &tag, int *status = nullptr)
+    {
+        const fs::path dir = tempDir(tag);
+        wotm_net::ChildProcess c;
+        wotm_net::ChildProcess::Spec s;
+        s.program = g_selfPath;
+        s.args = args;
+        s.dir = dir.string();
+        s.log = (dir / "child.log").string();
+        std::string err;
+        CHECK(c.start(s, err));
+        if (!waitFor([&] { return !c.running(); }, 10000))
+            c.stop(500);
+        if (status)
+            *status = c.exitStatus();
+        std::vector<std::string> names;
+        std::istringstream in(readFile(dir / "child.log"));
+        for (std::string line; std::getline(in, line);)
+            if (!line.empty())
+                names.push_back(line);
+        std::error_code ec;
+        fs::remove_all(dir, ec);   // read: the folder goes
+        return names;
+    }
+
+    // over N shards of the real list, every test runs in exactly one shard, for N from 2 to 4
+    TEST(net_test_shards_list_every_test_exactly_once)
+    {
+        const std::vector<std::string> all = listedTests({"--list"}, "shardall");
+        CHECK(all.size() == tests().size());
+        for (int n = 2; n <= 4; ++n)
+        {
+            std::map<std::string, int> seen;
+            size_t total = 0;
+            for (int k = 1; k <= n; ++k)
+                for (const std::string &name : listedTests({"--list", "--shard", std::to_string(k) + "/" + std::to_string(n)}, "shard"))
+                    ++seen[name], ++total;
+            CHECK(total == all.size() && seen.size() == all.size());
+            for (const std::string &name : all)
+                CHECK(seen[name] == 1);
+        }
+    }
+
+    // a shard that is not K/N with 1 <= K <= N is refused (status 2), never read as "every test"
+    TEST(net_test_shards_refuse_a_bad_shard)
+    {
+        for (const char *bad : {"0/2", "3/2", "1/0", "2", "a/b", "1/2/3", "-1/2"})
+        {
+            int status = -1;
+            listedTests({"--list", "--shard", bad}, "shardbad", &status);
+            CHECK(status == 2);
+        }
+        int status = -1;
+        listedTests({"--list", "--shard"}, "shardbad", &status);   // no value
+        CHECK(status == 2);
+        // an option it does not know, --shard=1/2 included, is refused too: never read as a name filter that runs nothing and passes
+        for (const char *unknown : {"--shard=1/2", "--bogus"})
+        {
+            status = -1;
+            listedTests({unknown}, "shardbad", &status);
+            CHECK(status == 2);
+        }
+    }
 #endif
 
     TEST(repair_watch_tracks_new_repair_snapshot_ready_timeout_and_second_repair)
@@ -18105,17 +18190,62 @@ namespace
 }
 
 // wotm_net_test [part of a name]: runs every test, or only the ones whose name contains that text
+// --shard K/N: "K/N" with 1 <= K <= N, digits only; false for anything else
+static bool parseShard(const std::string &text, int &k, int &n)
+{
+    const size_t slash = text.find('/');
+    const auto digits = [](const std::string &d) { return !d.empty() && d.size() <= 4 && d.find_first_not_of("0123456789") == std::string::npos; };
+    if (slash == std::string::npos || !digits(text.substr(0, slash)) || !digits(text.substr(slash + 1)))
+        return false;
+    k = std::atoi(text.substr(0, slash).c_str()), n = std::atoi(text.substr(slash + 1).c_str());
+    return n >= 1 && k >= 1 && k <= n;
+}
+
+// Usage: wotm_net_test [--list] [--shard K/N] [<part of a test name>]. --shard K/N runs the tests whose place in the list (from 0) is
+// K - 1 modulo N, so N shards run every test exactly once (tools/test_net.sh runs them side by side); --list prints the names it would run
 int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // every line goes out immediately: a hung test shows where it stopped
-    const std::string only = argc > 1 ? argv[1] : "";
+    std::string only;
+    bool list = false;
+    int shardK = 1, shardN = 1;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string a = argv[i];
+        if (a == "--list")
+            list = true;
+        else if (a == "--shard")
+        {
+            if (i + 1 >= argc || !parseShard(argv[++i], shardK, shardN))
+            {
+                std::fprintf(stderr, "--shard takes K/N with 1 <= K <= N\n");
+                return 2;
+            }
+        }
+        else if (a.rfind("--", 0) == 0)
+        {
+            std::fprintf(stderr, "unknown option %s (usage: wotm_net_test [--list] [--shard K/N] [<part of a test name>])\n", a.c_str());
+            return 2;
+        }
+        else
+            only = a;
+    }
     g_selfPath = selfPath(argv[0]);
     const char *limitEnv = std::getenv("WOTM_NET_TEST_LIMIT_S");
     TestLimit limit(limitEnv && std::atoi(limitEnv) > 0 ? std::atoi(limitEnv) : 600);
+    size_t index = 0, ran = 0;
     for (const Test &t : tests())
     {
+        if (static_cast<int>(index++ % static_cast<size_t>(shardN)) != shardK - 1)
+            continue;
         if (!only.empty() && std::string(t.name).find(only) == std::string::npos)
             continue;
+        if (list)
+        {
+            std::printf("%s\n", t.name);
+            continue;
+        }
+        ++ran;
         const int before = g_failures;
         g_testName = t.name;
         TestLog::get().clear();
@@ -18134,6 +18264,9 @@ int main(int argc, char **argv)
             TestLog::get().print();
         std::printf("%s %s\n", g_failures == before ? "ok     " : "FAILED ", t.name);
     }
+    if (list)
+        return 0;
+    std::printf("%zu test(s) run\n", ran);   // tools/test_net.sh adds the shards' up against --list
     std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
