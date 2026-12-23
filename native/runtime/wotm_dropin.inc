@@ -68,7 +68,7 @@ namespace wotm_dropin
         std::shared_ptr<rb::Snapshot> state;
         double saveMs = 0.0;
     } g_kept;                                // with rollback: the asked frame's, until that frame is final
-    Saved g_pending;                         // a state to send, until every stream's samples are in and the encoder is free
+    Saved g_pending;                         // a state to send, until the encoder is free
     uint32_t g_lastAsk = wotm_net::MatchClient::kNoFrame;   // the ask g_kept is for
     clk::time_point g_restoredAt;
     clk::time_point g_firstFrameAt;
@@ -131,12 +131,12 @@ namespace wotm_dropin
         k.saveMs = ms(t0, clk::now());
     }
 
-    // a state the room wants: encoded and sent on another thread (one at a time) once every stream's samples are in, since a stream's
-    // hash is of all of them and every donor must send the same state. Checked at each boundary, never waited for: in the browser this
-    // is the main thread, which must not block on the sound engine's loader (nor on an encoder that would)
+    // a state the room wants: encoded and sent on another thread (one at a time). A sound stream travels as its place on the disc, never
+    // as its samples (wotm::dropin::encode), so the state does not wait for this PC's loads of them. Checked at each boundary, never
+    // waited for: in the browser this is the main thread, which must not block on an encoder
     void sendPending()
     {
-        if (!g_pending.state || g_encoder.busy || !wotmSoundStreamsLoaded())
+        if (!g_pending.state || g_encoder.busy)
             return;
         if (g_encoder.thread.joinable())
             g_encoder.thread.join();

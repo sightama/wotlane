@@ -21,6 +21,7 @@ using Blob = std::shared_ptr<const std::vector<uint8_t>>;
 struct Writer {
     std::vector<uint8_t> &out;
     std::vector<Blob> &blobs;
+    std::vector<uint8_t> *remade = nullptr;   // per blob: 1 when its piece makes it again itself (Snapshot::remade)
 
     void bytes(const void *p, size_t n) {
         const auto *b = static_cast<const uint8_t *>(p);
@@ -32,9 +33,12 @@ struct Writer {
         static_assert(std::is_scalar_v<T> || std::has_unique_object_representations_v<T>, "a saved struct must have no padding");
         bytes(&v, sizeof v);
     }
-    void blob(const Blob &b) {
+    // `remade`: the piece's load makes this blob again from the piece's own bytes when it comes without it (a stream it reads from the
+    // disc, named by its place there)
+    void blob(const Blob &b, bool remade = false) {
         pod(static_cast<uint32_t>(blobs.size()));
         blobs.push_back(b);
+        if (this->remade) this->remade->push_back(remade ? 1 : 0);
     }
 };
 
@@ -101,6 +105,9 @@ struct Snapshot {
     uint32_t frame = 0;
     std::vector<uint8_t> bytes;
     std::vector<Blob> blobs;
+    // per blob, 1 when its piece makes it again itself (Writer::blob): a drop-in state sends such a blob as neither bytes nor a place,
+    // and the joiner's piece gets it null
+    std::vector<uint8_t> remade;
     std::vector<size_t> ends;   // where each piece's bytes end
     // the paged memory's ranges, one after the other (the first range at offset 0), kept between saves: a save rewrites only the
     // pages written since this snapshot's last one
@@ -139,8 +146,9 @@ public:
         s.frame = frame;
         s.bytes.clear();
         s.blobs.clear();
+        s.remade.clear();
         s.ends.clear();
-        Writer w{s.bytes, s.blobs};
+        Writer w{s.bytes, s.blobs, &s.remade};
         for (const Piece &p : pieces_) {
             if (p.paged) savePaged(s);
             p.save(w);
