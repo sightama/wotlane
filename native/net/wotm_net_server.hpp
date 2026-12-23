@@ -13,6 +13,7 @@
 #include "wotm_net_proto.hpp"
 #include "wotm_net_scenezip.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_statepace.hpp"
 #include "wotm_net_visitors.hpp"
 #include "wotm_net_voice.hpp"
 #include "wotm_net_wslink.hpp"
@@ -368,7 +369,11 @@ namespace wotm_net
             bool joiner = false;
             Clock::time_point reservedAt{};
             uint32_t ownFrom = 0;            // the frame its own seat's inputs become its own (frames before it are sent to it: a joiner's)
-            uint32_t stateSent = 0;          // a joiner: bytes of the room's state sent to it (Match::Transfer)
+            uint32_t stateSent = 0;          // a joiner: bytes of the room's state sent to it (Match::Transfer; on a WebSocket, handed to statePacer)
+            // a joiner on a WebSocket: the state's parts go through this, paced by its acks of the sealed inputs sent after them, so those
+            // inputs and the server's pings never wait behind much of the state (#590); stateQueuedWhole: the last part is in it
+            StatePacer statePacer;
+            bool stateQueuedWhole = false;
             bool hasState = false;           // a joiner: the whole state was sent to it
             // a stream-first joiner (Conn::promote): seated as a thin player, its game takes the state all the same and catches up
             // hidden; its Promote makes the seat one that runs the game, a joiner again until its hashes match the room's (checkJoiner)

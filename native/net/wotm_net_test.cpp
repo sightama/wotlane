@@ -12776,6 +12776,83 @@ namespace
     TEST(donor_pacing_20mbit_rtt100) { donorThroughUplink("donorpace_20m_100", 20000, 100, 60000); }
     TEST(donor_pacing_20mbit_rtt200) { donorThroughUplink("donorpace_20m_200", 20000, 200, 60000); }
     TEST(donor_pacing_5mbit_rtt100) { donorThroughUplink("donorpace_5m_100", 5000, 100, 60000); }
+
+    // A joiner on a `kbit` download with a round trip of `rttMs` gets the fight's state (4 MiB from Ana) and the room's sealed inputs on one
+    // WebSocket: the worst wait between two of its input arrivals while the state comes, and its takeover's time from its start
+    struct JoinerLegResult
+    {
+        uint32_t inputGapMs = 0, takeoverMs = 0, rttHighMs = 0;
+        bool ok = false;
+    };
+    JoinerLegResult joinerLeg(const char *tag, int kbit, int rttMs)
+    {
+        const fs::path dir = tempDir(tag);
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        cfg.wsPort = freePort();
+        cfg.diagEveryMs = 250;
+        RunningServer rs(cfg);
+        LinkThrottle link(cfg.wsPort, 0, kbit, rttMs);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
+        WorldMember *ana = ms[0].get();
+        ana->state.assign(4u * 1024u * 1024u, 0);
+        for (size_t i = 0; i < ana->state.size(); ++i)
+            ana->state[i] = static_cast<uint8_t>(i * 2654435761u >> 24);
+        ana->play();
+        JoinerLegResult r;
+        if (!waitFor([&] { return ana->frame > 60; }, 10000))
+            return r;
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 10) == "JOINED WRLD");
+        auto cy = std::make_unique<WorldMember>();
+        cy->joiner = true;
+        ClientConfig cc = joinerConfig(cfg, worldMatch(c, worldMatchDue(cfg)));
+        cc.host = "ws://127.0.0.1:" + std::to_string(link.port) + "/match";
+        std::string err;
+        CHECK(cy->client.start(cc, err) && waitStartedRunning(cy->client, 5000));
+        cy->play();
+        // the joiner's input arrivals, timed here: its first frame missing moves each time sealed inputs arrive
+        const auto t0 = std::chrono::steady_clock::now();
+        auto last = t0;
+        uint32_t seen = cy->client.firstMissing();
+        while (cy->client.takeoverFrame() == MatchClient::kNoFrame && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60))
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (const uint32_t f = cy->client.firstMissing(); f != seen)
+            {
+                r.inputGapMs = std::max(r.inputGapMs, static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count()));
+                seen = f, last = now;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        r.takeoverMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));   // the diag window the transfer ended in is written
+        r.rttHighMs = maxDiagField(readDiagDir(dir / "diag"), "Cy", "rtt_high_ms");
+        r.ok = cy->client.takeoverFrame() != MatchClient::kNoFrame && ana->client.status() == MatchClient::Status::Running && !ana->failed &&
+               !cy->failed;
+        std::printf("  joiner pacing at %d kbit/s, %d ms round trip: worst wait between Cy's inputs %u ms, takeover %u ms after its start, worst round trip %u ms\n",
+                    kbit, rttMs, r.inputGapMs, r.takeoverMs, r.rttHighMs);
+        return r;
+    }
+
+    // A joiner downloading the fight's state keeps getting the room's sealed inputs: none waits behind more than about 50 ms of the state
+    // (#590, the joiner leg), and its join takes at most about 10% longer than with the state sent all at once (`joinBeforeMs`, measured
+    // on this machine, the slower of two runs: 2968 and 2883 ms at 0 ms, 2916 and 2906 at 40, 2946 and 2932 at 100, 3067 and 3062 at 200,
+    // and 8076 and 8075 at 5 Mbit/s and 100 ms). 4 MiB takes 1678 ms on 20 Mbit/s alone and 6711 ms on 5 Mbit/s
+    void checkJoinerLeg(const char *tag, int kbit, int rttMs, uint32_t joinBeforeMs)
+    {
+        const JoinerLegResult r = joinerLeg(tag, kbit, rttMs);
+        CHECK(r.ok);
+        CHECK(r.inputGapMs > 0u && r.inputGapMs <= 150u);   // a frame (33 ms) and about 50 ms of state, with room for a loaded machine
+        CHECK(r.takeoverMs <= joinBeforeMs * 11u / 10u);
+    }
+    TEST(clock_joiner_inputs_do_not_wait_behind_its_state) { checkJoinerLeg("joinerpacing", 20000, 0, 2968u); }
+    TEST(clock_joiner_inputs_do_not_wait_behind_its_state_at_40_ms) { checkJoinerLeg("joinerpacing40", 20000, 40, 2916u); }
+    TEST(clock_joiner_inputs_do_not_wait_behind_its_state_at_100_ms) { checkJoinerLeg("joinerpacing100", 20000, 100, 2946u); }
+    TEST(clock_joiner_inputs_do_not_wait_behind_its_state_at_200_ms) { checkJoinerLeg("joinerpacing200", 20000, 200, 3067u); }
+    TEST(clock_joiner_inputs_do_not_wait_behind_its_state_on_a_slow_link) { checkJoinerLeg("joinerpacing5", 5000, 100, 8076u); }
 #endif
 
     // a member sending the fight's state on a slow uplink sends no proposals while the state fills it (prod, 2026-12-15: a donor 7.9 s

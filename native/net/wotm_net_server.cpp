@@ -53,6 +53,18 @@ namespace wotm_net
                 s += (i ? sep : "") + v[i];
             return s;
         }
+
+        // the newest input frame of a receiver's per-player frames (what was sent to it, or what it has: Slot::sent, Slot::need), the
+        // mark its state's parts are paced by (StatePacer); a player it is not attached to yet (Server::kNoFrame) counts for none
+        constexpr uint32_t kNotAttached = 0xFFFFFFFFu;   // Server::kNoFrame (private to it)
+        uint32_t inputMark(const std::vector<uint32_t> &frames)
+        {
+            uint32_t mark = 0;
+            for (const uint32_t f : frames)
+                if (f != kNotAttached)
+                    mark = std::max(mark, f);
+            return mark;
+        }
     }
 
     namespace
@@ -1898,6 +1910,31 @@ namespace wotm_net
             // as fast as the receiver's connection takes it (no send waits on a peer: what the system can't take now waits in its link)
             if (s->repairing && s->loadBy == Clock::time_point{})   // the state is whole: it has repairLoadMs to take and load it (onRepaired)
                 s->repairFrame = t.frame, s->loadBy = Clock::now() + std::chrono::milliseconds(cfg_.repairLoadMs);
+            if (s->peer.ws)   // one ordered stream with its inputs: paced (statePacer); the rest as before
+            {
+                if (s->stateSent == 0)   // a new state for it: what an earlier one left goes, and its window starts small again
+                    s->statePacer.clear(), s->stateQueuedWhole = false;
+                while (s->stateSent < t.bytes.size() || (t.complete && !s->stateQueuedWhole))
+                {
+                    proto::SnapshotPart p;
+                    p.frame = t.frame, p.total = t.total, p.offset = s->stateSent;
+                    const size_t end = std::min(t.bytes.size(), static_cast<size_t>(s->stateSent) + proto::kSnapshotPartBytes);
+                    p.data.assign(t.bytes.begin() + s->stateSent, t.bytes.begin() + static_cast<std::ptrdiff_t>(end));
+                    s->statePacer.append(proto::encode(p));
+                    s->stateSent = static_cast<uint32_t>(end);
+                    s->stateQueuedWhole = t.complete && s->stateSent == t.total;
+                }
+                std::vector<uint8_t> part;
+                while (caughtUp(s->peer) && s->statePacer.next(inputMark(s->sent), Clock::now(), part))
+                    send(s->peer, proto::kControl, part, true);
+                if (!s->hasState && s->stateQueuedWhole && s->statePacer.done())
+                {
+                    s->hasState = true;
+                    s->stateTrusted = t.trusted;   // the state it loads, and only that one, says whether a copy started mid-fight may referee
+                }
+                left = left || !s->hasState;
+                continue;
+            }
             while ((s->stateSent < t.bytes.size() || (t.complete && !s->hasState)) && caughtUp(s->peer))
             {
                 proto::SnapshotPart p;
@@ -4569,6 +4606,7 @@ namespace wotm_net
                     return;
                 for (size_t q = 0; q < in.acks.size() && q < r->need.size(); ++q)
                     r->need[q] = std::max(r->need[q], in.acks[q]);
+                r->statePacer.confirm(inputMark(r->need), Clock::now());
                 r->lastInput = Clock::now();
                 r->dirty = true;   // ack again (the packet may be a resend because the ack was lost)
             }
@@ -4703,6 +4741,7 @@ namespace wotm_net
                 s.sceneHeld = false;
             for (size_t q = 0; q < in.acks.size() && q < s.need.size(); ++q)
                 s.need[q] = std::max(s.need[q], in.acks[q]);
+            s.statePacer.confirm(inputMark(s.need), arrived);
             if (m->clock.on)   // a proposal: it waits for its frame's seal
             {
                 onProposals(*m, si, in.own);
@@ -5641,6 +5680,8 @@ namespace wotm_net
         send(s.peer, proto::kInputs, proto::encode(out), false);
         s.lastAckOwn = out.ackOwn;
         s.lastSend = Clock::now();
+        if (s.peer.ws)   // its state's pacer times the inputs carrying frames it was not sent before (StatePacer::inputSent ignores the rest)
+            s.statePacer.inputSent(inputMark(s.sent), s.lastSend);
         s.dirty = false;
     }
 

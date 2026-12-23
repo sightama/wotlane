@@ -34,6 +34,7 @@ namespace wotm_net
             clear();
             parts_.assign(std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
         }
+        void append(std::vector<uint8_t> part) { parts_.push_back(std::move(part)); }
 
         // nothing to send (a new ask, whose state comes later, or a new match): the parts still waiting go
         void clear()
