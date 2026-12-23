@@ -94,16 +94,15 @@ try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
   const pw = await loadPlaywright();
   // a browser of its own for every player: pages that share a headless browser get throttled behind the newest one
-  const browserFor = async (engine) => {
-    const b = engine === 'firefox' ? await launchFirefox(pw, {})
-      : (await launchBrowsers(pw, { n: 1, browser: v.browser === 'firefox' ? 'chromium' : v.browser, unlockFrames: true }))[0];
+  const browserFor = async (kind) => {
+    const b = kind === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: kind, unlockFrames: true }))[0];
     browsers.push(b);
     return b;
   };
   const picks = ['3', '1', '2', '4'];
   // the members join together (their browsers first), so the fight starts with all of them rather than taking the late ones as joiners
   const memberBrowsers = [];
-  for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'));
+  for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(i >= members - firefoxMembers ? 'firefox' : v.browser));
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], i === 0 ? [...v['member-env'], ...v['first-member-env']] : v['member-env']))));
   // the fight starts on its own (--world-wait) and runs a while before the join
   const fight = Date.now() + 600000;
@@ -119,7 +118,8 @@ try {
   await sleep(joinAfter * 1000);
   const before = Object.fromEntries(players.map((p) => [p.name, reports(serverLog(), p.name).at(-1)]));
   const joinedAt = Date.now();
-  const joiner = await joinWorld(await browserFor(v.joiner), 'J1', '10', v['joiner-env']);
+  const joinerKind = v.joiner === 'firefox' ? 'firefox' : v.browser === 'firefox' ? 'chromium' : v.browser;
+  const joiner = await joinWorld(await browserFor(joinerKind), 'J1', '10', v['joiner-env']);
   const joinMatch = /lobby WRLD: J1 joins the fight in seat (\d+)/;
   const until = joinedAt + Number(v.timeout) * 1000;
   const takeover = /lobby WRLD: J1 takes seat (\d+) over from frame (\d+) \((\d+) ms after joining[^)]*\)/;
