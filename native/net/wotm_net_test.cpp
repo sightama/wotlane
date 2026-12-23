@@ -12438,61 +12438,11 @@ namespace
 
     using wotm_net::StatePacer;
 
-    // StatePacer: the window grows by the parts confirmed while the inputs cross as fast as the fastest one did (no queue), shrinks by
-    // a quarter when an input comes back slower than that by more than kQueueTarget (once per queue: inputs sent before the shrink
-    // neither shrink it again nor grow it), and never lets out more than it holds
-    TEST(state_pacer_grows_while_inputs_cross_without_queueing_and_shrinks_when_they_wait)
-    {
-        using C = StatePacer::Clock;
-        const size_t part = StatePacer::kPartBytes;
-        StatePacer p;
-        p.start(std::vector<std::vector<uint8_t>>(400, std::vector<uint8_t>(part)));
-        C::time_point t{};
-        std::vector<uint8_t> out;
-        uint32_t mark = 1;
-        auto sendAll = [&] {   // the window's parts, then an input that carries the marks after them
-            int n = 0;
-            while (p.next(mark, t, out))
-                ++n, ++mark;
-            p.inputSent(mark + 1, t);
-            ++mark;
-            return n;
-        };
-        CHECK(sendAll() == 2);   // the first window: two parts
-        CHECK(p.window() == StatePacer::kMinWindow);
-        t += std::chrono::milliseconds(20);
-        p.confirm(mark, t);   // the input crossed in 20 ms: the window grows by both parts
-        CHECK(p.window() == 4 * part);
-        CHECK(sendAll() == 4);
-        t += std::chrono::milliseconds(25);   // within kQueueTarget of the fastest crossing (20 ms)
-        p.confirm(mark, t);
-        CHECK(p.window() == 8 * part);
-        CHECK(sendAll() == 8);
-        // three more inputs behind the same parts, one a millisecond after the other (a game sends one a frame)
-        for (int k = 0; k < 3; ++k)
-        {
-            t += std::chrono::milliseconds(1);
-            p.inputSent(mark + 1, t);
-            ++mark;
-        }
-        const uint32_t third = mark - 1;   // the four inputs so far end at third - 2, third - 1, third and mark
-        t += std::chrono::milliseconds(200);   // about 180 ms slower than the fastest: they waited behind the state
-        p.confirm(third - 1, t);   // two slow inputs: the least of the last three is still a fast one, so no shrink, and no growth
-        CHECK(p.window() == 8 * part);
-        p.confirm(third, t);   // a third: all three of the last were slow, the queue's share is real
-        CHECK(p.window() == 6 * part);
-        t += std::chrono::milliseconds(5);
-        p.confirm(mark + 1, t);   // sent before the shrink: it waited behind the same bytes, so neither shrinks nor grows the window
-        CHECK(p.window() == 6 * part);
-        CHECK(sendAll() == 6);
-        CHECK(!p.next(mark, t, out));   // full: nothing more until a confirmation
-    }
-
     // a pacer whose parts are never confirmed (the game stopped sending inputs) still sends the state, a window per kStallAfter
     TEST(state_pacer_counts_unconfirmed_parts_as_arrived_after_a_stall)
     {
         StatePacer p;
-        p.start(std::vector<std::vector<uint8_t>>(5, std::vector<uint8_t>(StatePacer::kPartBytes)));
+        p.start(std::vector<std::vector<uint8_t>>(5, std::vector<uint8_t>((StatePacer::kMinWindow / 2))));
         StatePacer::Clock::time_point t{};
         std::vector<uint8_t> out;
         CHECK(p.next(1, t, out) && p.next(1, t, out) && !p.next(1, t, out));
@@ -12502,14 +12452,13 @@ namespace
         CHECK(p.next(1, t, out) && !p.next(1, t, out) && p.done());
     }
 
-    // a stall after the window grew starts it small again (nothing says the link took more), and clear() drops what still waits
     // an input timed is one that carries new marks: one whose marks are confirmed already (an ack-only packet sends no new own frame)
     // or no newer than one timed before (a resend) would be confirmed at once or by the earlier one's ack, and a crossing of 0 ms
     // would hold the window at its least on any link with a round trip past kQueueTarget (#600 review)
     TEST(state_pacer_times_only_inputs_with_new_marks)
     {
         using C = StatePacer::Clock;
-        const size_t part = StatePacer::kPartBytes;
+        const size_t part = (StatePacer::kMinWindow / 2);
         StatePacer p;
         p.start(std::vector<std::vector<uint8_t>>(400, std::vector<uint8_t>(part)));
         C::time_point t{};
@@ -12533,71 +12482,11 @@ namespace
         CHECK(p.window() == 8 * part);
     }
 
-    // a shrink judges only crossings that all came after it: the samples before it are dropped, so one input that caught a whole
-    // period of waiting for the other side's answer does not shrink the window again (#600 review)
-    TEST(state_pacer_shrinks_again_only_on_a_full_set_of_crossings_after_the_last_shrink)
-    {
-        using C = StatePacer::Clock;
-        const size_t part = StatePacer::kPartBytes;
-        StatePacer p;
-        p.start(std::vector<std::vector<uint8_t>>(400, std::vector<uint8_t>(part)));
-        C::time_point t{};
-        std::vector<uint8_t> out;
-        uint32_t mark = 1;
-        auto round = [&](int ms) {   // the window's parts, one input after them, and its confirmation `ms` later
-            while (p.next(mark, t, out))
-                ++mark;
-            p.inputSent(mark + 1, t);
-            ++mark;
-            t += std::chrono::milliseconds(ms);
-            p.confirm(mark, t);
-        };
-        round(20), round(20), round(20);   // the fastest is 20 ms; the window grows to 16 parts
-        CHECK(p.window() == 16 * part);
-        round(90);   // one slow crossing alone (it may be a period of waiting for the answer): the window still grows
-        CHECK(p.window() == 32 * part);
-        round(90);   // two slow in a row: no growth
-        CHECK(p.window() == 32 * part);
-        round(90);   // three slow in a row: a shrink by a quarter
-        CHECK(p.window() == 24 * part);
-        round(60);   // one slow crossing after the shrink: not three, no second shrink, and no growth
-        CHECK(p.window() == 24 * part);
-        round(20);   // fast again: it grows
-        CHECK(p.window() > 24 * part);
-    }
-
-    // the queue a shrink answered still drains after it, at the link's rate: inputs sent before it could have drained (the queue's
-    // share at the shrink, 70 ms here) come back slow for that reason and do not shrink the window again (#600, at real round trips the
-    // window fell 256, 192, 144, 108 KiB in a row); slow ones sent after it do
-    TEST(state_pacer_waits_for_the_shrunk_queue_to_drain_before_judging_again)
-    {
-        using C = StatePacer::Clock;
-        const size_t part = StatePacer::kPartBytes;
-        StatePacer p;
-        p.start(std::vector<std::vector<uint8_t>>(400, std::vector<uint8_t>(part)));
-        C::time_point t{};
-        std::vector<uint8_t> out;
-        uint32_t mark = 1;
-        auto round = [&](int ms) {
-            while (p.next(mark, t, out))
-                ++mark;
-            p.inputSent(mark + 1, t);
-            ++mark;
-            t += std::chrono::milliseconds(ms);
-            p.confirm(mark, t);
-        };
-        round(20), round(20), round(20), round(90), round(90), round(90);   // as above: 16 parts, 32, then a shrink to 24
-        CHECK(p.window() == 24 * part);
-        round(60), round(60), round(60);   // sent at 0, 60 and 120 ms after the shrink: only the last is past the drain (70 ms)
-        CHECK(p.window() == 24 * part);
-        round(60), round(60);   // three slow in a row past the drain: a real queue again, a shrink
-        CHECK(p.window() == 18 * part);
-    }
-
+    // a stall after the window grew starts it small again (nothing says the link took more), and clear() drops what still waits
     TEST(state_pacer_starts_small_again_after_a_stall_and_clear_drops_the_rest)
     {
         StatePacer p;
-        p.start(std::vector<std::vector<uint8_t>>(50, std::vector<uint8_t>(StatePacer::kPartBytes)));
+        p.start(std::vector<std::vector<uint8_t>>(50, std::vector<uint8_t>((StatePacer::kMinWindow / 2))));
         StatePacer::Clock::time_point t{};
         std::vector<uint8_t> out;
         uint32_t mark = 1;
@@ -12605,7 +12494,7 @@ namespace
             ++mark;
         t += std::chrono::milliseconds(10);
         p.confirm(mark, t);
-        CHECK(p.window() == 4 * StatePacer::kPartBytes);
+        CHECK(p.window() == 4 * (StatePacer::kMinWindow / 2));
         int sent = 0;
         while (p.next(mark, t, out))
             ++sent, ++mark;
@@ -12617,6 +12506,104 @@ namespace
         CHECK(sent == 2 && p.window() == StatePacer::kMinWindow);
         p.clear();
         CHECK(p.done() && !p.next(mark, t, out));
+    }
+
+    // A donor's link in 1 ms steps, for StatePacer alone: one bottleneck at `bytesPerSec` (first in, first out) then `oneWayMs` to the
+    // server; the game sends an input of 60 bytes each 33 ms frame (its marks: frame f is the input that ends at f + 1); the server
+    // seals every 33 ms and answers with the first frame it does not have, `oneWayMs` back. The state is 4 MiB in 8 KiB parts, each
+    // marked with the first frame not sent yet. Returns the seconds until the server holds all of it and the longest an input waited
+    // at the bottleneck behind what was sent before it
+    struct PaceSimResult
+    {
+        double seconds = 0;
+        int worstInputWaitMs = 0;
+    };
+    PaceSimResult simulatePacedLink(double bytesPerSec, int oneWayMs)
+    {
+        using C = StatePacer::Clock;
+        const size_t partBytes = 8u * 1024u, stateBytes = 4u * 1024u * 1024u;
+        const int frameMs = 33, sealPhaseMs = 16;   // the server seals halfway between two of the game's frames
+        StatePacer p;
+        p.start(std::vector<std::vector<uint8_t>>(stateBytes / partBytes, std::vector<uint8_t>(partBytes)));
+        struct Item
+        {
+            double left;
+            uint32_t frame;   // 0: a part of the state
+            int queuedAt;
+        };
+        std::deque<Item> bottleneck;
+        std::deque<std::pair<int, Item>> up;            // past the bottleneck, by arrival time
+        std::deque<std::pair<int, uint32_t>> down;      // the server's answers, by arrival time
+        uint32_t nextFrame = 1, serverHas = 1;          // the first frame not sent yet, and the first the server lacks
+        size_t serverBytes = 0;
+        PaceSimResult r;
+        std::vector<uint8_t> part;
+        for (int ms = 0; ms < 120000; ++ms)
+        {
+            const C::time_point now = C::time_point{} + std::chrono::milliseconds(ms);
+            for (; !down.empty() && down.front().first <= ms; down.pop_front())
+                p.confirm(down.front().second, now);
+            if (ms % frameMs == 0)
+            {
+                bottleneck.push_back({60.0, nextFrame, ms});
+                p.inputSent(nextFrame + 1, now);
+                ++nextFrame;
+            }
+            while (p.next(nextFrame, now, part))
+                bottleneck.push_back({static_cast<double>(part.size()), 0u, ms});
+            for (double budget = bytesPerSec / 1000.0; budget > 0.0 && !bottleneck.empty();)
+            {
+                Item &it = bottleneck.front();
+                const double take = std::min(budget, it.left);
+                it.left -= take, budget -= take;
+                if (it.left > 0.0)
+                    break;
+                if (it.frame != 0u)
+                    r.worstInputWaitMs = std::max(r.worstInputWaitMs, ms - it.queuedAt);
+                up.push_back({ms + oneWayMs, it});
+                bottleneck.pop_front();
+            }
+            for (; !up.empty() && up.front().first <= ms; up.pop_front())
+            {
+                const Item &it = up.front().second;
+                if (it.frame != 0u)
+                    serverHas = std::max(serverHas, it.frame + 1u);
+                else
+                    serverBytes += partBytes;
+            }
+            if (serverBytes >= stateBytes)
+            {
+                r.seconds = ms / 1000.0;
+                return r;
+            }
+            if (ms % frameMs == sealPhaseMs)   // the server seals a frame and answers
+                down.push_back({ms + oneWayMs, serverHas});
+        }
+        r.seconds = 1e9;
+        return r;
+    }
+
+    // the paced state fills the link and keeps the queue ahead of an input short, at every rate and round trip of the release table
+    // (#600): sent all at once, 4 MiB takes the link's own time plus one way, and an input waits behind all of it; paced, the join may
+    // take at most 10% more, plus the first round trips while the window grows (four), and no input waits more than kQueueTarget, one
+    // part at the link's rate and a frame's worth of slack
+    TEST(state_pacer_fills_a_simulated_link_with_a_short_queue)
+    {
+        struct Case
+        {
+            double bytesPerSec;
+            int oneWayMs;
+        };
+        for (const Case c : {Case{2.5e6, 0}, Case{2.5e6, 20}, Case{2.5e6, 50}, Case{2.5e6, 100}, Case{625e3, 50}})
+        {
+            const PaceSimResult r = simulatePacedLink(c.bytesPerSec, c.oneWayMs);
+            const double allAtOnce = 4.0 * 1024 * 1024 / c.bytesPerSec + c.oneWayMs / 1000.0;
+            const int partMs = static_cast<int>(8.0 * 1024 / c.bytesPerSec * 1000.0 + 0.5);
+            std::printf("  simulated %.0f kbit/s, round trip %d ms: %.2f s (all at once %.2f s), worst input wait %d ms\n",
+                        c.bytesPerSec * 8 / 1000, 2 * c.oneWayMs, r.seconds, allAtOnce, r.worstInputWaitMs);
+            CHECK(r.seconds <= allAtOnce * 1.1 + 4 * (2 * c.oneWayMs + 33) / 1000.0);
+            CHECK(r.worstInputWaitMs <= static_cast<int>(StatePacer::kQueueTarget.count()) + partMs + 33);
+        }
     }
 
 #ifndef _WIN32
@@ -12750,8 +12737,9 @@ namespace
     // A member that sends the fight's state over an uplink of `kbit` with a round trip of `rttMs` keeps sending its inputs: none waits
     // behind more than about 50 ms of the state (#590; a frame, 33 ms, comes on top, and a loaded machine needs room: 150 ms), and the
     // state arrives within `maxTransferMs` of the ask (each case: 10% over the time it took sent all at once, before the pacing). The
-    // state is 4 MiB (prod states are 1.4 to 7.6 MB, 4.5 MB median). Prints the pacer's window every 250 ms of the transfer, in KiB
-    void donorThroughUplink(const char *name, int kbit, int rttMs, uint32_t maxTransferMs)
+    // state is `stateBytes`, 4 MiB unless given (prod states are 1.4 to 7.6 MB, 4.5 MB median; about 1.2 MiB compressed). Prints the
+    // pacer's window every 250 ms of the transfer, in KiB
+    void donorThroughUplink(const char *name, int kbit, int rttMs, uint32_t maxTransferMs, size_t stateBytes = 4u * 1024u * 1024u)
     {
         const fs::path dir = tempDir(name);
         ServerConfig cfg = hostedCopyConfig(dir);
@@ -12765,7 +12753,7 @@ namespace
         auto ms = startWorldMembers(cfg, {"Ana"}, lines,
                                     [&](size_t, ClientConfig &c) { c.host = "ws://127.0.0.1:" + std::to_string(link.port) + "/match"; }, false);
         WorldMember *ana = ms[0].get();
-        ana->state.assign(4u * 1024u * 1024u, 0);
+        ana->state.assign(stateBytes, 0);
         for (size_t i = 0; i < ana->state.size(); ++i)
             ana->state[i] = static_cast<uint8_t>(i * 2654435761u >> 24);
         ana->play();
@@ -12791,9 +12779,9 @@ namespace
                     if (const size_t at = line.find(" ms="); at != std::string::npos)
                         transferMs = static_cast<uint32_t>(std::stoul(line.substr(at + 4)));
         }
-        std::printf("  %s: %d kbit/s, round trip %d ms: worst gap between Ana's inputs %u ms, 4 MiB from the ask in %u ms (the link "
+        std::printf("  %s: %d kbit/s, round trip %d ms: worst gap between Ana's inputs %u ms, %.1f MiB from the ask in %u ms (the link "
                     "alone: %u ms); window (KiB):%s\n",
-                    name, kbit, rttMs, gap, transferMs, static_cast<uint32_t>(4u * 1024u * 1024u * 8u / static_cast<uint32_t>(kbit)), windows.c_str());
+                    name, kbit, rttMs, gap, stateBytes / 1048576.0, transferMs, static_cast<uint32_t>(stateBytes * 8u / static_cast<uint32_t>(kbit)), windows.c_str());
         CHECK(gap > 0u && gap <= 150u);   // 0: no diag line named Ana's inputs
         CHECK(transferMs > 0u && transferMs <= maxTransferMs);
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !cy->failed);
@@ -12804,6 +12792,12 @@ namespace
     TEST(donor_pacing_20mbit_rtt100) { donorThroughUplink("donorpace_20m_100", 20000, 100, 60000); }
     TEST(donor_pacing_20mbit_rtt200) { donorThroughUplink("donorpace_20m_200", 20000, 200, 60000); }
     TEST(donor_pacing_5mbit_rtt100) { donorThroughUplink("donorpace_5m_100", 5000, 100, 60000); }
+    // the state compressed (zstd, about 1.2 MiB of the 4.7): the same five rows
+    TEST(donor_pacing_1m_20mbit_rtt0) { donorThroughUplink("donorpace1m_20m_0", 20000, 0, 60000, 1258291); }
+    TEST(donor_pacing_1m_20mbit_rtt40) { donorThroughUplink("donorpace1m_20m_40", 20000, 40, 60000, 1258291); }
+    TEST(donor_pacing_1m_20mbit_rtt100) { donorThroughUplink("donorpace1m_20m_100", 20000, 100, 60000, 1258291); }
+    TEST(donor_pacing_1m_20mbit_rtt200) { donorThroughUplink("donorpace1m_20m_200", 20000, 200, 60000, 1258291); }
+    TEST(donor_pacing_1m_5mbit_rtt100) { donorThroughUplink("donorpace1m_5m_100", 5000, 100, 60000, 1258291); }
 #endif
 
     // a member sending the fight's state on a slow uplink sends no proposals while the state fills it (prod, 2026-12-15: a donor 7.9 s
