@@ -7530,31 +7530,47 @@ namespace
         CHECK(!ws::playsBigMaps(64) && ws::playsBigMaps(128) && ws::playsBigMaps(256));
     }
 
-    TEST(bigmap_world_city_skips_a_big_map_nobody_can_play)
+    // the refusal names the stage; in the world it says the next fight plays the city's stock version for such a game
+    TEST(bigmap_refusal_says_what_comes_next)
     {
         namespace ws = wotm::worldstages;
-        const std::vector<std::string> list = {"9", "4", "1"}, big = {"4"};
-        CHECK(ws::playable(list, big, "9", false) == "9");   // no big map: as it is
-        CHECK(ws::playable(list, big, "4", false) == "1");   // the next in the rotation that is none
-        CHECK(ws::playable(list, big, "4", true) == "4");    // someone can play it
-        CHECK(ws::playable(list, {"9", "4", "1"}, "4", false) == "4");   // every city a big map: nothing better to pick
-        CHECK(ws::playable(list, {"1"}, "1", false, "9") == "4");   // after 1 comes 9, the city being left: the one after
-        CHECK(ws::playable({"9", "1"}, {"1"}, "1", false, "9") == "1");   // nothing else to move to: the winner stays
         CHECK(ws::bigMapRefusal("4", true).rfind("bigmap-ram ", 0) == 0);
+        CHECK(ws::bigMapRefusal("4", true).find("stock version") != std::string::npos);
+        CHECK(ws::bigMapRefusal("4", true).find("moves to another city") == std::string::npos);
         CHECK(ws::bigMapRefusal("4", false).find("stage 4") != std::string::npos);
     }
 
-    // a world that starts on a big-map city, and a 64 MB player (no ram= in its HELLO) joins: nobody there can play it, so the world
-    // moves to the next city that is none before its fight starts
-    TEST(bigmap_world_moves_off_a_big_map_city_for_a_64_mb_player)
+    // a world that starts on a big-map city, and a 64 MB player (no ram= in its HELLO) joins: the world stays on the city and its fight
+    // plays the city's stock version (no bigmap=1), which every game loads
+    TEST(bigmap_world_plays_the_stock_version_for_a_64_mb_player)
     {
         ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: starts on 9
         cfg.bigMapStages = "9";
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
-        CHECK(worldMatch(a).at("stage") == "4");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        const auto match = worldMatch(a);
+        CHECK(match.at("stage") == "9" && !match.count("bigmap"));
+    }
+
+    // a 128 MB and a 64 MB fighter in one fight on a big-map city: the fight plays the stock version for both, and its copy too (no
+    // WOTM_BIGMAP): one version for the whole fight
+    TEST(bigmap_world_fight_with_a_64_mb_fighter_plays_the_stock_version_everywhere)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";
+        cfg.bigMapStages = "1";
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket big, small;
+        CHECK(joinWorld(big, cfg.port, "Ana", 3, "b1", "thin=1 ram=128") == "JOINED WRLD");
+        CHECK(joinWorld(small, cfg.port, "Bia", 4) == "JOINED WRLD");
+        const Due due = worldMatchDue(cfg);
+        const auto bm = worldMatch(big, due), sm = worldMatch(small, due);
+        CHECK(bm.at("stage") == "1" && sm.at("stage") == "1" && !bm.count("bigmap") && !sm.count("bigmap"));
+        CHECK(!starts.wait().count("WOTM_BIGMAP"));
     }
 
     // a 128 MB game plays the big-map city; a 64 MB one that comes while it is there is refused, with the reason
@@ -7630,7 +7646,8 @@ namespace
     }
 
     // the rotation and the vote never land on a big-map city when nobody in the world can play it
-    TEST(bigmap_world_rotation_skips_a_big_map_city_nobody_can_play)
+    // the rotation keeps a big-map city when nobody in the world can play its big version: its fight plays the stock version
+    TEST(bigmap_world_rotation_keeps_a_big_map_city_nobody_can_play_big)
     {
         ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: 9 is followed by 4
         cfg.bigMapStages = "4";
@@ -7639,7 +7656,11 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(worldMatch(a).at("stage") == "9");
         const std::string ended = linesUntil(a, "LEFT WRLD");
-        CHECK(ended.find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
+        CHECK(ended.find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
+        const auto match = worldMatch(b);
+        CHECK(match.at("stage") == "4" && !match.count("bigmap"));
     }
 
     // a lobby: its owner can't pick a big-map stage while a member's game is 64 MB, and a 64 MB player can't join a lobby on one
@@ -7684,8 +7705,7 @@ namespace
         CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
     }
 
-    // a vote for a big-map city nobody in the world can play: the tally's next, the rotation's next and the city played are the same
-    // normal one
+    // a vote for a big-map city nobody in the world can play big: the tally, the rotation and the fight all go there, on its stock version
     TEST(bigmap_world_vote_for_a_big_map_announces_the_city_it_plays)
     {
         ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1
@@ -7698,11 +7718,12 @@ namespace
         CHECK(!linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=1 vote=1").empty());
         a.sendLine("VOTE 1");
         const std::string tally = linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=");
-        CHECK(tally.find("next=4") != std::string::npos && tally.find("next=1") == std::string::npos);
-        CHECK(linesUntil(a, "WORLD WRLD rotating stage=9").find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
+        CHECK(tally.find("next=1") != std::string::npos);
+        CHECK(linesUntil(a, "WORLD WRLD rotating stage=9").find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
         LineSocket b;
         CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
-        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=1 wins=0 mods=jump");
+        CHECK(!worldMatch(b).count("bigmap"));
     }
 
     // the big-map list is the world's: a lobby of its own always plays a city's stock version, so 64 MB and 128 MB games play it together
@@ -15423,7 +15444,8 @@ namespace
         const auto match = worldMatch(a);
         CHECK(match.at("bigmap") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("promote"));
     }
-    // ...and refused, with the big-map reason, when it would run its own game: it asked for no stream, or no copy can start to draw
+    // ...and refused a running big fight, with the big-map reason, when it would run its own game: it asked for no stream, or no copy
+    // can start to draw
     TEST(phone_that_would_run_its_own_game_is_refused_a_big_map)
     {
         CopyStarts starts;
@@ -15434,7 +15456,7 @@ namespace
         RunningServer rs(cfg);
         LineSocket keeper, a;
         CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");   // a computer that plays the big map holds the city
-        CHECK(readUntil(keeper, "SETTINGS").find("stage=1 ") != std::string::npos);
+        CHECK(worldMatch(keeper).at("bigmap") == "1");   // its fight runs, big
         const std::string noStream = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 ram=128");
         CHECK(noStream.rfind("ERROR bigmap-ram ", 0) == 0);
 
@@ -15448,13 +15470,13 @@ namespace
         RunningServer rh(hosted);
         LineSocket k2, b;
         CHECK(joinWorld(k2, hosted.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
-        CHECK(readUntil(k2, "SETTINGS").find("stage=1 ") != std::string::npos);
+        CHECK(worldMatch(k2).at("bigmap") == "1");
         const std::string noCopy = joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128");
         CHECK(noCopy.rfind("ERROR bigmap-ram ", 0) == 0);
     }
-    // a phone with no copy's stream to play a big map on does not count as one that plays it: the rotation skips the big-map city it is
-    // in the world for, and the list does not tell it the world's city is one
-    TEST(phone_without_the_stream_counts_as_no_one_that_plays_a_big_map)
+    // a phone with no copy's stream to play a big map on does not play the big version: the rotation keeps the big-map city and its
+    // fight plays the stock version, and the list does not tell it the world's city is one
+    TEST(phone_without_the_stream_plays_a_big_map_city_s_stock_version)
     {
         ServerConfig cfg = rotatingWorldConfig();   // 9, 4, 1: 9 is followed by 4; no copy, no stream
         cfg.bigMapStages = "4";
@@ -15462,7 +15484,7 @@ namespace
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 ram=128") == "JOINED WRLD");
         CHECK(worldMatch(a).at("stage") == "9");
-        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=1") != std::string::npos);
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
 
         ServerConfig listed = rotatingWorldConfig();   // starts on 9, a big map
         listed.port = static_cast<uint16_t>(cfg.port + 1);
@@ -15519,9 +15541,9 @@ namespace
         CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
     }
 #ifndef _WIN32
-    // a phone joined a waiting big-map city while a copy host was there, and the host left before the fight: the world moves to a city
-    // that is none rather than start the phone's own game on the big map
-    TEST(phone_whose_copy_host_left_before_the_fight_moves_the_world_off_the_big_map)
+    // a phone joined a waiting big-map city while a copy host was there, and the host left before the fight: the fight plays the city's
+    // stock version rather than start the phone's own game on the big map
+    TEST(phone_whose_copy_host_left_before_the_fight_plays_the_stock_version)
     {
         const fs::path dir = tempDir("bigmaphostleft");
         ServerConfig cfg = hostedCopyConfig(dir);
@@ -15537,7 +15559,8 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
         CHECK(readUntil(a, "SETTINGS").find("stage=1 ") != std::string::npos);   // on the stream it plays the big map
         host.s.close();
-        CHECK(worldMatch(a).at("stage") == "4");
+        const auto match = worldMatch(a);
+        CHECK(match.at("stage") == "1" && !match.count("bigmap"));
     }
 #endif
     // the one rule every big-map check asks (admission, watching, the world's city, a fight being made, a lobby's stage): a game that
@@ -15589,7 +15612,7 @@ namespace
     }
     // a fight on a big-map city about to start with a 30 Hz fighter it would not draw (the clock is off: a member's build does not know
     // it, so no seat is thin) moves to a city that is none; the refusal a 30 Hz device with 128 MB gets names the stream, not the RAM
-    TEST(phone_whose_fight_would_not_draw_it_moves_the_world_off_the_big_map)
+    TEST(phone_whose_fight_would_not_draw_it_plays_the_stock_version)
     {
         CopyStarts starts;
         ServerConfig cfg = thinPlayerConfig(starts);
@@ -15603,7 +15626,8 @@ namespace
         old.sendLine("JOIN WRLD Kai 2");
         CHECK(readUntil(old, "") == "JOINED WRLD");
         CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
-        CHECK(worldMatch(a).at("stage") == "4");
+        const auto match = worldMatch(a);
+        CHECK(match.at("stage") == "1" && !match.count("bigmap"));
 
         ServerConfig plain = rotatingWorldConfig();   // no stream at all: starts on 9, a big map, which a 128 MB computer holds
         plain.port = static_cast<uint16_t>(cfg.port + 1);
@@ -15612,6 +15636,7 @@ namespace
         RunningServer rp(plain);
         LineSocket k, b;
         CHECK(joinWorld(k, plain.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(k).at("bigmap") == "1");   // its fight runs, big
         const std::string refused = joinWorld(b, plain.port, "Bia", 4, "b1", "hz=30 ram=128");
         CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("server's stream") != std::string::npos &&
               refused.find("this one has") == std::string::npos);
