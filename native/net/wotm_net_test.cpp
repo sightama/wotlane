@@ -7655,16 +7655,19 @@ namespace
         ServerConfig cfg = rotatingWorldConfig();
         cfg.worldRotateMs = 60000;
         cfg.bigMapStages = "9";
-        cfg.maxPlayers = 2;
+        cfg.maxPlayers = 5;   // seat 5 is one a joiner could take, so the world is not busy for them
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(a).at("bigmap") == "1");   // her fight runs, big
         LineSocket bad;
         CHECK(joinWorld(bad, cfg.port, "Bad", 6).rfind("ERROR ", 0) == 0);   // the spider has no files on the disc
-        LineSocket b, c;
-        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");   // waits
-        CHECK(joinWorld(c, cfg.port, "Cai", 5).rfind("ERROR world-full ", 0) == 0);
+        LineSocket b, c, d, e, f;
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");   // 4 waiters and Ana: all 5 places
+        CHECK(joinWorld(c, cfg.port, "Cai", 5) == "JOINED WRLD");
+        CHECK(joinWorld(d, cfg.port, "Dan", 7) == "JOINED WRLD");
+        CHECK(joinWorld(e, cfg.port, "Eve", 8) == "JOINED WRLD");
+        CHECK(joinWorld(f, cfg.port, "Fay", 9).rfind("ERROR world-full ", 0) == 0);
     }
 
     // a lobby: its owner can't pick a big-map stage while a member's game is 64 MB, and a 64 MB player can't join a lobby on one
@@ -15789,7 +15792,8 @@ namespace
         x.sendLine("LEAVE");
         CHECK(readUntil(x, "LEFT") == "LEFT " + code);
         x.sendLine("JOIN WRLD Ana 3");
-        CHECK(readUntil(x, "").rfind("ERROR bigmap-ram ", 0) == 0);
+        CHECK(readUntil(x, "") == "JOINED WRLD");   // asked as a joiner: it can't play the big fight, so it waits
+        CHECK(readUntil(x, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
     }
 
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
