@@ -648,8 +648,9 @@ public:
         if (!parseStreamHeader(head.data(), hd)) return log("[snd] LSN %u is not .VPK/.VAG\n", lsn), 0u;
         std::lock_guard<std::mutex> g(m_);
         std::shared_ptr<StreamLoad> load;
+        const StreamName place{lsn, hd.start, hd.perCh, hd.inter, hd.nch};
         for (const auto &l : loads_)   // a stream started again while it loads (a frame run again by a rollback) shares the samples being loaded
-            if (l->lsn == lsn && l->perCh == hd.perCh && l->nch == hd.nch) load = l;
+            if (samePlace(l->place(), place)) load = l;
         if (!load) {
             load = std::make_shared<StreamLoad>();
             load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
@@ -671,6 +672,7 @@ public:
         }
         StreamData sd;
         sd.channels = hd.nch; sd.rate = hd.rate; sd.vol = hd.vol; sd.pan = hd.pan;
+        sd.name = {lsn, load->start, load->perCh, load->inter, load->nch};
         for (u32 c = 0; c < hd.nch; ++c) sd.data[c] = load->bytes[c];
         return startStream(sd, vol, pan, group);
     }
@@ -857,16 +859,29 @@ public:
     u32 peakSounds() const { return peakSounds_; }
     u32 peakVoices() const { return peakVoices_; }
 
-    template <class... A> static void log(const char *fmt, A... a) { std::fprintf(stderr, fmt, a...); }
+    // a line with no values is written as it is (not read as a format), one with values through printf's format
+    static void log(const char *text) { std::fputs(text, stderr); }
+    template <class A0, class... A> static void log(const char *fmt, A0 a0, A... a) { std::fprintf(stderr, fmt, a0, a...); }
 
 private:
     struct BankSlot { u32 handle = 0; u32 lsn = 0; std::shared_ptr<Bank> bank; bool game = false; };   // game: a mod bank (loadModBank)
     struct Retired { u32 handle; u32 lsn; u32 frame; std::shared_ptr<Bank> bank; };
     // A stream as the file lays it out: each channel's samples (shared; a snapshot keeps the same blob) and the header's volumes and rate
+    // Where a stream's samples are on the disc, as its header sector says (StreamHeader): what a load of them needs, so another PC can
+    // load them from this alone (a drop-in's joiner: the state names a stream instead of carrying its samples). lsn 0: none
+    struct StreamName {
+        u32 lsn = 0, start = 0, perCh = 0, inter = 0, nch = 0;
+    };
+    // A load is a stream's only when all five values of its place are the same (a state from another player may name the same lsn and
+    // sizes with another start or turn: that is other samples). The one test of it, wherever a load is looked up
+    static bool samePlace(const StreamName &a, const StreamName &b) {
+        return a.lsn == b.lsn && a.start == b.start && a.perCh == b.perCh && a.inter == b.inter && a.nch == b.nch;
+    }
     struct StreamData {
         std::array<rollback::Blob, 2> data;
         std::array<s32, 2> vol{{127, 127}}, pan{{0, 0}};
         u32 channels = 0, rate = 0;
+        StreamName name;
     };
     // What a stream's header sector says: `perCh` bytes of samples per channel, from byte `start` of the file, the channels taking turns
     // every `inter` bytes
@@ -879,6 +894,7 @@ private:
     // again (a replayed frame, the next round) finds its samples
     struct StreamLoad {
         u32 lsn = 0, start = 0, perCh = 0, inter = 0, nch = 0;
+        StreamName place() const { return {lsn, start, perCh, inter, nch}; }
         Reader read;
         std::array<std::shared_ptr<std::vector<u8>>, 2> bytes;
         std::array<std::atomic<u32>, 2> filled{};
@@ -892,6 +908,7 @@ private:
     // with the stage's own. Frame locked (online) that is kMusicLoadFrames game frames after it starts; not frame locked (single player, no
     // frame is counted) a delay from its start that the stage's last loads fit in. A desktop build reads at once, as does a voice, a short stream or music whose first read came at once (cached)
     static constexpr size_t kMusicBytes = 2u << 20;
+    static constexpr size_t kMaxNamedLoadBytes = 128u << 20;   // the most the new loads of one restored state may read from the disc in all
     static constexpr int kAtOnceMs = 100;   // a stream's first read faster than this was not a download
     static constexpr u32 kFadeSamples = 2400;   // 50 ms: the fade-in of music whose samples came late
     static constexpr u32 kMusicLoadFrames = 30;
@@ -1050,7 +1067,7 @@ private:
         for (int i = 0; i < ss.nChildren; ++i) destroySound(ss.child[size_t(i)]);
         const int nv = ss.kind == 2 ? ss.nch : ss.nVoices;
         for (int i = 0; i < nv; ++i) freeVoice(ss.voice[size_t(i)]);
-        if (ss.kind == 2) streamData_[size_t(2 * s)] = streamData_[size_t(2 * s + 1)] = nullptr;
+        if (ss.kind == 2) streamData_[size_t(2 * s)] = streamData_[size_t(2 * s + 1)] = nullptr, streamName_[size_t(s)] = StreamName{};
         ss = SoundState{};
     }
     // Destroys the sounds of a list of roots (the game's or the port's) that `gone` says, keeping the order of the rest
@@ -1379,8 +1396,23 @@ private:
         } else {
             return false;
         }
-        if (h.perCh == 0 || h.perCh > (64u << 20) / h.nch || h.start > (64u << 20)) return false;
-        return true;
+        return streamInRange(h.start, h.perCh, h.inter, h.nch);
+    }
+    // The values a stream's load works from, as a header may give them and as a restored state names them (StreamName: it may come from
+    // another player's machine): 1 or 2 channels, at most 64 MB of samples in all from within the file's first 64 MB, and channel
+    // turns of whole blocks (fillStream divides by them; their pair stays within 32 bits on every build)
+    // The sectors fillStream reads for a stream of that place (from the one holding byte `start` to the one holding its data region's
+    // last byte), and whether its last one is within 32 bits of sectors from its lsn. For a place streamInRange accepts
+    static uint64_t readSectors(const StreamName &n) {
+        const uint64_t pair = uint64_t(n.inter) * n.nch, turns = (uint64_t(n.perCh) + n.inter - 1) / n.inter;
+        const uint64_t total = (turns - 1) * pair + uint64_t(n.nch - 1) * n.inter + (uint64_t(n.perCh) - (turns - 1) * n.inter);
+        return (uint64_t(n.start) + total + 2047) / 2048 - n.start / 2048;
+    }
+    static bool placeOnDisc(const StreamName &n) { return uint64_t(n.lsn) + n.start / 2048 + readSectors(n) <= (uint64_t(1) << 32); }
+    static bool streamInRange(u32 start, u32 perCh, u32 inter, u32 nch) {
+        constexpr u32 kMax = 64u << 20;
+        if (nch < 1 || nch > 2 || perCh == 0 || perCh > kMax / nch || start > kMax) return false;
+        return inter != 0 && inter <= kMax / nch && (nch == 1 || inter % 16 == 0);
     }
     // The loader thread: one stream at a time, in runs of kLoadRunSectors, each run's bytes dealt to the channels and the filled marks
     // published after it. A read that fails leaves the rest of the stream silent (what was in plays on)
@@ -1449,6 +1481,7 @@ private:
         ss.vol = vol;
         ss.pan = pan;
         ss.nch = u8(sd.channels);
+        streamName_[size_t(s)] = sd.name;
         for (u32 c = 0; c < sd.channels; ++c) {
             const int vi = allocVoice();
             if (vi < 0) {
@@ -1528,9 +1561,13 @@ private:
             if (v.used && v.srcKind == 2) { v.src.h1 = v.src.h2 = 0; v.fifo.fill(0); }
         }
         w.bytes(saveBuf_.get(), sizeof st_);
+        // each stream: where it is on the disc, then its channels' samples, which a load of that place makes again (Writer::blob's remade)
         for (int s = 0; s < kMaxSounds; ++s)
-            if (st_.sounds[size_t(s)].kind == 2)
-                for (int c = 0; c < st_.sounds[size_t(s)].nch; ++c) w.blob(streamData_[size_t(2 * s + c)]);
+            if (st_.sounds[size_t(s)].kind == 2) {
+                const StreamName &n = streamName_[size_t(s)];
+                w.pod(n);
+                for (int c = 0; c < st_.sounds[size_t(s)].nch; ++c) w.blob(streamData_[size_t(2 * s + c)], n.lsn != 0);
+            }
     }
     void loadState(rollback::Reader &r);
     // A restored stream voice's decoder history and fifo (zeros in a snapshot): decoded again from the ring's history before the blocks
@@ -1574,6 +1611,7 @@ private:
     std::array<BankSlot, kBankSlots> slots_{};
     std::vector<Retired> retired_;
     std::array<rollback::Blob, 2 * kMaxSounds> streamData_{};   // the samples of stream sound s's channel c at 2 * s + c (a snapshot shares them)
+    std::array<StreamName, kMaxSounds> streamName_{};            // where stream sound s's samples are on the disc (a snapshot saves it)
     std::array<const u8 *, kMaxVoices> voiceData_{};            // where each used voice's samples are (found again after a restore)
     std::array<u16, kMaxVoices> fadeLeft_{};                    // a stream whose samples came late: output samples of fade-in still to run (not state: only what is heard)
     std::array<bool, kMaxVoices> noSamples_{};                  // a stream voice that has run past its samples' mark, silent: its first block to come fades in
@@ -1908,10 +1946,61 @@ inline void Engine::loadState(rollback::Reader &r) {
     EngineState *want = restoreBuf_.get();
     r.bytes(want, sizeof *want);
     std::array<rollback::Blob, 2 * kMaxSounds> blobs{};
+    std::array<StreamName, kMaxSounds> names{};
     for (int s = 0; s < kMaxSounds && r.ok; ++s)
-        if (want->sounds[size_t(s)].kind == 2 && want->sounds[size_t(s)].nch <= 2)
+        if (want->sounds[size_t(s)].kind == 2 && want->sounds[size_t(s)].nch <= 2) {
+            names[size_t(s)] = r.pod<StreamName>();
             for (int c = 0; c < want->sounds[size_t(s)].nch; ++c) blobs[size_t(2 * s + c)] = r.blob();
+        }
     if (!r.ok) return;
+    // Each stream's name is checked, whether its samples came or not (this PC saves it again, for the next joiner): one of the header's
+    // ranges, of the stream's channels and of its samples' size. A stream comes with the samples of all its channels or of none
+    std::vector<int> named;   // the streams that came without their samples (a drop-in state names them)
+    for (int s = 0; s < kMaxSounds; ++s) {
+        const SoundState &ss = want->sounds[size_t(s)];
+        if (ss.kind != 2 || ss.nch == 0 || ss.nch > 2) continue;
+        const StreamName &n = names[size_t(s)];
+        const bool given = blobs[size_t(2 * s)] != nullptr;
+        if (ss.nch == 2 && (blobs[size_t(2 * s + 1)] != nullptr) != given) { r.ok = false; return; }
+        if (n.lsn != 0 && (n.nch != ss.nch || !streamInRange(n.start, n.perCh, n.inter, n.nch) || !placeOnDisc(n))) { r.ok = false; return; }
+        if (given) {
+            for (u32 c = 0; c < ss.nch && n.lsn != 0; ++c)
+                if (blobs[size_t(2 * s + int(c))]->size() != n.perCh) { r.ok = false; return; }
+            continue;
+        }
+        if (n.lsn == 0) { r.ok = false; return; }
+        named.push_back(s);
+    }
+    // a named stream gets this PC's own load of that place: the one it has (a second restore, a rollback while it loads) or a new one,
+    // queued once the state is known good. Its values come with the state: nothing is read here, on the game's thread. The new loads'
+    // total is known, and held to kMaxNamedLoadBytes, before any of them is made
+    std::vector<StreamName> fresh;
+    uint64_t newBytes = 0;   // what the new loads will read from the disc (fillStream), never less than what they keep
+    for (int s : named) {
+        const StreamName &n = names[size_t(s)];
+        if (std::any_of(loads_.begin(), loads_.end(), [&](const auto &l) { return samePlace(l->place(), n); })) continue;
+        if (std::any_of(fresh.begin(), fresh.end(), [&](const StreamName &f) { return samePlace(f, n); })) continue;
+        newBytes += uint64_t(readSectors(n)) * 2048u;
+        if (newBytes > kMaxNamedLoadBytes) { r.ok = false; return; }
+        fresh.push_back(n);
+    }
+    std::vector<std::shared_ptr<StreamLoad>> newLoads;
+    for (const StreamName &n : fresh) {
+        auto load = std::make_shared<StreamLoad>();
+        load->lsn = n.lsn; load->start = n.start; load->perCh = n.perCh; load->inter = n.inter; load->nch = n.nch;
+        load->read = reader_;
+        for (u32 c = 0; c < n.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(n.perCh, u8(0));
+        newLoads.push_back(std::move(load));
+    }
+    for (int s : named) {
+        const StreamName &n = names[size_t(s)];
+        std::shared_ptr<StreamLoad> load;
+        for (const auto &l : loads_)
+            if (samePlace(l->place(), n)) load = l;
+        for (const auto &l : newLoads)
+            if (samePlace(l->place(), n)) load = l;
+        for (u32 c = 0; c < n.nch; ++c) blobs[size_t(2 * s + int(c))] = load->bytes[c];
+    }
     // the banks the snapshot had loaded: the ones loaded now, or the ones the game unloaded since
     std::array<std::shared_ptr<Bank>, kBankSlots> bankAt;
     std::array<u32, kBankSlots> handleAt{};
@@ -1950,6 +2039,17 @@ inline void Engine::loadState(rollback::Reader &r) {
     for (int s = 0; s < kMaxSounds; ++s) {
         streamData_[size_t(2 * s)] = std::move(blobs[size_t(2 * s)]);
         streamData_[size_t(2 * s + 1)] = std::move(blobs[size_t(2 * s + 1)]);
+        streamName_[size_t(s)] = names[size_t(s)];
+    }
+    for (auto &load : newLoads) {
+        while (loads_.size() >= kStreamLoads && loads_.back()->done) loads_.pop_back();   // the oldest finished ones make room
+        loads_.insert(loads_.begin(), load);
+        {
+            std::lock_guard<std::mutex> lg(loadM_);
+            loadQueue_.push_back(std::move(load));
+            if (!loadThread_.joinable()) loadThread_ = std::thread([this] { loaderMain(); });
+        }
+        loadCv_.notify_all();
     }
     for (int i = 0; i < kMaxVoices - kHostVoices; ++i) {   // the port's own voices keep their samples
         const VoiceState &v = st_.voices[size_t(i)];

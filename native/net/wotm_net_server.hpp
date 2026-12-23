@@ -8,6 +8,7 @@
 #include "wotm_monsters.hpp"
 #include "wotm_net_clock.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_rttgate.hpp"
 #include "wotm_net_pacewatch.hpp"
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
@@ -437,16 +438,19 @@ namespace wotm_net
             std::vector<uint32_t> sent;   // per player, the first frame not sent to this client yet
             uint32_t lastAckOwn = 0;
             proto::RttWindow rtt;            // recent round trips (sampled every paceMs)
+            RttGate rttGate;                 // which of them count after a state transfer on its connection (#590)
+            uint64_t pongsSeen = 0;          // its WebSocket's pongs the gate has been told of
             uint32_t advised = 0;            // the delay last sent to this player (Start or Pace)
             uint32_t path = 0;               // the delay its round trips call for, before the rollback cut (advised = path less the cut)
             uint32_t budget = 0;             // rollback: the frames this PC can run past its newest confirmed input (Window; 0: none)
             bool warmedUp = false;           // ServerConfig::clockOwnStart: its game played its own first second past the start (pace)
             Clock::time_point lastSend{};
             bool dirty = false;
-            // how this player's input packets arrived since the last diagnostics line (Server::diagTick)
+            // how this player's input packets arrived since the last diagnostics line (Server::diagTick), and how many the server sent it
             struct InputWindow
             {
-                uint32_t packets = 0, behindSamples = 0, behindMax = 0;
+                uint32_t packets = 0, behindSamples = 0, behindMax = 0, outPackets = 0;
+                uint32_t holdBehindMax = 0;   // the most frames the Holdback judged it behind by (holdbackTick)
                 double gapSumMs = 0, gapMaxMs = 0, behindSum = 0;
             } window;
             Clock::time_point lastInput{};
@@ -880,6 +884,7 @@ namespace wotm_net
         bool waitsBigMapFight(const Lobby &l, const Conn &c) const;
         int bigMapWaiters(const Lobby &l) const;   // how many members of `l` do
         static bool holdsPlace(const Slot &s);     // a live seat, or one reserved for a joiner: it holds one of the world's places
+        bool carriesTransfer(const Match &m, size_t slot) const;   // its connection carries the room's state now (either way)
         bool servesAtFight(const Match &m, const Slot &s) const;
         void askStateAtFight(Match &m);
         // a watcher more than watchBehindMs of frames behind the newest input (its acks) is dropped; the cache expires

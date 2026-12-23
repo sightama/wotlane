@@ -75,13 +75,20 @@ const children = [
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(webNew), '--site', newSite, '--data', v.data], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(webStale), '--site', staleSite, '--data', v.data], { stdio: ['ignore', log, log] }),
 ];
+for (const c of children) c.on('error', (e) => { c.spawnError = e.message; });   // a program that cannot start (a missing binary)
 const stop = () => children.forEach((c) => c.kill());
 process.on('exit', stop);
 for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.on(sig, () => { stop(); process.exit(code); });   // no orphans
 const serverLog = () => readFileSync(serverLogPath, 'utf8');
-// up within 20 s, or the run fails saying which: a web server answering `url`, or wotm_server alive and listening on its WebSocket port
-async function upOrFail(what, probe) {
-  for (let i = 0; i < 100; i++) { if (await probe().catch(() => false)) return; await sleep(200); }
+// up within 20 s, or the run fails saying which: a web server answering `url`, or wotm_server alive and listening on its WebSocket port;
+// one that could not start or already ended fails it at once
+async function upOrFail(what, child, probe) {
+  for (let i = 0; i < 100; i++) {
+    if (child.spawnError || child.exitCode !== null || child.signalCode !== null)
+      throw new Error(`${what} ${child.spawnError ? `could not start (${child.spawnError})` : 'ended'} (log: ${serverLogPath})`);
+    if (await probe().catch(() => false)) return;
+    await sleep(200);
+  }
   throw new Error(`${what} did not come up (log: ${serverLogPath})`);
 }
 const listening = (port) => new Promise((res) => { const c = connect(port, '127.0.0.1', () => { c.end(); res(true); }); c.on('error', () => res(false)); });
@@ -111,9 +118,9 @@ async function until(what, fn, ms) {
 
 const browsers = [];
 try {
-  await upOrFail('wotm_server', async () => children[0].exitCode === null && await listening(ws));
-  await upOrFail('the new site\'s web server', async () => (await fetch(`http://127.0.0.1:${webNew}/b/${page}/version.json`)).ok);
-  await upOrFail('the stale site\'s web server', async () => (await fetch(`http://127.0.0.1:${webStale}/b/${oldPage}/version.json`)).ok);
+  await upOrFail('wotm_server', children[0], () => listening(ws));
+  await upOrFail('the new site\'s web server', children[1], async () => (await fetch(`http://127.0.0.1:${webNew}/b/${page}/version.json`)).ok);
+  await upOrFail('the stale site\'s web server', children[2], async () => (await fetch(`http://127.0.0.1:${webStale}/b/${oldPage}/version.json`)).ok);
   const pw = await loadPlaywright();
   const browser = v.browser === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: 'chromium', unlockFrames: true }))[0];
   browsers.push(browser);
@@ -157,9 +164,11 @@ try {
   const once = (loads) => loads.length === 4 && loads[0] === '/' && loads[2] === '/' && loads[1] === `/b/${oldPage}/` && loads[3] === `/b/${oldPage}/`;
   await until('the refusal after the reload', async () => sam.loads.length >= 4 && /different version of the game/.test(await frontMsg(sam.page)), 60000);
   await sleep(5000);   // time for a second reload, which must not come
+  // the refusal's whole sentence, nothing in front of it (an update note left on would be a page that claims an update that did not come)
+  const samLine = (await frontMsg(sam.page)).trim();
   check('a server-first deploy: one reload, then the refusal\'s own sentence stays', once(sam.loads) &&
-    /The world runs a different version of the game\. Reload the page and try again\./.test(await frontMsg(sam.page)) &&
-    !/lobby WRLD: Sam joined/.test(serverLog()), `${sam.loads.join(' -> ')}: ${await frontMsg(sam.page)}`);
+    samLine === 'The world runs a different version of the game. Reload the page and try again.' &&
+    !/lobby WRLD: Sam joined/.test(serverLog()), `${sam.loads.join(' -> ')}: ${samLine}`);
 
   for (const [who, p] of [['Ola', ola], ['Wes', wes], ['Sam', sam]]) check(`${who}'s page threw nothing`, p.errors.length === 0, p.errors.join(' | '));
 } catch (e) {
