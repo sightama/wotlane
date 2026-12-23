@@ -37,6 +37,7 @@ const MESSAGES = [
   [/^watch-unsupported the server is not drawing/, 'The server isn\'t drawing this fight right now. Watch the next one.'],
   [/^past16 the server is not drawing/, 'The server isn\'t drawing this fight right now. Join the next fight.'],
   [/^past16 /, 'This fight has more monsters than this game can run. Join the next fight.'],
+  [/^step-switch /, 'This match slowed to 30 frames a second, and this version of the game can\'t follow it. Reload the page to get the current version, then join again.'],
   [/^watch-unsupported this fight has more monsters/, 'This fight has more monsters than this game can run. Watch the next one.'],
   [/^watch-unsupported/, 'This fight can\'t be watched while it runs. Watch the next one from its start.'],
   [/^watch-behind/, 'Your connection fell too far behind the fight. Watch again.'],

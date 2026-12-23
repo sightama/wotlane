@@ -162,6 +162,59 @@ namespace wotm_net::clock
         int floor_ = kNone;   // the least lag before the last change of delay, while the lag a kSpan ago is under it
     };
 
+    // Whether a member's game cannot hold the clock's frame rate (#124: the match then drops to 30 Hz), from its clock lag (the frames its
+    // game trails the sealed ones, as Pace gets it). The least lag of each kWindow is what the game keeps up with, a path's jitter left
+    // out; a game too slow for the rate has it rising window after window: kRises rises in a row, kRise frames or more in all. A hitch
+    // (a stage load, a page in the background) steps it up once and a stop adds nothing (no proposals); a game catching up has it falling
+    class RateWatch
+    {
+    public:
+        using Clock = std::chrono::steady_clock;
+        static constexpr std::chrono::milliseconds kWindow{1000};
+        static constexpr int kRises = 5, kRise = 15;
+
+        void add(Clock::time_point at, int lag)
+        {
+            if (started_ && at - lastAt_ >= kWindow)   // a stop (nothing proposed for a window or more): the rises before it end
+                restart();
+            lastAt_ = at;
+            if (!started_)
+            {
+                started_ = true, windowAt_ = at, windowLeast_ = lag;
+                return;
+            }
+            if (at - windowAt_ < kWindow)
+            {
+                windowLeast_ = std::min(windowLeast_, lag);
+                return;
+            }
+            close(windowLeast_);
+            windowAt_ = at, windowLeast_ = lag;
+        }
+
+        // the member's delay changed: its lag reads off by the change, so the rises count again from the next window
+        void restart() { started_ = false, rises_ = 0, runFrom_ = last_ = kNone; }
+
+        bool fallingBehind() const { return rises_ >= kRises && last_ - runFrom_ >= kRise; }
+
+    private:
+        static constexpr int kNone = std::numeric_limits<int>::max();
+
+        void close(int least)
+        {
+            if (last_ != kNone && least > last_)
+                ++rises_;
+            else
+                rises_ = 0, runFrom_ = least;
+            last_ = least;
+        }
+
+        bool started_ = false;
+        Clock::time_point windowAt_{}, lastAt_{};   // the window's start, and the newest lag added
+        int windowLeast_ = 0, rises_ = 0;
+        int runFrom_ = kNone, last_ = kNone;   // the least lag the rising run started from, and the last window's
+    };
+
     // The delay (frames) to advise a member from its own figures only: its round trip (the level RttWindow gives) and its rollback window.
     // A member without rollback runs frame G once the sealed G came back and samples its input at G's end, a frame later, for G + delay:
     // that proposal reaches the server in time when the delay covers that frame and the round trip. A window of W lets it run W frames
