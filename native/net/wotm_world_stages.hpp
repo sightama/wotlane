@@ -141,7 +141,7 @@ inline bool playsBigMaps(int ramMb) { return ramMb >= kBigMapRamMb; }
 
 // Whether a client plays a big map where it is, or asks to be: a game that loads one (playsBigMaps), and for a 30 Hz device (a phone, or
 // a computer measured slow) only where the server's copy draws it on its stream, since its own game can't keep a big map's pace. The
-// server gathers the facts in one place (Server::bigMapFacts) and every big-map check asks bigMapPlay
+// server asks it as one of three questions (Server::bigMapNextFight, bigMapJoinFight, bigMapHeldSeat), each gathering these facts
 enum class BigMapPlay { plays, noRam, noStream };
 enum class BigMapFight { none, making, running };   // the lobby's fight: none yet, being made (its seats set, its copy to start), running
 struct BigMapFacts

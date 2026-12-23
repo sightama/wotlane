@@ -56,10 +56,10 @@ for (const view of VIEWS.filter((v) => o.only.includes(v.name))) {
   mkdirSync(dir, { recursive: true });
   rmSync(json, { force: true }); // a run that dies before writing its result must not be judged on an earlier run's
   console.log(`${view.name}: ${view.what} ...`);
-  const run = spawnSync('node', [join(REPO, 'tools/browser_mp_test/bigmap_join.mjs'), '--mods', o.mods, '--join', 'stream', ...view.args,
+  const run = spawnSync(process.execPath, [join(REPO, 'tools/browser_mp_test/bigmap_join.mjs'), '--mods', o.mods, '--join', 'stream', ...view.args,
     '--seconds', String(o.seconds), '--out', dir, '--json', json, ...(o.site ? ['--site', o.site] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   let r;
-  try { r = JSON.parse(readFileSync(json, 'utf8')); } catch { r = { error: `bigmap_join.mjs exited ${run.status} with no result: ${(run.stderr || run.stdout).trim().split('\n').slice(-2).join(' | ')}` }; }
+  try { r = JSON.parse(readFileSync(json, 'utf8')); } catch { r = { error: `bigmap_join.mjs exited ${run.status} with no result: ${(run.stderr || run.stdout || run.error?.message || '').trim().split('\n').slice(-2).join(' | ')}` }; }
   rows.push({ view, r, ...judgeJoin(view.expect, r) });
 }
 
