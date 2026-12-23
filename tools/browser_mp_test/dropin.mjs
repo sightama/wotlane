@@ -11,7 +11,7 @@ import { envInit } from './lib/player.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
   --members N          players in the world before the join (1 to 4: the joiner takes a bot's seat among 5 to the world's seats; default 2)
-  --firefox K          the last K members in Firefox (the rest in --browser)    --joiner chromium|firefox (default firefox)
+  --firefox K          the last K members in Firefox (the rest in --browser)    --joiner chromium|firefox (default firefox; chromium: --browser's, or Playwright's Chromium when --browser is firefox)
   --browser B          the other members' browser: firefox (Playwright's, on the GPU; default), chromium (Playwright's, software GL,
                        which renders 8 monsters too slowly to keep a fight at 30 frames a second), or chrome or brave (WOTM_LANE_AWAY=1)
   --join-after S       seconds of fight before the joiner joins (default 20)    --run-after S  seconds played after its takeover (default 40)
@@ -95,7 +95,8 @@ try {
   const pw = await loadPlaywright();
   // a browser of its own for every player: pages that share a headless browser get throttled behind the newest one
   const browserFor = async (engine) => {
-    const b = engine === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: v.browser, unlockFrames: true }))[0];
+    const b = engine === 'firefox' ? await launchFirefox(pw, {})
+      : (await launchBrowsers(pw, { n: 1, browser: v.browser === 'firefox' ? 'chromium' : v.browser, unlockFrames: true }))[0];
     browsers.push(b);
     return b;
   };
