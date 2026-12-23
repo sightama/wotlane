@@ -9,6 +9,7 @@
 #include "wotm_net_scenezip.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_judging.hpp"
+#include "wotm_net_rttgate.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
 #include "wotm_net_pacewatch.hpp"
@@ -879,6 +880,73 @@ namespace
 
     // a member on a longer path to the server trails by its extra one-way time in frames even on a healthy device: that much is not
     // counted against it (so a whole match slowed by something else doesn't name the highest ping)
+    // The round trips the delay advice takes from a WebSocket that carried a state transfer (#590): none from when it carries part of
+    // one; the first pong of a ping sent after the last part moves the end to when it came back, and the next pong of a ping sent after
+    // that opens the gate; then every one. Never carried: every one
+    TEST(rtt_gate_counts_after_two_pongs_of_pings_sent_after_the_transfer)
+    {
+        wotm_net::RttGate g;
+        CHECK(g.counts());
+        g.pong(0, 10);
+        CHECK(g.counts());
+        g.carried(100);
+        g.carried(400);       // the last part
+        CHECK(!g.counts());
+        g.pong(300, 9313);    // its ping waited behind our bytes: ours, however late it comes back
+        CHECK(!g.counts());
+        g.pong(450, 500);     // the first sent after the end: the end moves to 500
+        CHECK(!g.counts());
+        g.pong(550, 600);     // sent after the first came back
+        CHECK(g.counts());
+        g.carried(700);       // a second transfer: none again
+        CHECK(!g.counts());
+        g.pong(650, 720);
+        CHECK(!g.counts());
+    }
+
+    // #612 review, finding 1: a link at 1 ms whose pings sent during the transfer are stuck behind our bytes gives no pong for seconds;
+    // nothing opens the gate meanwhile, and the stuck ping's pong (9013 ms) does not count when it comes back
+    TEST(rtt_gate_a_standing_reading_does_not_open_it_while_a_ping_is_stuck)
+    {
+        wotm_net::RttGate g;
+        g.pong(0, 1);
+        g.carried(100);
+        g.carried(400);
+        CHECK(!g.counts());   // 1 s, 9 s later: no pong, still closed
+        g.pong(300, 9313);    // the stuck ping
+        CHECK(!g.counts());
+    }
+
+    // #612 review round 2: the server pings every 100 ms, so after the last part several pings wait behind the tail of our bytes and
+    // come back together, all sent after the end. Only the first of them counts as fresh, and it moves the end to when it came back:
+    // the others left before that and stay out; a ping sent after it (the tail drained) opens the gate
+    TEST(rtt_gate_pings_queued_behind_the_tail_do_not_open_it)
+    {
+        wotm_net::RttGate g;
+        g.carried(1000);
+        g.pong(1100, 3000);
+        g.pong(1200, 3000);
+        g.pong(1300, 3010);
+        CHECK(!g.counts());
+        g.pong(3100, 3150);
+        CHECK(g.counts());
+    }
+
+    // a link that is truly slow is not hidden: the gate never looks at the value, so once a ping sent after the first fresh pong came
+    // back comes back too, however long it took, the gate opens, and every one after counts
+    TEST(rtt_gate_does_not_hide_a_link_that_is_truly_slow)
+    {
+        wotm_net::RttGate g;
+        g.carried(1000);
+        g.pong(1100, 2000);   // sent after the end, back 900 ms later: the end moves to 2000
+        g.pong(1200, 2100);   // sent before that: out
+        CHECK(!g.counts());
+        g.pong(2100, 3000);   // sent after it, 900 ms again
+        CHECK(g.counts());
+        g.pong(2200, 3100);
+        CHECK(g.counts());
+    }
+
     TEST(holdback_latency_frames_are_the_extra_one_way_time)
     {
         CHECK(wotm_net::Holdback::latencyFrames(100, 20, 1000.0 / 30) == 1u);   // 40 ms more one way at 33 ms frames
@@ -904,14 +972,15 @@ namespace
         CHECK(!j.holdback[1].active && !j.pace[1].active && j.holdback[1].behind == 0u && j.pace[1].behind == 0u);
     }
 
-    // nor does a joiner's round trip or delay change what the members' longer paths explain: a near joiner on a long delay would otherwise
-    // excuse a member's trail by the difference between its delay and the joiner's, so a member that holds the match back would go unnamed
+    // nor does a joiner's round trip or delay change what the members' longer paths explain: a joiner nearer the server would otherwise
+    // excuse a member's trail by the difference between its round trip and the joiner's, and one on a long delay by the difference
+    // between the delays, so a member that holds the match back would go unnamed
     TEST(judged_seats_leave_out_a_joiner_catching_up_from_the_paths)
     {
         using wotm_net::JudgedSeat;
         const std::vector<JudgedSeat> seats = {
-            {false, true, false, false, 100, 101, 20, 20, 4, 0},    // Ana, at the lead
-            {false, true, false, false, 96, 97, 20, 20, 4, 0},      // Bia, 4 frames behind on the same path and delay
+            {false, true, false, false, 100, 101, 160, 160, 4, 0},  // Ana, at the lead
+            {false, true, false, false, 96, 97, 160, 160, 4, 0},    // Bia, 4 frames behind on the same path and delay
             {false, true, true, false, 60, 500, 0, 0, 10, 0},       // the joiner catching up: nearer the server, on a longer delay
         };
         const wotm_net::SeatJudging j = wotm_net::judgeSeats(seats, 1000.0 / 30);
@@ -9160,15 +9229,17 @@ namespace
         std::this_thread::sleep_for(std::chrono::seconds(6));
         rs.server.setTestRtt(0);
         CHECK(!ana->failed && ana->client.status() == Status::Running);
-        int windows = 0, behind = 0;
+        // behind_max is sampleBehind's; hold_behind_max is what the Holdback itself judged her by (holdbackTick, judgeSeats)
+        int windows = 0, behind = 0, held = 0;
         std::istringstream diag(readDiagDir(dir));
         for (std::string line; std::getline(diag, line);)
             if (line.find(" player=Ana slot=") != std::string::npos && line.find(" behind_max=") != std::string::npos)
             {
                 ++windows;
                 behind += line.find(" behind_max=0 ") == std::string::npos;
+                held += line.find(" hold_behind_max=0 ") == std::string::npos;
             }
-        CHECK(windows >= 6 && behind == 0);
+        CHECK(windows >= 6 && behind == 0 && held == 0);
     }
 
     // a joiner's Window (a hostile one, or its own rollback) changes nothing for the fight's other joiners
@@ -9277,6 +9348,120 @@ namespace
         const double sendWaitMs = std::chrono::duration<double, std::milli>(LineSocket::kSendWait).count();
         CHECK(longest < sendWaitMs / 2.0);
         CHECK(!ana->failed);
+    }
+
+    // #590: a joiner's round trip while the room's state is on its way to it is our own transfer's, and its delay does not rise for it.
+    // The joiner reads nothing, so the 12 MB state stays on its way for the whole test; its round trip reads 5 s (setTestRtt). Without
+    // the gate (or with carriesTransfer never true) the advice raises its delay within a few seconds (event=delay player=Bia)
+    TEST(world_joiner_delay_does_not_rise_for_the_state_on_its_way)
+    {
+        const fs::path dir = tempDir("joinerrtt");
+        ServerConfig cfg = worldConfig();
+        cfg.wsPort = freePort();
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 500;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight, {}, 12u << 20);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        const auto mb = worldMatch(b);
+        wotm_net::WsLink w;   // connects and joins, then never reads
+        std::string err;
+        CHECK(w.connect(wsUrl(cfg, "/match"), 2000, err));
+        p::Join j;
+        j.token = mb.at("token"), j.buildId = "b1", j.configHash = "cfg", j.name = "Bia";
+        std::vector<uint8_t> packet{p::kControl};
+        const std::vector<uint8_t> body = p::encode(j);
+        packet.insert(packet.end(), body.begin(), body.end());
+        CHECK(w.sendPacket(packet));
+        // part of the state has gone out to Bia (her diag line's state_kb): from here her connection carries it. Before that her round
+        // trips are clean ones and count
+        const auto sentToBia = [&] {
+            std::istringstream lines(readDiagDir(dir));
+            for (std::string line; std::getline(lines, line);)
+                if (line.find(" player=Bia slot=") != std::string::npos && line.find(" state_kb=") != std::string::npos &&
+                    line.find(" state_kb=0") == std::string::npos)
+                    return true;
+            return false;
+        };
+        CHECK(waitFor(sentToBia, 15000));
+        rs.server.setTestRtt(5000, std::stoi(mb.at("you")));   // hers only: her delay also covers the path to Ana
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        rs.server.setTestRtt(0);
+        ana->halt();
+        const std::string diag = readDiagDir(dir);
+        CHECK(diag.find(" player=Bia slot=") != std::string::npos);   // its seat was in the match all along
+        int raised = 0;   // her delay moved to cover 5 s (15 frames at most; anything from 10 is that, not her path to Ana)
+        std::istringstream lines(diag);
+        for (std::string line; std::getline(lines, line);)
+            if (const size_t at = line.find("event=delay player=Bia "); at != std::string::npos)
+                if (const size_t to = line.find(" to=", at); to != std::string::npos && std::atoi(line.c_str() + to + 4) >= 10)
+                    ++raised;
+        CHECK(raised == 0);
+    }
+
+    // #590, the other side: a joiner whose WebSocket answers pings (it reads the state and every ping) gets the whole state, and after it
+    // the gate opens again and the delay advice takes its round trip. Its round trip reads 400 ms throughout (setTestRtt): the diag line
+    // shows it in rtt_level_ms once the state has gone. Without pongs reaching the gate (or a gate that never opens) it stays at 0
+    TEST(world_joiner_round_trip_counts_again_after_the_state)
+    {
+        const fs::path dir = tempDir("joinerrttback");
+        ServerConfig cfg = worldConfig();
+        cfg.wsPort = freePort();
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 500;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        const auto mb = worldMatch(b);
+        wotm_net::WsLink w;   // reads everything (the state, the inputs) and answers every ping
+        std::string err;
+        CHECK(w.connect(wsUrl(cfg, "/match"), 2000, err));
+        p::Join j;
+        j.token = mb.at("token"), j.buildId = "b1", j.configHash = "cfg", j.name = "Bia";
+        std::vector<uint8_t> packet{p::kControl};
+        const std::vector<uint8_t> body = p::encode(j);
+        packet.insert(packet.end(), body.begin(), body.end());
+        CHECK(w.sendPacket(packet));
+        std::atomic<bool> stop{false};
+        std::thread reader([&] {
+            std::vector<uint8_t> in;
+            while (!stop && w.pump())
+            {
+                while (w.nextPacket(in))
+                {
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        });
+        // her round trip reads 400 ms only once part of the state has gone out to her (her diag line's state_kb): before that her round
+        // trips count with no gate at all, so they would show it whatever the gate did after
+        const auto sentToBia = [&] {
+            std::istringstream lines(readDiagDir(dir));
+            for (std::string line; std::getline(lines, line);)
+                if (line.find(" player=Bia slot=") != std::string::npos && line.find(" state_kb=") != std::string::npos &&
+                    line.find(" state_kb=0") == std::string::npos)
+                    return true;
+            return false;
+        };
+        CHECK(waitFor(sentToBia, 15000));
+        rs.server.setTestRtt(400, std::stoi(mb.at("you")));
+        // the round trip the advice holds for her (diag rtt_level_ms) reaches it once the gate has opened again
+        const auto counted = [&] {
+            std::istringstream lines(readDiagDir(dir));
+            for (std::string line; std::getline(lines, line);)
+                if (const size_t at = line.find(" player=Bia slot="); at != std::string::npos)
+                    if (const size_t lv = line.find(" rtt_level_ms=", at); lv != std::string::npos && std::atoi(line.c_str() + lv + 14) >= 300)
+                        return true;
+            return false;
+        };
+        CHECK(waitFor(counted, 20000));
+        stop = true;
+        reader.join();
+        ana->halt();
     }
 
     // a joiner that gives up before its takeover (its device can't catch up) closes its match connection: it leaves the world's lobby
@@ -15815,8 +16000,9 @@ namespace
         std::unique_ptr<WorldMember> ana, copy;
         ThinPlayer tia;
         uint32_t seat = 0, takeover = MatchClient::kNoFrame;
-        // keepSeats: ServerConfig::copyStallKeepsSeats; lostMs: its copyLostMs (0: the default)
-        explicit StreamFirstJoin(bool keepSeats = false, int lostMs = 0) : cfg(configFor(starts, keepSeats, lostMs)), rs(cfg)
+        // keepSeats: ServerConfig::copyStallKeepsSeats; lostMs: its copyLostMs (0: the default); restart: ServerConfig::copyRestart
+        explicit StreamFirstJoin(bool keepSeats = false, int lostMs = 0, bool restart = false)
+            : cfg(configFor(starts, keepSeats, lostMs, restart)), rs(cfg)
         {
             ana = startWorldFight(cfg, a, fight);
             copy = playCopy(starts.wait());
@@ -15835,10 +16021,11 @@ namespace
         }
         // the first frame Tia's hashes check at, a few hash frames past the copy's (the room has not judged it yet)
         uint32_t ahead() const { return (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery; }
-        static ServerConfig configFor(CopyStarts &s, bool keepSeats, int lostMs)
+        static ServerConfig configFor(CopyStarts &s, bool keepSeats, int lostMs, bool restart)
         {
             ServerConfig c = thinPlayerConfig(s);
             c.copyStallKeepsSeats = keepSeats;
+            c.copyRestart = restart;
             if (lostMs > 0)
                 c.copyLostMs = lostMs;
             return c;
@@ -15903,11 +16090,16 @@ namespace
     }
 
     // when the copy leaves, a stream-first joiner (its game holds the state and catches up hidden) keeps its seat and runs the game once
-    // it says so (Promote), as it would with the copy; without ServerConfig::copyStallKeepsSeats it is taken out with the copy
-    bool streamFirstJoinerOutlivesTheCopy(bool keep)
+    // it says so (Promote), as it would with the copy; without ServerConfig::copyStallKeepsSeats it is taken out with the copy.
+    // `failedRestart`: ServerConfig::copyRestart is on and the copy started again fails to start
+    bool streamFirstJoinerOutlivesTheCopy(bool keep, bool failedRestart = false)
     {
-        StreamFirstJoin j(keep);
+        StreamFirstJoin j(keep, 0, failedRestart);
+        if (failedRestart)
+            j.starts.startable = false;
         j.copy->client.stop();   // the copy leaves (its process ended)
+        if (failedRestart)
+            CHECK(!j.starts.wait(2).empty());   // the server tried to start it again
         std::this_thread::sleep_for(std::chrono::milliseconds(2000));
         if (j.tia.client.status() != MatchClient::Status::Running)
             return false;
@@ -15929,6 +16121,13 @@ namespace
     TEST(copy_stall_off_stream_first_joiner_goes_with_the_copy)
     {
         CHECK(!streamFirstJoinerOutlivesTheCopy(false));
+    }
+
+    // a copy started again (ServerConfig::copyRestart) that fails to start leaves the seats as a copy that left with no restart does:
+    // with copyStallKeepsSeats the stream-first joiner keeps its seat and runs the game
+    TEST(copy_restart_that_fails_to_start_keeps_a_seat_whose_game_runs)
+    {
+        CHECK(streamFirstJoinerOutlivesTheCopy(true, true));
     }
 
     // a late copy donates nothing (its state is behind the room's): a joiner meanwhile gets the state from a member
@@ -16188,8 +16387,8 @@ namespace
     {
         ThinSeatsOnCopy f(true);
         CHECK(waitFor([&] { return f.copy->frame > 200; }, 20000));   // its drawing numbered well past where a new copy's starts
-        const uint32_t left = f.copy->frame;
         f.copyLeaves();
+        const uint32_t left = f.copy->frame;   // (once it stopped: whatever is drawn past it comes from the new copy)
         const auto env = f.starts.wait(2);
         CHECK(env.count("WOTM_NETJOIN") && env.at("WOTM_NETJOIN") == "1" && env.count("WOTM_THIN_STREAM"));
         CHECK(waitForDiag(f.dir, "event=sim_restart").find("restarts=1") != std::string::npos);
@@ -16261,9 +16460,13 @@ namespace
     TEST(copy_restart_second_copy_lost_before_it_referees_starts_a_third)
     {
         ThinSeatsOnCopy f(true);
-        const uint32_t left = f.copy->frame;
         f.copyLeaves();
-        auto second = playCopy(f.starts.wait(2), 0, "cfg", std::chrono::milliseconds(5), p::kWire, [](WorldMember &c) { c.noHashes = true; });
+        const uint32_t left = f.copy->frame;   // (once it stopped: whatever is drawn past it comes from the new copy)
+        const auto env2 = f.starts.wait(2);
+        CHECK(!env2.empty());   // the second copy started
+        if (env2.empty())
+            return;
+        auto second = playCopy(env2, 0, "cfg", std::chrono::milliseconds(5), p::kWire, [](WorldMember &c) { c.noHashes = true; });
         CHECK(waitFor([&] { return second->client.status() == MatchClient::Status::Running; }, 5000));
         second->client.stop();   // it leaves with no hash: it never refereed
         const auto env = f.starts.wait(3);
@@ -16284,8 +16487,8 @@ namespace
     TEST(copy_restart_member_joins_while_the_copy_starts_again)
     {
         ThinSeatsOnCopy f(true);
-        const uint32_t left = f.copy->frame;
         f.copyLeaves();
+        const uint32_t left = f.copy->frame;   // (once it stopped: whatever is drawn past it comes from the new copy)
         const auto env = f.starts.wait(2);
         CHECK(!env.empty());   // the copy started again
         LineSocket b;
@@ -16309,8 +16512,8 @@ namespace
         LineSocket b;
         auto bia = startJoiner(f.cfg, b, "Bia");
         CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
-        const uint32_t left = f.copy->frame;
         f.copyLeaves();
+        const uint32_t left = f.copy->frame;   // (once it stopped: whatever is drawn past it comes from the new copy)
         const auto env = f.starts.wait(2);
         CHECK(!env.empty());   // the copy started again
         bia->client.stop();   // Bia leaves meanwhile
@@ -16342,6 +16545,35 @@ namespace
         CHECK(waitForDiag(dir / "diag", "event=sim_gone").size() > 0u);
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         CHECK(readDiagDir(dir / "diag").find("event=sim_restart") == std::string::npos);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // a copy started again whose process ends before it connects (it never was the referee) is out too: a third one starts at once,
+    // not once the second's seat times out (joinTimeoutMs)
+    TEST(copy_restart_second_copy_that_ends_before_connecting_starts_a_third)
+    {
+        const fs::path dir = tempDir("copyrestartexit");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.copyRestart = true;
+        RunningServer rs(cfg);
+        // the n-th copy writes env<n>.txt and runs until SIGTERM; the second ends at once, before it connects
+        RunningCopyHost host(copyHostConfig(cfg, dir,
+                                            "n=$(($(cat n.txt 2>/dev/null || echo 0) + 1)); echo $n > n.txt\n[ $n = 2 ] && exit 3\n"
+                                            "env > env.tmp && mv env.tmp env$n.txt\ntrap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n"));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitFor([&] { return fs::exists(dir / "env1.txt"); }, 10000));
+        if (!fs::exists(dir / "env1.txt"))   // (no first copy: nothing to rename, and the checks above failed already)
+            return;
+        fs::rename(dir / "env1.txt", dir / "env.txt");
+        auto copy = playCopy(hostedCopyEnv(dir));
+        CHECK(waitFor([&] { return copy->frame > 30; }, 10000));
+        copy->client.stop();   // the first copy leaves
+        CHECK(waitForDiag(dir / "diag", "event=sim_exit status=3").size() > 0u);   // the second ended
+        CHECK(waitFor([&] { return fs::exists(dir / "env3.txt"); }, 5000));
+        CHECK(readDiagDir(dir / "diag").find("event=sim_restart restarts=2") != std::string::npos);
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 #endif

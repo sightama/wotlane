@@ -560,9 +560,10 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      donor with rollback and one without; no unit test drives the game's donor hook). The parts are `SnapshotPart` (frame, total, offset, bytes; at most 64 MB,
      bounds checked when read). The state is encoded as what changed
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. A sound
-     stream (the stage's music) the first frame already held travels as its place in that frame, never as its samples: a joiner
-     restores the state while its own download of the music goes on (the samples are only what the fight sounds like; the room's
-     hashes cover the game's RAM), and a donor encodes once its own streams are in, so that every donor sends the same bytes. The
+     stream (the stage's music, a voice) travels as its place on the disc, never as its samples: the joiner's sound engine starts its
+     own load of that place and plays the stream silent, in step with the fight, until its samples are in (they are only what the
+     fight sounds like; the room's hashes cover the game's RAM). A donor's own loads (how far they got, or a read that failed) never
+     change what it sends, and it does not wait for them. The
      server relays only bytes two donors sent alike: a state comes from another player's machine, and the joiner's game would load
      it. When they differ, one more member is asked with them at a new frame and two of three must agree; with nobody left to ask,
      the joiners are refused. A world with a single member takes that member's state alone. A donor that drops, or has not sent
@@ -738,8 +739,9 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full` (headless, muted
   pages against the site's server and copy: a stream-first join, a slow member demoted and promoted back, a desync repaired, a second
   one taken out, a bots-off join restarting the fight, a fifth joiner refused; `--defaults` uses the site's switches, `--vm` reads
-  the server's own logs back). Its `--url` defaults to the live site, whose public world it then plays in; against any other server,
-  `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
+  the server's own logs back; `--shot <png>` with `join` saves the thin spectator's page once it has drawn 300 of the copy's frames,
+  to look at the monsters on the server's stream). Its `--url` defaults to the live site, whose public world it then plays in;
+  against any other server, `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
 
 ### The copy on another machine
 
@@ -1218,8 +1220,9 @@ cause can be read afterwards without asking anyone to copy logs.
   `rtt_high_ms`, `rtt_level_ms` (the round trip the delay covers: what the ping stays at or under 4/5 of the last 8 s), `in_pkts`
   (input packets since the last line), `out_pkts` (the input packets the server sent the player since then), `in_gap_avg_ms` and `in_gap_max_ms` (how far apart the player's input packets arrived),
   `behind_max` and `behind_avg` (frames the player's inputs trailed the player furthest ahead, sampled every 100 ms; in lockstep this
-  is who the others wait for) and `away`. Events: `join` (with `half_rate`, and `country`: a browser's country as Cloudflare's
-  `CF-IPCountry` gives it, `-` for none; never an address), `match_start`, `start`, `delay` (each
+  is who the others wait for), `hold_behind_max` (the most frames the Holdback judged the player behind by, after what its longer
+  path explains), `away` and `state_kb` (a joiner: how much of the room's state has been sent to it, in KB). Events: `join` (with
+  `half_rate`, and `country`: a browser's country as Cloudflare's `CF-IPCountry` gives it, `-` for none; never an address), `match_start`, `start`, `delay` (each
   delay change, with the `rtt_level_ms` it covers), `away`, `left`, `desync` (the match stopped), `desync_out` (one member taken out by the majority), `state_report` (memory above 32 MB differs, report only), `match_over`.
 - **Where it goes.** Every line is journaled (`journalctl -u wotlane-server`, lines starting `[diag]`). With `--diag-dir <folder>`
   (the live server uses `/var/log/wotlane`) each line is also appended, with a UTC time, to that lobby's file: `<UTC time>-<code>-lobby.log`
