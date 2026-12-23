@@ -14039,6 +14039,14 @@ namespace
         CHECK(copy->client.sceneSeats() == 0x4u && !ana->failed && !copy->failed);
     }
 
+    // the frame a thin joiner's inputs start at (its ThinStart), read once it has come: the server sends it right after the Start that
+    // waitStartedRunning sees, so a read at once may still find the match's start (its delay, 15 frames at most; these joiners come
+    // into fights past frame 100). 0 if it never comes
+    uint32_t thinStartOf(MatchClient &c)
+    {
+        return waitFor([&] { return c.firstMissing() > 30u; }, 5000) ? c.firstMissing() : 0u;
+    }
+
     // a thin player (docs/ONLINE.md "Thin players"): a member that runs no game. It takes a pad sample whenever one is due
     // (MatchClient::sampleDue), sends them as proposals and never a hash; a joiner says it is ready until its takeover. `stallMs`: once, at
     // frame `stallAt`, it takes nothing for that long (a page busy loading); `lead` is the most its proposals ran past the sealed frames
@@ -15112,7 +15120,7 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();   // its ThinStart
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));   // seated at once, as a thin player
         std::vector<uint8_t> state;
@@ -15164,7 +15172,7 @@ namespace
             std::string err;
             CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
                   waitStartedRunning(tia.client, 5000));
-            const uint32_t start = tia.client.firstMissing();   // its ThinStart
+            const uint32_t start = thinStartOf(tia.client);   // its ThinStart
             std::vector<uint8_t> state;
             uint32_t from = 0;
             if (atFight)
@@ -15264,7 +15272,7 @@ namespace
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
               waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         CHECK(start > biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's transfer, of an earlier frame, still open
         tia.play(start);
         std::vector<uint8_t> state;
@@ -15298,7 +15306,7 @@ namespace
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
               waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         CHECK(start <= biaAsked && bia->snapshotFrame == MatchClient::kNoFrame);   // Bia's, of a frame Tia's inputs reach, still open
         tia.play(start);
         std::vector<uint8_t> state;
@@ -15331,7 +15339,7 @@ namespace
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
               waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         CHECK(start <= biaAsked);
         CHECK(waitFor([&] { return bia->snapshotFrame == biaAsked; }, 15000));   // Bia has it: the state is kept, nobody on it
         tia.play(start);   // its first sample only now
@@ -16608,7 +16616,7 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
         // wait > 280 sealed frames past start while thin sampling runs every frame
@@ -17150,7 +17158,7 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(tc, err) && waitStartedRunning(tia.client, 5000));
-        const uint32_t start = tia.client.firstMissing();
+        const uint32_t start = thinStartOf(tia.client);   // its ThinStart
         tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
         // Wait well past 2 * snapshotTimeoutMs (both copy and ana fail to donate) and past 260 frames
