@@ -7774,27 +7774,44 @@ namespace
         CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
     }
 
-    TEST(bigmap_lobby_refuses_a_big_map_stage_to_64_mb_members)
+    // the big-map list is the world's: a lobby of its own always plays a city's stock version, so 64 MB and 128 MB games play it together
+    // (its MATCH has no bigmap=1, and no game arms the gate)
+    TEST(bigmap_private_lobby_plays_the_stock_city)
     {
         ServerConfig cfg = testConfig();
         cfg.bigMapStages = "4";
         RunningServer rs(cfg);
-        LineSocket host;
+        LineSocket host, big;
         hello(host, cfg.port);
         const std::string code = createLobby(host, "Lob", "Ana", 3);
         CHECK(!code.empty());
-        host.sendLine("SET stage=4");
-        const std::string set = readUntil(host, "ERROR");
-        CHECK(set.rfind("ERROR bigmap-ram ", 0) == 0 && set.find("stage 4") != std::string::npos);
-        LineSocket big;
+        host.sendLine("SET stage=4");   // a 64 MB owner picks it
+        CHECK(!linesUntil(host, "SETTINGS " + code + " stage=4").empty());
         hello(big, cfg.port, "b1", "ram=128");
-        const std::string code2 = createLobby(big, "Big", "Bia", 4);
-        big.sendLine("SET stage=4");
-        CHECK(!linesUntil(big, "SETTINGS " + code2 + " stage=4").empty());   // a 128 MB owner may
-        LineSocket small;
+        big.sendLine("JOIN " + code + " Bia 4");   // a 128 MB member joins it
+        CHECK(readUntil(big, "JOINED").rfind("JOINED", 0) == 0);
+        LineSocket small;   // another 64 MB member joins it while it waits
         hello(small, cfg.port);
-        small.sendLine("JOIN " + code2 + " Cai 5");
-        CHECK(readUntil(small, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+        small.sendLine("JOIN " + code + " Cai 5");
+        CHECK(readUntil(small, "JOINED").rfind("JOINED", 0) == 0);
+        LineSocket lister;   // the list never says the lobby is on a big map, even to a 128 MB page
+        hello(lister, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " ram=128");
+        lister.sendLine("LIST");
+        const std::string rows = linesUntil(lister, "END");
+        CHECK(rows.find("LOBBY " + code + " ") != std::string::npos);
+        std::istringstream listed(rows);
+        for (std::string row; std::getline(listed, row);)
+            if (row.rfind("LOBBY " + code + " ", 0) == 0)
+                CHECK(row.find("bigmap") == std::string::npos);
+        host.sendLine("START");
+        const std::string hm = readUntil(host, "MATCH"), bm = readUntil(big, "MATCH");
+        CHECK(hm.rfind("MATCH ", 0) == 0 && bm.rfind("MATCH ", 0) == 0);
+        CHECK(hm.find(" stage=4 ") != std::string::npos && hm.find("bigmap") == std::string::npos && bm.find("bigmap") == std::string::npos);
+        LineSocket watcher;   // a 64 MB WATCH during the fight is never refused for the big map
+        hello(watcher, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        watcher.sendLine("WATCH " + code + " Wes");
+        const std::string watched = readUntil(watcher, "");
+        CHECK(!watched.empty() && watched.find("bigmap-ram") == std::string::npos);
     }
 
     TEST(world_rotates_to_the_next_city_and_sends_everyone_back_to_wait)
@@ -14381,6 +14398,26 @@ namespace
         CHECK(env.at("WOTM_MATCH") == match.at("monsters") + "," + match.at("stage"));
     }
 
+    // the copy plays the version the players' MATCH names: WOTM_BIGMAP=1 when it says bigmap=1 (the same configuration hash), and no
+    // WOTM_BIGMAP on a stock city's fight
+    TEST(bigmap_copy_plays_the_version_the_match_names)
+    {
+        const auto fight = [](const std::string &bigMaps) {
+            CopyStarts starts;
+            ServerConfig cfg = past16Config(starts, 0);
+            cfg.bigMapStages = bigMaps;
+            RunningServer rs(cfg);
+            LineSocket t;
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1 ram=128") == "JOINED WRLD");
+            const auto match = worldMatch(t);
+            const auto env = starts.wait();
+            CHECK(match.count("bigmap") == env.count("WOTM_BIGMAP"));
+            return env.count("WOTM_BIGMAP") ? env.at("WOTM_BIGMAP") : std::string();
+        };
+        CHECK(fight("9") == "1");   // the world's city 9 is a big map
+        CHECK(fight("4").empty());  // 9 is not
+    }
+
     // off by default, off a big-map city, and in a fight with a player whose game runs it (it could not hold past 16): the fight has
     // its seats' monsters and no past16, and the copy no WOTM_PAST16
     TEST(bigmap_world_past_16_only_on_a_big_map_with_every_player_thin)
@@ -15691,9 +15728,8 @@ namespace
         ph.sendLine("LIST");
         CHECK(readUntil(ph, "LOBBY").find("bigmap") == std::string::npos);
     }
-    // a lobby of its own has no copy, so no stream: a phone can neither join one on a big-map stage nor have its owner pick one, even
-    // on a server whose world fights have the stream
-    TEST(phone_is_refused_a_big_map_in_a_lobby_of_its_own)
+    // the big-map list is the world's: a lobby of its own plays a city's stock version, so a phone joins one on that city and picks it
+    TEST(phone_plays_the_stock_city_in_a_lobby_of_its_own)
     {
         CopyStarts starts;
         ServerConfig cfg = thinPlayerConfig(starts);
@@ -15708,13 +15744,13 @@ namespace
         LineSocket phone;
         hello(phone, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
         phone.sendLine("JOIN " + code + " Ana 3");
-        CHECK(readUntil(phone, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+        CHECK(readUntil(phone, "JOINED").rfind("JOINED", 0) == 0);
         LineSocket owner;
         hello(owner, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 promote=1 ram=128");
         const std::string own = createLobby(owner, "Own", "Ola", 2);
         CHECK(!own.empty());
         owner.sendLine("SET stage=4");
-        CHECK(readUntil(owner, "ERROR").rfind("ERROR bigmap-ram ", 0) == 0);
+        CHECK(!linesUntil(owner, "SETTINGS " + own + " stage=4").empty());
     }
     // a fight on a big map already running with no copy drawing it (its copy could not start, though copies can): a phone that comes
     // now would run its own game there, as a fighter or a watcher, so it is refused

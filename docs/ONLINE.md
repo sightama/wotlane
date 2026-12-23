@@ -482,14 +482,19 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   being fought; voting again moves the vote; `ERROR no vote is open`, `ERROR that city is not a choice`). The city with most votes is next;
   a tie goes to the first tied city after the current one in the list's order, and no votes to the list's next. A member who leaves takes their
   vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
-- **Big maps.** A stage whose level patch asks for the big map (`"bigMap": true`, `docs/passos/MODS.md`) loads only in a game with
-  128 MB of RAM; every player's game has 64 (the server's copy has 128). `--bigmap-stages` names those stock stages (`python
+- **Big maps.** A stage whose level patch asks for the big map (`"bigMap": true`, `docs/passos/MODS.md`) has two versions. Its
+  big-map version loads only in a game with 128 MB of RAM and only when the match asks for it; every player's game has 64 (the server's
+  copy has 128). Without the match asking, every game, 64 or 128 MB, plays the stock version, with none of the patch applied: offline
+  and in a lobby of its own. Only a world fight on a city of `--bigmap-stages` asks: its MATCH says `bigmap=1`, which the page and
+  `tools/net_lobby.py` pass on as `WOTM_BIGMAP=1`, and the server's copy gets `WOTM_BIGMAP=1` from the same per-fight value
+  (`Match::bigMap`). `WOTM_BIGMAP` is in the configuration hash, so a game that would play the other version is refused at its join.
+  `--bigmap-stages` names those stock stages (`python
   tools/bigmap_stages.py <mods folder>` prints the list from the mods the server's copy and the site use; default none). A world with
   big-map cities keeps at least one stock city in its list and runs with `--server-clock`: the moves off a big map need a city to move
   to, and a 30 Hz device plays a big map only on the stream, which needs the clock. A client
-  says its game's RAM in its HELLO (`ram=<MB>`; none means 64). A 64 MB client is refused a big-map stage with `ERROR bigmap-ram ...`,
-  which the page shows as a sentence (`web/messages.js`): it can't join or watch a world or lobby on one, and a lobby owner can't pick one
-  while a member's game has 64 MB. The world moves off a big-map city nobody in it can play: when such a client joins the waiting world,
+  says its game's RAM in its HELLO (`ram=<MB>`; none means 64). A 64 MB client is refused the world's big-map city with
+  `ERROR bigmap-ram ...`, which the page shows as a sentence (`web/messages.js`): it can't join or watch the world on one. A lobby of its
+  own is not refused anything for it: it plays the city's stock version. The world moves off a big-map city nobody in it can play: when such a client joins the waiting world,
   when the rotation or the vote would land on one (the next city of the list that is no big map and not the one being left instead; the
   vote's tally announces that city as `next`), and at once when a fight on one has no fighter whose game can play it left (a watcher's
   does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client

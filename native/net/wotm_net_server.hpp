@@ -486,6 +486,9 @@ namespace wotm_net
             bool parked = false;
             int gamePlayers = 4;           // the game's players, seats 1 to n (4; a parked fight's: proto::parkedGamePlayers)
             bool past16 = false;           // past 16 monsters (ServerConfig::worldBigMapMonsters): only games that draw take part
+            // its stage's big-map version (MATCH bigmap=1, the copy's WOTM_BIGMAP=1): a world fight on a --bigmap-stages city. Every
+            // game plays the stock version without it (wotm_bigmap.hpp choose), so this one value decides for the players and the copy
+            bool bigMap = false;
             bool restartsOnJoin() const { return botsOff && !parked; }
             bool halfRate = false;
             InputTimeline inputs{0, 0};
