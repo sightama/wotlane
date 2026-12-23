@@ -65,9 +65,9 @@ namespace wotm_net
                 shown_ = on;
                 c.show = on, c.hide = !on, c.saidStopped = on, c.saidBack = !on;
             }
-            if (on && stopped && !held_)
+            if (on && stopped && !held_)   // held while the line is up and the game stopped, released as soon as either ends
                 held_ = c.hold = true;
-            else if (!on && held_)
+            else if (!(on && stopped) && held_)
                 held_ = false, c.release = true;
             return c;
         }

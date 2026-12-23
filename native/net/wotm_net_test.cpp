@@ -15525,6 +15525,10 @@ namespace
         CHECK(c.show && !c.hold && !hidden.held());
         c = hidden.say(true, true);   // it falls back to staying on the stream: its game stops, the line already up
         CHECK(c.hold && !c.show && !c.saidStopped && hidden.held());
+        // its game runs again with the drawing still away (wotmThinWaitFor leaves at its limit, wotmThinStep goes on): the hold goes, so
+        // a real hang of the running game is not hidden; the line stays (#608 review)
+        c = hidden.say(true, false);
+        CHECK(c.release && !c.hide && !c.saidBack && hidden.shown() && !hidden.held());
 
         L ended;
         ended.say(true, true);
