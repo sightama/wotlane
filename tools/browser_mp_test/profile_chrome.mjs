@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright, launchBrowsers } from './lib/infra.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/profile_chrome.mjs [options]
-  --browser chromium|chrome|brave   default chromium (Playwright's, software GL); chrome and brave on the GPU, WOTM_ALLOW_INSTALLED_CHROME=1
+  --browser chromium|chrome|brave   default chromium (Playwright's, software GL); chrome and brave on the GPU, WOTM_LANE_AWAY=1
   --match SPEC    direct fight (WOTM_MATCH, default 3,1,1; 8 monsters: 3,1,2,4,5,7,8,9,1)
   --step 1|2      fixed step in fields (WOTM_FIXEDSTEP, default 1 = 60 Hz; 2 = 30 Hz)
   --warmup S      seconds of fight before the recording starts (default 30: the stage is loaded and the code warm)

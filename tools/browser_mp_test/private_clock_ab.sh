@@ -14,7 +14,7 @@ usage: sh tools/browser_mp_test/private_clock_ab.sh --site <web_dist> --data <we
   --server-clock --private-clock, --rounds times each (off and on in turn). Each run is latency.mjs (muted).
   --site, --data   the web build and the disc files the tabs load (latency.mjs --site/--data)
   --browser        the tabs' browser, headless as latency.mjs runs it: chromium (default; Playwright's, software GL), or chrome or
-                   brave (the real GPU; WOTM_ALLOW_INSTALLED_CHROME=1)
+                   brave (the real GPU; WOTM_LANE_AWAY=1)
   --firefox K      the last K tabs in Playwright's Firefox (latency.mjs --firefox)
   --software-gl K  the K tabs before those in a headless Chromium drawing with software GL: a slow device (latency.mjs --software-gl)
   --dry-run        print the latency.mjs commands, run nothing

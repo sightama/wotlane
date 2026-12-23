@@ -33,7 +33,7 @@ mkdirSync(o.out, { recursive: true });
 const port = await freePort();
 const web = spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', o.site, '--data', o.data], { stdio: 'ignore' });
 const pw = await loadPlaywright();
-const browser = await pw.chromium.launch(muted('chromium', { headless: false, args: ['--autoplay-policy=no-user-gesture-required'] }));
+const browser = await pw.chromium.launch(muted('chromium', { headless: true, args: ['--autoplay-policy=no-user-gesture-required'] }));
 let failed = 0;
 try {
   for (const [name, match] of fights) {

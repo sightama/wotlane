@@ -15,7 +15,7 @@ const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder>
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city)
   --join     thin: the page opens with ?thin=1 and only draws the copy's frames; stream: the page's default join (stream-first: it
              draws the copy's frames while its own game catches up hidden, then switches to the game)
-  --browser  chromium (Playwright's, software GL: a slow drawing device; default), chrome (the installed Chrome on its GPU; WOTM_ALLOW_INSTALLED_CHROME=1), firefox or
+  --browser  chromium (Playwright's, software GL: a slow drawing device; default), chrome (the installed Chrome on its GPU; WOTM_LANE_AWAY=1), firefox or
              webkit (Playwright's, Safari's engine, in a persistent profile for OPFS)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
   --server   the wotm_server to run (default native/net/build/wotm_server): another commit's, to measure a join rule against
@@ -202,6 +202,7 @@ try {
     if (first === null && !refusal) await sleep(1000);
   }
   result.refused = refusal || null;   // the gate (helloRam: a phone, under 4 GB or software GL) keeps the page to its 64 MB build
+  if (refusal) result.refusedBy = await page.evaluate(() => window.wotmBigMapBlock ?? null).catch(() => null);   // which of them (web/lobby.js)
   if (refusal) throw new Error('refused');
   if (first === null) throw new Error(`P1 drew no frame in 300 s; its log ends:\n${(await log()).split('\n').slice(-12).join('\n')}`);
   result.firstFrameS = Number((first - clickAt).toFixed(1));

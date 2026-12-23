@@ -2,18 +2,14 @@
 // ABOUTME: game runs, and the mouse cursor over the game hides after 2 s idle and shows on the next move. No game is loaded.
 // Run: node tools/browser_input_test/run.mjs [--browser chromium|firefox|all]   (Playwright: see tools/browser_mp_test/README.md)
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { muted } from '../browser_mp_test/lib/infra.mjs';
+import { loadPlaywright, muted } from '../browser_mp_test/lib/infra.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..');
-const require = createRequire(import.meta.url);
-let playwright;
-try { playwright = require('playwright'); } catch { playwright = require(join(execFileSync('npm', ['root', '-g']).toString().trim(), 'playwright')); }
+const playwright = await loadPlaywright();
 
 const arg = process.argv.indexOf('--browser');
 const which = arg > 0 ? process.argv[arg + 1] : 'chromium';

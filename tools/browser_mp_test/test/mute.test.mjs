@@ -4,13 +4,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromiumOptions, firefoxOptions, launchBrowsers, muted, MUTE_ARGS, MUTE_PREFS } from '../lib/infra.mjs';
 
-// the installed Chrome and Brave start only with WOTM_ALLOW_INSTALLED_CHROME=1 (installed_chrome.test.mjs); these tests only build options
+// the installed Chrome and Brave, and a visible window, start only with WOTM_LANE_AWAY=1 (launch_guard.test.mjs); these tests only build options
 const allowInstalled = (fn) => {
-  const before = process.env.WOTM_ALLOW_INSTALLED_CHROME;
-  process.env.WOTM_ALLOW_INSTALLED_CHROME = '1';
+  const before = process.env.WOTM_LANE_AWAY;
+  process.env.WOTM_LANE_AWAY = '1';
   try { return fn(); } finally {
-    if (before === undefined) delete process.env.WOTM_ALLOW_INSTALLED_CHROME;
-    else process.env.WOTM_ALLOW_INSTALLED_CHROME = before;
+    if (before === undefined) delete process.env.WOTM_LANE_AWAY;
+    else process.env.WOTM_LANE_AWAY = before;
   }
 };
 
@@ -21,14 +21,14 @@ test('every Chromium-family browser starts muted', () => allowInstalled(() => {
   assert.deepEqual(MUTE_ARGS, ['--mute-audio']);
 }));
 
-test('Firefox starts with its volume scaled to 0, also when other preferences are asked for', () => {
+test('Firefox starts with its volume scaled to 0, also when other preferences are asked for', () => allowInstalled(() => {
   assert.equal(firefoxOptions({}).firefoxUserPrefs['media.volume_scale'], '0.0');
   const opts = firefoxOptions({ headed: true, prefs: { 'a.b': 1 } });
   assert.equal(opts.firefoxUserPrefs['media.volume_scale'], '0.0');
   assert.equal(opts.firefoxUserPrefs['a.b'], 1);
   assert.equal(opts.headless, false);
   assert.deepEqual(MUTE_PREFS, { 'media.volume_scale': '0.0' });
-});
+}));
 
 test('muted() adds the switch to any launch options and keeps the rest', () => allowInstalled(() => {
   assert.deepEqual(muted('chromium', { channel: 'chrome', args: ['--a'] }), { channel: 'chrome', args: ['--a', '--mute-audio'] });

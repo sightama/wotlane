@@ -1,7 +1,7 @@
 // ABOUTME: Optional sign-in check in real browsers, without the game: the accounts service with its dev identity, web/ served as the site
 // ABOUTME: through serve_web.py --api, two muted browser profiles of one account. Sign in, saves sync by themselves, a conflict, sign out, delete.
 // Usage: node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox] [--headed] [--keep-shots <dir>]
-//   headless and muted by default; chrome is the installed Google Chrome (WOTM_ALLOW_INSTALLED_CHROME=1 only), firefox Playwright's Firefox (media.volume_scale 0)
+//   headless and muted by default; chrome is the installed Google Chrome (WOTM_LANE_AWAY=1 only), firefox Playwright's Firefox (media.volume_scale 0)
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -49,7 +49,7 @@ try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`${base}/api/config`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
   const pw = await loadPlaywright();
   const browser = args.browser === 'firefox'
-    ? await pw.firefox.launch({ headless: !args.headed, firefoxUserPrefs: { 'media.volume_scale': '0.0' } })
+    ? await pw.firefox.launch(muted('firefox', { headless: !args.headed }))
     : await pw.chromium.launch(muted('chromium', { headless: !args.headed, ...(args.browser === 'chrome' ? { channel: 'chrome' } : {}) }));
   const open = async (name) => {
     const page = await (await browser.newContext({ viewport: { width: 520, height: 900 } })).newPage();

@@ -3,9 +3,9 @@
 import { loadPlaywright, muted } from './browser_mp_test/lib/infra.mjs';
 
 const [which = 'chromium', url, secs = '8'] = process.argv.slice(2);
-if (!url) { console.error('usage: node tools/web_profile.mjs <chromium|chrome|brave> <page url> [secs]\n  chrome and brave need WOTM_ALLOW_INSTALLED_CHROME=1; brave: WOTM_BRAVE names its binary (default the macOS app); WOTM_BROWSER_ARGS: more browser flags (e.g. --disable-gpu)'); process.exit(2); }
+if (!url) { console.error('usage: node tools/web_profile.mjs <chromium|chrome|brave> <page url> [secs]\n  chrome and brave need WOTM_LANE_AWAY=1; brave: WOTM_BRAVE names its binary (default the macOS app); WOTM_BROWSER_ARGS: more browser flags (e.g. --disable-gpu)'); process.exit(2); }
 const pw = await loadPlaywright();
-const opts = { headless: false, args: ['--autoplay-policy=no-user-gesture-required', ...(process.env.WOTM_BROWSER_ARGS ?? '').split(' ').filter(Boolean)] };
+const opts = { headless: true, args: ['--autoplay-policy=no-user-gesture-required', ...(process.env.WOTM_BROWSER_ARGS ?? '').split(' ').filter(Boolean)] };
 if (which === 'brave') opts.executablePath = process.env.WOTM_BRAVE || '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser';
 else if (which === 'chrome') opts.channel = 'chrome';
 const browser = await pw.chromium.launch(muted('chromium', opts));

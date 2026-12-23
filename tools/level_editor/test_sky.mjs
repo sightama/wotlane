@@ -12,6 +12,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { testBrowser } from './test_browser.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -45,10 +46,8 @@ const serverLog = path.join(tmp, 'server.log');
 const serverOut = fs.openSync(serverLog, 'w');
 const server = spawn(py, [path.join(HERE, 'editor.py'), '--serve', '--port', String(PORT)],
   { cwd: REPO, stdio: ['ignore', serverOut, serverOut], env: { ...process.env, WOTM_LEVEL_EDITOR_CONFIG: cfgFile, WOTM_LEVEL_EDITOR_NAMES: path.join(tmp, 'names.json') } });
-const edgePaths = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/microsoft-edge', '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-const browser = edgePaths.find((p) => fs.existsSync(p));
-if (!browser) { console.error('no Edge or Chrome found'); killTree(server); process.exit(2); }
+const browser = await testBrowser();
+if (!browser) { console.error(process.platform === 'darwin' ? "no Playwright Chromium found (npx playwright install chromium)" : 'no Edge or Chrome found'); killTree(server); process.exit(2); }
 const edge = spawn(browser, ['--headless=new', '--mute-audio', `--remote-debugging-port=${DBG}`, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
   '--disable-gpu-sandbox', `--user-data-dir=${path.join(tmp, 'profile')}`, '--window-size=1600,900', 'about:blank'], { stdio: 'ignore' });
 let failures = 0;

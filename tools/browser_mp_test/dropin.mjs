@@ -13,7 +13,7 @@ const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_di
   --members N          players in the world before the join (1 to 4: the joiner takes a bot's seat among 5 to the world's seats; default 2)
   --firefox K          the last K members in Firefox (the rest in --browser)    --joiner chromium|firefox (default firefox)
   --browser B          the other members' browser: firefox (Playwright's, on the GPU; default), chromium (Playwright's, software GL,
-                       which renders 8 monsters too slowly to keep a fight at 30 frames a second), or chrome or brave (WOTM_ALLOW_INSTALLED_CHROME=1)
+                       which renders 8 monsters too slowly to keep a fight at 30 frames a second), or chrome or brave (WOTM_LANE_AWAY=1)
   --join-after S       seconds of fight before the joiner joins (default 20)    --run-after S  seconds played after its takeover (default 40)
   --joiner-env N=V     a game variable for the joiner only (repeatable; WOTM_FRAMESPIN=<ms> makes its frames slow)
   --member-env N=V     a game variable for every member (repeatable; WOTM_ROLLBACK=2: the members donate with the rollback netcode on)

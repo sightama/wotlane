@@ -9,7 +9,7 @@ import { glCallsInit, glCallsRead, glCallsDiff } from './lib/glcalls.mjs';
 import { sleepWatch, sleptNote } from './lib/sleepclock.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
-  --browser firefox|chromium|chrome|webkit   default firefox; firefox, chromium (software GL) and webkit are Playwright's, chrome the installed one (WOTM_ALLOW_INSTALLED_CHROME=1), all headless
+  --browser firefox|chromium|chrome|webkit   default firefox; firefox, chromium (software GL) and webkit are Playwright's, chrome the installed one (WOTM_LANE_AWAY=1), all headless
                   (WebKit has no mute switch: the game's own WOTM_MUTE=1, always set here, keeps it silent)
   --match SPEC    direct fight (WOTM_MATCH, default 3,1,1; 8 monsters: 3,1,2,4,5,7,8,9,1)
   --step 1|2      fixed step in fields (WOTM_FIXEDSTEP, default 1 = 60 Hz; 2 = 30 Hz)

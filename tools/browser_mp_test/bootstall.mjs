@@ -12,7 +12,7 @@ const USAGE = `usage: node tools/browser_mp_test/bootstall.mjs --site <web_dist>
   --boots N       boots (default 20), each a fresh page in the same browser
   --stall S       a boot without a fight frame after S seconds is a stall (default 60)
   --match SPEC    direct fight (default 3,1,1)    --step 1|2   fixed step (default 1)
-  --browser B     firefox (default), chromium, chrome (WOTM_ALLOW_INSTALLED_CHROME=1) or webkit; the threads' stacks in a stall dump need chromium or chrome (DevTools protocol)
+  --browser B     firefox (default), chromium, chrome (WOTM_LANE_AWAY=1) or webkit; the threads' stacks in a stall dump need chromium or chrome (DevTools protocol)
   --mobile        a phone held sideways (844 x 390, DPR 3, touch, and in Chrome and WebKit isMobile)
   --throttle K    the page's main thread K times slower (CDP; the game thread is not slowed)
   --env K=V       game environment (repeatable)
@@ -41,6 +41,7 @@ function args() {
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
   if (!o.site) { console.error(USAGE); process.exit(2); }
+  if (o.throttle !== 1 && !cdpBrowser(o.browser)) { console.error('error: --throttle needs --browser chromium or chrome (DevTools protocol)'); process.exit(2); }
   o.data ||= join(REPO, 'runtime', 'web_data');
   o.out ||= join(REPO, 'runtime', 'bootstall');
   return o;
@@ -152,7 +153,7 @@ async function boot(o, n, port, browser) {
     };
     page.on('requestfinished', (r) => finish(r, 'ok'));
     page.on('requestfailed', (r) => finish(r, `failed: ${r.failure()?.errorText ?? '?'}`));
-    if (o.throttle !== 1 && cdpBrowser(o.browser)) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
+    if (o.throttle !== 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
     // the page server takes a moment to listen; past the document's first bytes, a load that stops is the stall check's to report
     // (a server that never listens, or any other navigation error, ends the run: that's not the page's stall)
     for (let t = 0; ; t++) {
