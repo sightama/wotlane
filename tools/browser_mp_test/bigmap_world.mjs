@@ -8,13 +8,14 @@ import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox, startLoc
 import { envInit, sleep } from './lib/player.mjs';
 import { fillPlan, movedOffBigMap, past16FightMonsters, threadMsPerFrame } from './lib/bigmap.mjs';
 
-const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome] [--copy-env K=V]... [--monsters N] [--out <folder>] [--json <file>]
+const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome|firefox] [--copy-env K=V]... [--monsters N] [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city;
              the full Maua patch on CENTRAL is the dense case)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
   --seconds  how long the fight is measured with every 128 MB player in it (default 60)
   --seats    the world's seats, 2 to 16 (default 8; wotm_server --players, with --world-build pinned past 8), bots in the empty ones
-  --c1       C1's and S1's browser: chromium (Playwright's, draws with SwiftShader) or chrome (the installed Chrome, its GPU); default
+  --c1       C1's and S1's browser: chromium (Playwright's, draws with SwiftShader), chrome (the installed Chrome, its GPU) or firefox
+             (Playwright's, its GPU: a second Firefox, beside F1's); default
              chromium
   --copy-env the server's copy also gets K=V (wotm_server --sim-env; repeatable), e.g. WOTM_THIN_AOI=1500 or WOTM_THIN_QPALETTE=1 to
              measure the thin stream's switches
@@ -57,7 +58,7 @@ function args() {
     else if (k === '--no-native') o.native = false;
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
-  if (!o.mods || !['chromium', 'chrome'].includes(o.chrome) || o.copyEnv.some((e) => !/^[A-Z0-9_]+=/.test(e)) ||
+  if (!o.mods || !['chromium', 'chrome', 'firefox'].includes(o.chrome) || o.copyEnv.some((e) => !/^[A-Z0-9_]+=/.test(e)) ||
     !(o.monsters === 0 || (Number.isInteger(o.monsters) && o.monsters >= 17 && o.monsters <= 30)) ||
     !(o.bigSeats === 0 || (o.bigSeats >= 17 && o.bigSeats <= o.monsters))) {
     console.error(USAGE);
@@ -184,7 +185,7 @@ async function until(what, cond, ms) {
 let chromium, firefox;
 try {
   const pw = await loadPlaywright();
-  chromium = (await launchBrowsers(pw, { n: 1, browser: o.chrome }))[0];
+  chromium = o.chrome === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: o.chrome }))[0];
   firefox = await launchFirefox(pw, {});
   const base = `http://127.0.0.1:${local.webPort}`, base64 = `http://127.0.0.1:${web64}`;
 
