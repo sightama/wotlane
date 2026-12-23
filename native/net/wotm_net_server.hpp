@@ -880,6 +880,10 @@ namespace wotm_net
         std::chrono::milliseconds stateCacheLife() const;   // stateCacheMs, cut to half the watcher lag limit
         // the slots and watchers still waiting for the room's state (Transfer), joiners first
         std::vector<Slot *> stateWaiters(Match &m);
+        // a member waiting out a fight on the city's big version, which its game can't play (joinLobby): no seat in that fight
+        bool waitsBigMapFight(const Lobby &l, const Conn &c) const;
+        int bigMapWaiters(const Lobby &l) const;   // how many members of `l` do
+        static bool holdsPlace(const Slot &s);     // a live seat, or one reserved for a joiner: it holds one of the world's places
         bool carriesTransfer(const Match &m, size_t slot) const;   // its connection carries the room's state now (either way)
         bool servesAtFight(const Match &m, const Slot &s) const;
         void askStateAtFight(Match &m);

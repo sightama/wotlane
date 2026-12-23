@@ -7623,8 +7623,9 @@ namespace
         CHECK(match.at("stage") == "9" && !match.count("bigmap"));
     }
 
-    // a 128 MB game plays the big-map city; a 64 MB one that comes while it is there is refused, with the reason
-    TEST(bigmap_world_refuses_a_64_mb_player_while_a_128_mb_one_plays_a_big_map)
+    // a 128 MB game plays the big-map city; a 64 MB one that comes while that fight runs joins the world without a seat and waits for the
+    // next fight: its WORLD lines say why (wait=bigmap), it gets no MATCH now, and the fighters' lines do not say it
+    TEST(bigmap_world_64_mb_player_waits_while_a_big_fight_runs)
     {
         ServerConfig cfg = rotatingWorldConfig();
         cfg.worldRotateMs = 60000;
@@ -7634,8 +7635,11 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(a).at("bigmap") == "1");   // her fight runs, big
         LineSocket b;
-        const std::string refused = joinWorld(b, cfg.port, "Bia", 4);
-        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("128 MB") != std::string::npos);
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
+        const std::string waiting = readUntil(b, "WORLD WRLD");
+        CHECK(waiting.find(" fighting ") != std::string::npos && waiting.find(" wait=bigmap") != std::string::npos);
+        CHECK(readUntil(b, "MATCH", 1500).empty());
+        CHECK(readUntil(a, "WORLD WRLD").find("wait=") == std::string::npos);
     }
 
     // a fight on a big-map stage says so in its MATCH (bigmap=1): the page loads its 128 MB build for it and the game arms the gate
@@ -7711,6 +7715,54 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
         const auto match = worldMatch(b);
         CHECK(match.at("stage") == "4" && !match.count("bigmap"));
+    }
+
+    // a player who waits out a big fight is checked like any other for the next fight (its monster must be playable in the world), and
+    // takes one of the world's places: with them all taken, the next player hears the world is full
+    TEST(bigmap_world_waiters_are_checked_and_take_places)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        cfg.maxPlayers = 5;   // seat 5 is one a joiner could take, so the world is not busy for them
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("bigmap") == "1");   // her fight runs, big
+        LineSocket bad;
+        CHECK(joinWorld(bad, cfg.port, "Bad", 6).rfind("ERROR ", 0) == 0);   // the spider has no files on the disc
+        LineSocket b, c, d, e, f;
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");   // 4 waiters and Ana: all 5 places
+        CHECK(joinWorld(c, cfg.port, "Cai", 5) == "JOINED WRLD");
+        CHECK(joinWorld(d, cfg.port, "CPU2", 7) == "JOINED WRLD");   // a bot seat's name: it still counts as a waiter
+        CHECK(joinWorld(e, cfg.port, "Eve", 8) == "JOINED WRLD");
+        CHECK(joinWorld(f, cfg.port, "Fay", 9).rfind("ERROR world-full ", 0) == 0);
+    }
+
+    // a joiner whose seat is reserved (the bot's until its takeover) holds a place too, so the world never takes more members than seats:
+    // 1 fighter, 1 reserved joiner and 3 waiters fill 5. A waiter needs no seat: it is let in while a place is free even with no seat a
+    // joiner could take (the reserved one was the last). The reserved joiner leaving frees its place
+    TEST(bigmap_world_reserved_joiners_hold_places_and_waiters_need_no_seat)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 60000;
+        cfg.bigMapStages = "9";
+        cfg.maxPlayers = 5;   // seat 5 is the only one a joiner can take
+        RunningServer rs(cfg);
+        LineSocket a, rex;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        CHECK(worldMatch(a).at("bigmap") == "1");   // her fight runs, big
+        CHECK(joinWorld(rex, cfg.port, "Rex", 2, "b1", "ram=128") == "JOINED WRLD");   // takes seat 5, reserved until a takeover that never comes
+        CHECK(worldMatch(rex).count("join"));
+        LineSocket b, c, d, e;
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");   // no seat left to take: a waiter still comes in
+        CHECK(joinWorld(c, cfg.port, "Cai", 5) == "JOINED WRLD");
+        CHECK(joinWorld(d, cfg.port, "Dan", 7) == "JOINED WRLD");
+        CHECK(joinWorld(e, cfg.port, "Eve", 8).rfind("ERROR world-full ", 0) == 0);   // Ana, Rex and 3 waiters: all 5 places
+        rex.sendLine("LEAVE");
+        CHECK(readUntil(rex, "LEFT").rfind("LEFT", 0) == 0);
+        LineSocket f;
+        CHECK(joinWorld(f, cfg.port, "Fay", 8) == "JOINED WRLD");   // its place is free again
     }
 
     // a lobby: its owner can't pick a big-map stage while a member's game is 64 MB, and a 64 MB player can't join a lobby on one
@@ -14828,9 +14880,9 @@ namespace
             const auto m = p::keyValues(p::words(readUntil(*members.back(), "MATCH")));
             CHECK(m.count("join") && m.count("thin") && std::atoi(m.at("you").c_str()) == i);   // seat i + 1, past 16
         }
-        LineSocket late;   // every seat held (the joiners' reserved): refused, counted against the fight's seats
+        LineSocket late;   // every seat held (the joiners' reserved ones hold their places): the world is full, counted against the fight's seats
         const std::string why = joinWorldAt(late, cfg.port, "Late", 2, p::kWireSeatsPast16, "thin=1 ram=128");
-        CHECK(why.rfind("ERROR world-busy ", 0) == 0 && why.find("/20)") != std::string::npos);
+        CHECK(why.rfind("ERROR world-full ", 0) == 0 && why.find(" 20 places") != std::string::npos);
         CHECK(readUntil(*members.front(), "WORLD").find(" fighting seats=16/20") != std::string::npos);
     }
 
@@ -15723,9 +15775,9 @@ namespace
         const auto match = worldMatch(a);
         CHECK(match.at("bigmap") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("promote"));
     }
-    // ...and refused a running big fight, with the big-map reason, when it would run its own game: it asked for no stream, or no copy
-    // can start to draw
-    TEST(phone_that_would_run_its_own_game_is_refused_a_big_map)
+    // ...and waits for the next fight when it would run its own game in the running big one: it asked for no stream, or no copy can
+    // start to draw
+    TEST(phone_that_would_run_its_own_game_waits_out_a_big_fight)
     {
         CopyStarts starts;
         ServerConfig cfg = thinPlayerConfig(starts);
@@ -15736,8 +15788,8 @@ namespace
         LineSocket keeper, a;
         CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");   // a computer that plays the big map holds the city
         CHECK(worldMatch(keeper).at("bigmap") == "1");   // its fight runs, big
-        const std::string noStream = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 ram=128");
-        CHECK(noStream.rfind("ERROR bigmap-ram ", 0) == 0);
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
 
         const fs::path dir = tempDir("bigmapphone");
         ServerConfig hosted = hostedCopyConfig(dir);   // the copy only from a copy host: none here
@@ -15750,8 +15802,8 @@ namespace
         LineSocket k2, b;
         CHECK(joinWorld(k2, hosted.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(k2).at("bigmap") == "1");
-        const std::string noCopy = joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128");
-        CHECK(noCopy.rfind("ERROR bigmap-ram ", 0) == 0);
+        CHECK(joinWorld(b, hosted.port, "Bia", 4, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(b, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
     }
     // a phone with no copy's stream to play a big map on does not play the big version: the rotation keeps the big-map city and its
     // fight plays the stock version, and the list does not tell it the world's city is one
@@ -15801,7 +15853,7 @@ namespace
     }
     // a fight on a big map already running with no copy drawing it (its copy could not start, though copies can): a phone that comes
     // now would run its own game there, as a fighter or a watcher, so it is refused
-    TEST(phone_is_refused_a_running_big_map_fight_no_copy_draws)
+    TEST(phone_waits_out_a_running_big_map_fight_no_copy_draws)
     {
         CopyStarts starts;
         starts.startable = false;   // the fight's copy fails to start
@@ -15813,9 +15865,9 @@ namespace
         LineSocket keeper, a, w;
         CHECK(joinWorld(keeper, cfg.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(keeper).at("stage") == "1");
-        const std::string joined = joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128");
-        CHECK(joined.rfind("ERROR bigmap-ram ", 0) == 0);
-        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "hz=30 promote=1 demote=1 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire) + " hz=30 thin=1 ram=128");   // a watcher wants this fight: refused
         w.sendLine("WATCH WRLD Wes");
         CHECK(readUntil(w, "").rfind("ERROR bigmap-ram ", 0) == 0);
     }
@@ -15916,9 +15968,8 @@ namespace
         LineSocket k, b;
         CHECK(joinWorld(k, plain.port, "Kai", 2, "b1", "ram=128") == "JOINED WRLD");
         CHECK(worldMatch(k).at("bigmap") == "1");   // its fight runs, big
-        const std::string refused = joinWorld(b, plain.port, "Bia", 4, "b1", "hz=30 ram=128");
-        CHECK(refused.rfind("ERROR bigmap-ram ", 0) == 0 && refused.find("server's stream") != std::string::npos &&
-              refused.find("this one has") == std::string::npos);
+        CHECK(joinWorld(b, plain.port, "Bia", 4, "b1", "hz=30 ram=128") == "JOINED WRLD");
+        CHECK(readUntil(b, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
     }
     // with a spectate delay nobody watches on the stream: a 30 Hz device that asks to watch a big-map city is refused before the fight
     TEST(phone_watcher_is_refused_a_big_map_where_spectators_see_the_past)
@@ -16021,7 +16072,8 @@ namespace
         x.sendLine("LEAVE");
         CHECK(readUntil(x, "LEFT") == "LEFT " + code);
         x.sendLine("JOIN WRLD Ana 3");
-        CHECK(readUntil(x, "").rfind("ERROR bigmap-ram ", 0) == 0);
+        CHECK(readUntil(x, "") == "JOINED WRLD");   // asked as a joiner: it can't play the big fight, so it waits
+        CHECK(readUntil(x, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
     }
 
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
