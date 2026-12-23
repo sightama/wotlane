@@ -14681,9 +14681,9 @@ namespace
             const auto m = p::keyValues(p::words(readUntil(*members.back(), "MATCH")));
             CHECK(m.count("join") && m.count("thin") && std::atoi(m.at("you").c_str()) == i);   // seat i + 1, past 16
         }
-        LineSocket late;   // every seat held (the joiners' reserved): refused, counted against the fight's seats
+        LineSocket late;   // every seat held (the joiners' reserved ones hold their places): the world is full, counted against the fight's seats
         const std::string why = joinWorldAt(late, cfg.port, "Late", 2, p::kWireSeatsPast16, "thin=1 ram=128");
-        CHECK(why.rfind("ERROR world-busy ", 0) == 0 && why.find("/20)") != std::string::npos);
+        CHECK(why.rfind("ERROR world-full ", 0) == 0 && why.find(" 20 places") != std::string::npos);
         CHECK(readUntil(*members.front(), "WORLD").find(" fighting seats=16/20") != std::string::npos);
     }
 
