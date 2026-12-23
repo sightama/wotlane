@@ -143,6 +143,7 @@ namespace wotm_net
 
             // the browser answers the server's pings itself and doesn't tell the page the time: the server measures it
             uint32_t rttMs() const override { return 0; }
+            bool ordered() const override { return true; }
 
             void close() override
             {

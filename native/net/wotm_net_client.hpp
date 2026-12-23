@@ -5,6 +5,7 @@
 #include "wotm_lockstep.hpp"
 #include "wotm_net_proto.hpp"
 #include "wotm_net_scenezip.hpp"
+#include "wotm_net_statepace.hpp"
 #include "wotm_net_transport.hpp"
 
 #include <atomic>
@@ -87,6 +88,7 @@ namespace wotm_net
         // frame it filled and with what, in order (a delay rise puts a repeat of the sample before first; a fall's skipped sample fills
         // none and its mouse goes with the next one's)
         static constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
+        static constexpr uint32_t kPacedPartBytes = 8u * 1024u;   // a donated state's part on an ordered transport (sendSnapshot)
         uint32_t pushSample(const PadState &s, std::vector<std::pair<uint32_t, PadState>> *fills = nullptr);
         // a client that runs no game (a thin player, docs/ONLINE.md "Thin players"): its next sample is due when the frame it fills is
         // within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals seen late (a busy page)
@@ -141,6 +143,8 @@ namespace wotm_net
         // at or after (kNoFrame: none), and the state saved at `frame` (at or after the one asked), sent in parts
         uint32_t snapshotAsked() const;
         void sendSnapshot(uint32_t frame, const std::vector<uint8_t> &state);
+        // the bytes of the donated state allowed on their way now (StatePacer's window; what the tests watch)
+        size_t statePaceWindow() const;
         // A late joiner (ClientConfig::lateJoin): true once the whole state has arrived, with the frame it was saved at. The timeline
         // keeps the fight's first frames (the joiner runs them to build the baseline the state is decoded against) until the game says
         // it restored the state (restored()); it then starts at that frame (InputTimeline::startAt). ready() tells the server it has run
@@ -209,12 +213,25 @@ namespace wotm_net
         InputTimeline inputs_{0, 0};
         std::vector<std::pair<int, uint32_t>> drops_;   // drops (including ones that arrive before the start)
         uint32_t serverAck_ = 0;                        // first local frame the server doesn't have yet
+        uint32_t sentTo_ = 0;                           // first local frame not sent yet (each input packet sends up to it)
+        // the fight's state this player donates, on an ordered transport: parts go out as the server confirms the ones before (its ack
+        // of an own frame sent after a part), so the inputs never wait behind more than about StatePacer::kQueueTarget of it (#590)
+        StatePacer statePacer_;
+        bool ordered_ = false;   // the transport's ordered(), read once at start (sendSnapshot runs on the game's thread)
         std::vector<uint32_t> sentAcks_;
         std::vector<proto::Hash> hashQueue_;
         // on the server clock: this player's proposals by frame (sent from serverAck_ on, kept until sealed), and the first not made yet
         std::map<uint32_t, PadState> proposed_;
         uint32_t proposedNext_ = 0;
-        std::deque<std::pair<Clock::time_point, std::vector<uint8_t>>> held_;   // ClientConfig::sendDelayMs: input packets held back
+        // ClientConfig::sendDelayMs: input packets held back, each with when it goes and the end of the own frames it carries for the
+        // first time (0: none; the state's pacer times it when it goes)
+        struct HeldInput
+        {
+            Clock::time_point due;
+            std::vector<uint8_t> packet;
+            uint32_t end;
+        };
+        std::deque<HeldInput> held_;
         std::vector<proto::Away> awayQueue_;
         std::vector<proto::Window> windowQueue_;
         std::vector<std::vector<uint8_t>> controlQueue_;   // encoded control messages from the game's thread (snapshot parts, ready)
