@@ -8,6 +8,7 @@ import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
 import { envInit } from './lib/player.mjs';
+import { keptStateVerdict } from './lib/kept_state.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/watch.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
   --members N          players in the world (1 to 4; default 2)       --firefox K  the last K members in Firefox (the rest in Chromium)
@@ -159,7 +160,6 @@ try {
   const caughtAt = Date.now();
 
   // the second watcher, right after: the kept state, no new ask to the donors
-  const asksBefore = count(text, /send[s]? the fight's state at frame/g);
   const w2 = await watchWorld(await browserFor(v.watcher === 'firefox' ? 'chromium' : 'firefox'), 'W2');
   watchers.push(w2);
   const w2Until = Date.now() + Number(v.timeout) * 1000;
@@ -170,14 +170,11 @@ try {
   }
   text = serverLog();
   // the state is kept for half the lag limit (7.5 s): on a loaded machine the first watcher's catch-up can outlast it, and W2 then gets a
-  // fresh one (one new ask), never a state too old to stay with
-  const w2At = text.indexOf('W2 watches the fight in progress'), expiredAt = text.indexOf('the kept state of frame');
-  const keptGone = expiredAt >= 0 && /expired/.test(text.slice(expiredAt, text.indexOf('\n', expiredAt))) && expiredAt < w2At;
-  check(keptGone ? 'the kept state had expired: the second watcher got a fresh one with one new ask'
-                 : 'the second watcher got the kept state and the donors were not asked again',
-    keptGone ? count(text, /send[s]? the fight's state at frame/g) === asksBefore + 1 && !/W2 gets the kept state/.test(text)
-             : /lobby WRLD: W2 gets the kept state of frame/.test(text) && count(text, /send[s]? the fight's state at frame/g) === asksBefore,
-    /W2 gets the kept state[^\n]*/.exec(text)?.[0] ?? (dropped('W2').exec(text)?.[0] ?? ''));
+  // fresh one (one new ask), never a state too old to stay with. What decides is whether it was still kept when W2's game asked for it
+  const kept = keptStateVerdict(text, 'W2');
+  check(kept.expired ? 'the kept state had expired: the second watcher got a fresh one with one new ask'
+                     : 'the second watcher got the kept state and the donors were not asked again',
+    kept.ok, dropped('W2').exec(text)?.[0] ?? kept.detail);
   check('the second watcher caught up too', caughtUp('W2').test(w2Log), dropped('W2').exec(text)?.[0] ?? '');
 
   // the cap: a third watcher is refused with a sentence on the panel
