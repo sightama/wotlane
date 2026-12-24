@@ -18968,6 +18968,50 @@ namespace
         CHECK(m3c.at("players") == "3" && m3d.at("players") == "3" && m3a.at("players") == "3" && !m3c.count("bots"));
     }
 
+    // a joiner queued in the restart cooldown whose countdown starts because everyone in the fight left (finishMatchIfEveryoneGone) gets
+    // the restart's lock: bots stay off, its WORLD lines say locked=1, and the server refuses it a bots toggle
+    TEST(world_bots_off_queued_joiner_promoted_by_an_empty_fight_is_locked)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 2000;
+        // a grace far past the test's run (Ana comes back within it, so it holds nothing up) and a cooldown nothing in it reaches: Cy
+        // stays queued until the fight empties, and a restart for Cy (restartWorldForJoin) would show the grace's countdown, not 2 s
+        cfg.worldRestartGraceMs = 30000;
+        cfg.worldRotateMs = 120000;
+        cfg.worldRestartCooldownMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        a.sendLine("SET start=1");
+        readUntil(a, "MATCH");
+        LineSocket b;   // restart #1: Bia joins, Ana returns; the restarted fight has both
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto mb1 = worldMatch(b);
+        const auto ma1 = worldMatch(a2);
+        Member anaM, biaM;
+        anaM.match = ma1, biaM.match = mb1;
+        MatchClient mcA, mcB;
+        std::string err;
+        CHECK(mcA.start(clientFor(cfg.port, anaM), err) && mcB.start(clientFor(cfg.port, biaM), err));
+        CHECK(waitStartedRunning(mcA, 5000) && waitStartedRunning(mcB, 5000));
+        LineSocket c;   // Cy arrives in the cooldown: queued
+        CHECK(joinWorld(c, cfg.port, "Cy", 1) == "JOINED WRLD");
+        CHECK(readUntil(c, "WORLD ").find("restart_in=") != std::string::npos);
+        mcA.stop(), mcB.stop();   // everyone in the fight leaves before the cooldown ends
+        a2.close(), b.close();
+        const auto w = p::keyValues(p::words(readUntil(c, "WORLD WRLD waiting", 5000)));
+        // the empty fight's countdown (worldStartWaitMs), not a restart's held for its returning fighters (the grace)
+        CHECK(w.count("start_in") && std::atoi(w.at("start_in").c_str()) <= 2);
+        CHECK(w.count("bots") && w.at("bots") == "0" && w.count("locked") && w.at("locked") == "1");
+        c.sendLine("SET bots=1");
+        CHECK(readUntil(c, "ERROR").find("only the player who started the countdown") != std::string::npos);
+    }
+
     // Minor #6: a bots-off restart preserves the city's rotation timer and returning fighters' votes
     TEST(world_bots_off_restart_preserves_rotation_timer_and_votes)
     {
