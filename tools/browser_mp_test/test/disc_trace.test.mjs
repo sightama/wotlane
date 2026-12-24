@@ -150,3 +150,41 @@ test('traceDisc takes Atomics.waitAsync answering at once (the time ran out or t
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(g.__discTrace.map(({ ms, status }) => ({ ms, status })), [{ ms: null, status: 0 }]);
 });
+
+test('traceDisc marks a get unknown when its buffer already holds the newer get\'s answer by the time the page reads it', async () => {
+  const channels = [];
+  let clock = 0;
+  const g = { BroadcastChannel: class { constructor(name) { this.name = name; channels.push(this); } }, performance: { now: () => clock }, setTimeout };
+  fromText(traceDisc)(g);
+  const sync = channels.find((c) => c.name === 'wotlane-disc-sync');
+  const sab = new SharedArrayBuffer(16), ctl = new Int32Array(sab, 0, 2);
+  clock = 100;
+  sync.onmessage({ data: { op: 'get', url: url('game.iso'), start: 0, end: MiB, sab } });
+  clock = 150;
+  Atomics.store(ctl, 0, 1);   // a hit for the first get
+  Atomics.notify(ctl, 0);
+  Atomics.store(ctl, 0, 0);   // the worker takes it and asks again
+  clock = 151;
+  sync.onmessage({ data: { op: 'get', url: url('game.iso'), start: MiB, end: 2 * MiB, sab } });
+  clock = 155;
+  Atomics.store(ctl, 0, 2);   // the helper answers the second (a miss) before the page reads the first one's answer
+  Atomics.notify(ctl, 0);
+  clock = 160;
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(g.__discTrace.map(({ start, status }) => ({ start, status })), [{ start: 0, status: -1 }, { start: MiB, status: 2 }]);
+});
+
+test('traceDisc marks a get unknown when both gets on one buffer were asked and answered before the page heard the first', async () => {
+  const channels = [];
+  let clock = 0;
+  const g = { BroadcastChannel: class { constructor(name) { this.name = name; channels.push(this); } }, performance: { now: () => clock }, setTimeout };
+  fromText(traceDisc)(g);
+  const sync = channels.find((c) => c.name === 'wotlane-disc-sync');
+  const sab = new SharedArrayBuffer(16), ctl = new Int32Array(sab, 0, 2);
+  Atomics.store(ctl, 0, 2);   // the second get's answer is in already; both messages wait in the page's queue
+  clock = 300;
+  sync.onmessage({ data: { op: 'get', url: url('game.iso'), start: 0, end: MiB, sab } });
+  sync.onmessage({ data: { op: 'get', url: url('game.iso'), start: MiB, end: 2 * MiB, sab } });   // the queued one, before any timer
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(g.__discTrace.map(({ start, status }) => ({ start, status })), [{ start: 0, status: -1 }, { start: MiB, status: 2 }]);
+});

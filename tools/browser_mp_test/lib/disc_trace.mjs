@@ -54,7 +54,11 @@ export function traceDisc(g = globalThis, { answerWaitMs = 10000 } = {}) {
   };
   // A worker asks every get on one buffer: it resets the status and asks again as soon as it has an answer, so a status the page reads
   // after a newer get came may be that one's. A SharedArrayBuffer comes as a new object with each message, so the page cannot tell
-  // whose buffer is whose: an answer read after any newer get is unknown (-1), never a hit or a miss
+  // whose buffer is whose: an answer read after any newer get is unknown (-1), never a hit or a miss. The helper is a worker of its own
+  // and answers while the page is busy, so a newer get may already wait in the page's queue when an answer is read: the status and time
+  // are taken at once, and whether they are known is decided one task later (setTimeout 0), once those messages have raised `gets`.
+  // HTML does not order a timer against a posted message's task (separate task sources), so a get whose newer one is delivered after
+  // the timer can still be recorded with the newer one's answer
   let gets = 0;
   if (typeof g.BroadcastChannel !== 'function') return;
   new g.BroadcastChannel('wotlane-disc-sync').onmessage = (e) => {
@@ -62,10 +66,10 @@ export function traceDisc(g = globalThis, { answerWaitMs = 10000 } = {}) {
     if (m?.op === 'ping') answered(new Int32Array(m.sab), t, (status, ms) => trace.push({ k: 'ping', t, ms, ok: status === 1 && ms <= 300 }));
     else if (m?.op === 'get') {
       const mine = ++gets;
-      answered(new Int32Array(m.sab, 0, 2), t, (status, ms) => {
+      answered(new Int32Array(m.sab, 0, 2), t, (status, ms) => g.setTimeout(() => {
         const known = status <= 0 || gets === mine ? status : -1;
         trace.push({ k: 'get', url: m.url, start: m.start, end: m.end, t, ms, status: known });
-      });
+      }, 0));
     }
     else if (m?.op === 'put') trace.push({ k: 'wput', url: m.url, start: m.start, len: m.bytes?.length ?? 0, t });
   };
