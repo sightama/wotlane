@@ -15056,7 +15056,7 @@ namespace
     // 95th percentile (without it: 1.5 s); its input delay stays at 8 frames or less (the link is busy most of the time with frames,
     // and its seals wait behind the one on the wire: 3 frames is not reached); the other seat is untouched. Most of its frames: at least
     // 0.55 of the frames a second the other seat got in the same run, since the machine's speed moves both (0.62 to 0.78 measured on a
-    // Mac, on Linux and on Linux emulated on a Mac; a pacer that sends every second frame gets 0.5)
+    // Mac, on Linux and on Linux emulated on a Mac; a pacer that sends a slow link every second frame gets 0.48 to 0.53)
     TEST(thinlink_paced_thin_player_behind_a_5_mbit_link_gets_fresh_frames)
     {
         const RecordedFrames rec = RecordedFrames::synthetic(120, 24 * 1024);
