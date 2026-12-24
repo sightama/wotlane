@@ -268,8 +268,10 @@
   }));
   window.wotmWarmBigMap = () => { wasmWarm.finally(bigWarm.warm); };
 
+  // a lobby's match prefetch (web/match_prefetch.js) starts once both have settled: they share the line, and the game needs them first
+  window.wotmBootWarm = Promise.all([discWarm, wasmWarm]);
   // then the rest of the game, in the background (web/game_prefetch.js)
-  Promise.all([discWarm, wasmWarm]).then(() => window.wotmGamePrefetch?.start(out));
+  window.wotmBootWarm.then(() => window.wotmGamePrefetch?.start(out));
 
   // the built-in mods' manifest and, when this browser does not have them yet, their files (null: none served, or unreadable)
   async function modBytes(path) {
@@ -336,7 +338,7 @@
     }
     // the load's prefetch is what the load reads: without the stage's music (read once the stage is on screen, beside the page: the
     // range disc, discFiles) and with a 3-fighter fight's sound banks (match_prefetch.js)
-    if (match) window.wotmMatchPrefetch.warmer.want(match.stage, match.members, 0, { music: false });
+    if (match) window.wotmMatchPrefetch.warmer.want(match.stage, match.members, 0, { music: false, booting: true });
     if (isOnline) {
       // once frame 1 is reached, the fight is on screen: stop match prefetch, clear the loading overlay, and mark Running
       const loaded = setInterval(() => {

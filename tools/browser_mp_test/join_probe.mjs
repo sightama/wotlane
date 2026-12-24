@@ -20,6 +20,8 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --mbps N          the visitor's line: download rate shared by everything it fetches, WebSockets included (default 20; 0 = no cap)
   --delay MS        one-way delay on that line (default 15: a 30 ms round trip)
   --runs N          visitors, one after the other, each in a fresh profile (default 1)
+  --visitors N      first visitors at once in each run, each in its own fresh profile and on its own line (--mbps, --delay) (default 1);
+                    with --no-keeper they start the world's fight together, and each visit ends --stay s after its first fight frame
   --fight S         seconds of fight before the first visitor comes (default 20)
   --stay S          seconds a visitor stays after its promotion, or after its own fight start (--cold) (default 5)
   --dwell S         seconds a visitor stays on the front panel before it presses Join (default 0: at once), as a player who reads it
@@ -55,6 +57,7 @@ const serverExe = resolve(opt('server', join(REPO, 'native/net/build/wotm_server
 const browserName = opt('browser', 'chromium');
 if (!['chromium', 'firefox'].includes(browserName)) { console.error(HELP); process.exit(2); }
 const mbps = Number(opt('mbps', '20')), delayMs = Number(opt('delay', '15'));
+const visitors = Number(opt('visitors', '1'));
 const runs = Number(opt('runs', '1')), fightSecs = Number(opt('fight', '20')), staySecs = Number(opt('stay', '5'));
 const timeoutSecs = Number(opt('timeout', '180'));
 const dwellSecs = Number(opt('dwell', '0')), worldWait = opt('world-wait', '5'), cold = args.includes('--cold');
@@ -106,7 +109,8 @@ children.push(spawn(serverExe, ['--port', String(tcp), '--ws-port', String(ws), 
   ...many('server-arg')],
 { stdio: ['ignore', serverLog, serverLog] }));
 children.push(spawn('caffeinate', ['-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' }));   // no display wake (hands off)
-const proxy = await startThrottleProxy({ target: { host: '127.0.0.1', port: site.port }, mbps, delayMs });
+// each visitor's own line (--visitors: one each)
+const proxies = await Promise.all(Array.from({ length: visitors }, () => startThrottleProxy({ target: { host: '127.0.0.1', port: site.port }, mbps, delayMs })));
 
 const pw = await loadPlaywright();
 // Caddy's own certificate: Chromium trusts its key (an ignored certificate error would turn the HTTP cache off), Firefox ignores the error
@@ -126,7 +130,7 @@ async function joinWorld(page, name, monster) {
 }
 
 // the visitor: a fresh profile over the throttled line, timed from its navigation
-async function visit(n) {
+async function visit(n, proxy) {
   const profile = mkdtempSync(join(tmpdir(), 'join-probe-profile-'));
   const engine = browserName === 'firefox' ? pw.firefox : pw.chromium;
   const context = await engine.launchPersistentContext(profile, { ...(browserName === 'firefox' ? firefoxOptions({}) : chromium()),
@@ -160,7 +164,8 @@ async function visit(n) {
     const s = await page.evaluate(() => {
       const b = document.getElementById('joinWorld'), now = document.getElementById('worldStartNow');
       return { lines: window.wotmLog || [], front: !!document.getElementById('monster')?.options.length,
-        button: !!b && !b.hidden && b.offsetParent !== null, startNow: !!now && !now.hidden && now.offsetParent !== null, started: !!window.Module };
+        button: !!b && !b.hidden && b.offsetParent !== null, startNow: !!now && !now.hidden && now.offsetParent !== null, started: !!window.Module,
+        fight: window.Module?._wotm_web_net_stat?.(0) ?? 0 };   // the game's frame in its fight (boot.js waits for it to clear the loading)
     }).catch(() => null);
     const t = Date.now() - t0;
     samples.push([t, bytesNow()]);
@@ -168,13 +173,14 @@ async function visit(n) {
       for (; count < s.lines.length; ++count) seen.push([t, s.lines[count]]);
       if (s.front) mark('front', t);
       if (s.started) mark('match', t);
+      if (s.fight > 0) mark('fightFrame', t);
       if (s.button) mark('button', t);
       if (s.button && !clicked && t >= dwellSecs * 1000) { clicked = true; joinWorld(page, `V${n}`, '1').then(() => mark('click', Date.now() - t0), (e) => errors.push(e.message)); }
       if (startNow && s.startNow && !pressed) { pressed = true; page.click('#worldStartNow').then(() => mark('startNow', Date.now() - t0), (e) => errors.push(e.message)); }
       const text = s.lines.join('\n');
       if (/\[thin\] stream-first: first frame/.test(text)) mark('firstFrame', t);
       if (/\[dropin\] stream-first: promoted/.test(text)) mark('promoted', t);
-      const end = endAt === Infinity && visitEnd(text, { cold, untilRuntime });
+      const end = endAt === Infinity && (visitEnd(text, { cold, untilRuntime }) || (!keeper && at.fightFrame && 'fightFrame'));
       if (end) endAt = Date.now() + (end === 'runtime' ? 500 : staySecs * 1000);
     }
     await sleep(100);
@@ -193,7 +199,10 @@ async function visit(n) {
   await context.close();
   rmSync(profile, { recursive: true, force: true });
   const marks = joinMarks({ seen, samples, at, perf, kind: (url) => chunkKind(url, { boot, match, index }) });
-  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
+  // the game's disc reads that took 100 ms or more (its "[boot] ... disc: LSN ... in <ms> ms" lines): the ones the cache did not serve at once
+  const slow = seen.map(([, l]) => /disc: LSN \d+, \d+ sectors \(ISO\) in ([0-9.]+) ms/.exec(l)).filter((m) => m && Number(m[1]) >= 100).map((m) => Number(m[1]));
+  const slowReads = { count: slow.length, ms: Math.round(slow.reduce((a, b) => a + b, 0)) };
+  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, slowReads, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
 }
 
 try {
@@ -208,13 +217,13 @@ try {
     if (Date.now() >= until) throw new Error('the member that keeps the fight going never saw it start');
     await sleep(fightSecs * 1000);
   }
-  for (let n = 1; n <= runs; ++n) await visit(n);
+  for (let r = 0; r < runs; ++r) await Promise.all(proxies.map((proxy, i) => visit(r * visitors + i + 1, proxy)));
 } catch (e) {
   lines.push(`error: ${e.stack || e.message}`);
   process.exitCode = 1;
 } finally {
   await host.close().catch(() => {});
-  await proxy.stop();
+  await Promise.all(proxies.map((proxy) => proxy.stop()));
   await site.stop();
   stopAll();
 }
@@ -225,8 +234,9 @@ else {
   lines.push('mark (s since navigation, MiB over the line by then: site and WebSockets)');
   for (const r of rows) {
     lines.push(`visitor ${r.n}:`);
-    for (const k of ['html', 'front', 'button', 'click', 'startNow', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted', 'ownStart'])
+    for (const k of ['html', 'front', 'button', 'click', 'startNow', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted', 'ownStart', 'fightFrame'])
       lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
+    lines.push(`  disc reads of 100 ms or more: ${r.slowReads.count}, ${(r.slowReads.ms / 1000).toFixed(1)} s in all`);
     lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
     lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
     const ms = (v) => (v === null ? 'n/a' : `${v} ms`);

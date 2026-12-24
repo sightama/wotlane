@@ -7561,6 +7561,47 @@ namespace
         return readUntil(s, "");
     }
 
+    // The monsters a world fight with bots gives its seats, as its MATCH line says them, against native/net/world_bot_species.txt: the
+    // same cases the page's guess of the bots' monsters is checked against (web/match_prefetch.test.mjs), so a change of the server's
+    // rule fails here until both the file and the page follow it
+    TEST(world_bot_species_are_the_ones_the_page_expects)
+    {
+        std::ifstream in(fs::path(__FILE__).parent_path() / "world_bot_species.txt");
+        CHECK(in.good());
+        int cases = 0;
+        for (std::string line; std::getline(in, line);)
+        {
+            if (line.empty() || line[0] == '#')
+                continue;
+            std::istringstream fields(line);
+            std::string picks, want;
+            int seats = 0;
+            fields >> picks >> seats >> want;
+            ServerConfig cfg = worldConfig();
+            cfg.maxPlayers = seats;
+            cfg.worldBuild = "b1";   // seats past 8 need it (the big-fight tables)
+            cfg.worldStartWaitMs = 60000;   // the first to join starts it once all are in (Start now)
+            RunningServer rs(cfg);
+            std::vector<std::unique_ptr<LineSocket>> socks;
+            std::istringstream list(picks);
+            for (std::string pick; std::getline(list, pick, ',');)
+            {
+                auto &s = *socks.emplace_back(std::make_unique<LineSocket>());
+                hello(s, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+                s.sendLine("JOIN WRLD P" + std::to_string(socks.size()) + " " + pick);
+                CHECK(readUntil(s, "JOINED") == "JOINED WRLD");
+            }
+            socks[0]->sendLine("SET start=1");
+            const auto match = worldMatch(*socks[0]);
+            const std::string got = match.count("monsters") ? match.at("monsters") : "";
+            if (got != want)
+                std::printf("  %s with %d seats: monsters=%s, the file says %s\n", picks.c_str(), seats, got.c_str(), want.c_str());
+            CHECK(got == want);
+            ++cases;
+        }
+        CHECK(cases >= 5);
+    }
+
     TEST(world_room_is_listed_from_the_start_with_fixed_settings_and_no_owner)
     {
         ServerConfig cfg = worldConfig();
