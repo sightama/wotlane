@@ -103,7 +103,7 @@ function runProbe(p) {
     const rows = Array.from({ length: visitors }, (_, i) => {
       const base = p.browser === 'firefox' ? 31000 : 22500, promoted = base + i * 400 + p.block * 100 - (p.arm === 'on' && p.browser === 'firefox' ? 3000 : 0);
       return { n: i + 1, made_up: true, marks: { click: { t: 1000, bytes: 1 << 20 }, firstFrame: { t: 17000, bytes: 36 << 20 }, promoted: { t: promoted, bytes: 42 << 20 } },
-        total: 46 << 20, errors: [], gaps: { joinerStreamMs: 90, joinerOwnMs: 70, keeperMs: 45 } };
+        total: 46 << 20, errors: [], gaps: { joinerStreamMs: 90, joinerOwnMs: 70, keeperMs: 45 }, tries: 1, promotedTry: 1 };
     });
     writeFileSync(join(dir, 'results.json'), JSON.stringify({ made_up: true, rows }, null, 2) + '\n');
     return Promise.resolve({ rows, ok: true });
@@ -139,7 +139,8 @@ const lines = [dryRun ? 'REPORT OF MADE-UP VISITS (dry run): not a measurement' 
 for (const b of browsers)
   for (const arm of ['off', 'on']) {
     const s = summaries[b][arm];
-    lines.push(`${b} ${arm}: ${s.visits} visit(s), ${s.failed} failed join(s); medians: Join to first frame ${f(s.firstFrameS)} s, to promotion ${f(s.promotedS)} s; `
+    lines.push(`${b} ${arm}: first try: ${s.firstTryJoined} of ${s.visits} visit(s) promoted on their first join, median Join to promotion ${f(s.firstTryPromotedS)} s`);
+    lines.push(`${b} ${arm}: ${s.visits} visit(s), ${s.failed} failed join(s) (no promotion on any try); medians: Join to first frame ${f(s.firstFrameS)} s, to promotion ${f(s.promotedS)} s; `
       + `MiB by first frame ${f(s.mibByFirstFrame)}, by promotion ${f(s.mibByPromotion)}, in all ${f(s.mibTotal)}; worst frame gap: joiner on the stream `
       + `${f(s.joinerStreamGapMs, 0)} ms, on its own game ${f(s.joinerOwnGapMs, 0)} ms, keeper ${f(s.keeperGapMs, 0)} ms`);
   }

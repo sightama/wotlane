@@ -39,15 +39,18 @@ const MiB = (b) => b / (1 << 20);
 
 // one arm's visits (join_probe results.json rows): seconds from the Join click to the first stream frame and to the promotion, MiB over
 // the visitor's line by each and in all, the worst frame gaps (the joiner on the stream and on its own game, the keeper during the
-// visit), the failed joins (no promotion), and the visits that are no whole measurement: made up (a dry run's), of a probe run that
-// failed (join_probe exited badly or gave fewer visits than asked), or with page errors (a crashed visitor)
+// visit), the failed joins (no promotion), the joins promoted on the game's first join (none after a take-out and the page's retry), and
+// the visits that are no whole measurement: made up (a dry run's), of a probe run that failed (join_probe exited badly or gave fewer
+// visits than asked), or with page errors (a crashed visitor)
 export function armSummary(rows) {
   const since = (r, k) => (r.marks?.[k] && r.marks?.click ? (r.marks[k].t - r.marks.click.t) / 1000 : null);
   const kept = (f) => rows.map(f).filter((v) => v !== null && v !== undefined);
   return {
     visits: rows.length,
     failed: rows.filter((r) => !r.marks?.promoted).length,
+    firstTryJoined: rows.filter((r) => r.promotedTry === 1).length,   // promoted on the game's first join: no retry after a take-out
     promotedS: kept((r) => since(r, 'promoted')),
+    firstTryPromotedS: kept((r) => (r.promotedTry === 1 ? since(r, 'promoted') : null)),
     firstFrameS: kept((r) => since(r, 'firstFrame')),
     mibByFirstFrame: kept((r) => (r.marks?.firstFrame ? MiB(r.marks.firstFrame.bytes) : null)),
     mibByPromotion: kept((r) => (r.marks?.promoted ? MiB(r.marks.promoted.bytes) : null)),

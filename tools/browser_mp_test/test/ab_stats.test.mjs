@@ -122,3 +122,11 @@ test('decide: the flag stays off when Firefox is not faster on the whole with it
 test('armSummary: a visit with no total (null) has none, not 0 MiB', () => {
   assert.deepEqual(armSummary([row(1000, 17000, 30000, { total: null })]).mibTotal, []);
 });
+
+test('armSummary: a join promoted on its first try counts in firstTryJoined; one promoted only after the page tried again does not, and is no failed join', () => {
+  const s = armSummary([row(1000, 17000, 30000, { tries: 1, promotedTry: 1 }), row(1000, 17000, 95000, { tries: 2, promotedTry: 2 }),
+    row(1000, 17000, null, { tries: 2, promotedTry: null })]);
+  assert.equal(s.firstTryJoined, 1);
+  assert.equal(s.failed, 1);
+  assert.deepEqual(s.firstTryPromotedS, [29]);
+});
