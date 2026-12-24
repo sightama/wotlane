@@ -13356,6 +13356,21 @@ namespace
         CHECK(!ana->failed && !bia->failed);
     }
 
+    // ServerConfig::testStepAt: the switch with no slow member, once the sealed frames reach it (the native determinism check's)
+    TEST(step_switch_test_flag_forces_it_at_a_frame)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.testStepAt = 300;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t, WorldMember &, ClientConfig &c) { c.wire = p::kWireStepSwitch; });
+        uint8_t step = 0;
+        CHECK(waitFor([&] { return ms[0]->client.stepFrom(step) != MatchClient::kNoFrame; }, 15000));
+        CHECK(ms[0]->client.stepFrom(step) > 300u && step == 2u);
+        CHECK(!ms[0]->failed && !ms[1]->failed);
+    }
+
     // a client whose game cannot switch (its wire below kWireStepSwitch) takes no Step and says no StepSeen, even when its HELLO said
     // the level (#599 review): the server then holds it back from the switch frame rather than feed a 60 Hz game the 30 Hz frames
     TEST(step_switch_client_below_its_wire_takes_no_step)
