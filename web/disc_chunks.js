@@ -111,11 +111,13 @@
   // when it fails) and cut to size. With no index (a 404, the server is not split) and for anything the index does not list, `baseFetch`
   // answers as it is. An index that fails another way is an error: falling back to the whole file would hide a broken server. At most
   // `maxInflight` chunk files are in flight at once. A chunk already asked for is not asked for again while it is in flight: a second
-  // read waits for the same download. A waiting game read's chunk file starts before waiting background ones (disc_cache.js prefetch,
-  // whose reads say nothing waits for them), and a background chunk a game read joins counts as the game's from then on. The oldest
-  // waiting background chunk still starts once `maxInflight` game chunks have started while background ones waited (one count for the
-  // queue), so a steady line of game reads cannot hold back for good a chunk the game may want next. `onBytes(size, {background})` hears
-  // each chunk that arrived once, `background` true when no game read waited for it.
+  // read waits for the same download. A "game" read is any read not marked background: in the page, the boot and match prefetches and
+  // the main thread's own disc reads. The game's thread is a worker and reads with synchronous XHR (syncChunkReader below), so its
+  // reads never come here and share nothing with these downloads. A waiting game read's chunk file starts before waiting background
+  // ones (disc_cache.js prefetch, whose reads say nothing waits for them), and a background chunk a game read joins counts as the
+  // game's from then on. The oldest waiting background chunk still starts once `maxInflight` game chunks have started while background
+  // ones waited (one count for the queue), so a steady line of game reads cannot hold back for good a chunk the game may want next.
+  // `onBytes(size, {background})` hears each chunk that arrived once, `background` true when no game read waited for it.
   function chunkedFetch(baseFetch, { subtle = null, maxInflight = 12, tries = 3, retryDelayMs = 300, onBytes = null, nonce = randomNonce, log = console.error } = {}) {
     const indexes = new Map();     // base -> Promise of the index, or null when the server has none
     const manifests = new Map();   // base + digest -> Promise of the manifest
