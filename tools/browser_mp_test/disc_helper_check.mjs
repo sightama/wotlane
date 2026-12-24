@@ -63,26 +63,40 @@ const launch = {
 };
 const all = [];
 let failed = false;
-for (const name of browsers) {
-  const browser = await launch[name]();
-  const page = await (await browser.newContext()).newPage();
-  marked = false;
-  downloads = [];
-  await page.goto(`http://127.0.0.1:${port}/p/page.html?worker=/w/worker.js&disc=data/game.iso&chunks=${chunks.join(',')}`);
-  const r = await Promise.race([page.evaluate(() => window.__check), new Promise((done) => setTimeout(() => done({ error: 'timed out after 60 s' }), 60000))]);
-  const version = browser.version();
-  await browser.close();
-  const reads = (r.runs ?? []).flatMap((run) => run.workers.flatMap((w) => w.reads.map((x) => ({ ...x, worker: w.label, hit: !downloads.includes(x.chunk) }))));
-  const checks = {
-    isolated: r.isolated === true,
-    'every read a hit': reads.length === 6 && reads.every((x) => x.hit && x.status === 206 && x.bytes === 1048576),
-    'no read waits 250 ms': reads.every((x) => x.ms < 250),
-    'onmessage never sees the port, its first message is load': (r.runs ?? []).every((run) => run.workers.every((w) => w.seen[0] === 'cmd,url,chunks' && !w.seen.some((s) => /wotmDiscPort/.test(s)))),
-  };
-  if (r.error || Object.values(checks).some((ok) => !ok)) failed = true;
-  all.push({ browser: name, version, error: r.error ?? null, checks, reads, hitsReported: (r.runs ?? []).map((run) => run.hits) });
+const WORKERS = 5, READS = 6;   // page.js: two pool workers, one later (two reads), two after those were terminated
+try {
+  for (const name of browsers) {
+    const browser = await launch[name]();
+    let r, timer;
+    try {
+      const page = await (await browser.newContext()).newPage();
+      marked = false;
+      downloads = [];
+      await page.goto(`http://127.0.0.1:${port}/p/page.html?worker=/w/worker.js&disc=data/game.iso&chunks=${chunks.join(',')}`);
+      r = await Promise.race([page.evaluate(() => window.__check),
+        new Promise((done) => { timer = setTimeout(() => done({ error: 'timed out after 60 s' }), 60000); })]);
+    } catch (e) {
+      r = { error: String(e?.message ?? e) };
+    } finally {
+      clearTimeout(timer);
+    }
+    const version = browser.version();
+    await browser.close();
+    const workers = (r.runs ?? []).flatMap((run) => run.workers);
+    const reads = workers.flatMap((w) => w.reads.map((x) => ({ ...x, worker: w.label, hit: !downloads.includes(x.chunk) })));
+    const checks = {
+      isolated: r.isolated === true,
+      'every read a hit': reads.length === READS && reads.every((x) => x.hit && x.status === 206 && x.bytes === 1048576),
+      'no read waits 250 ms': reads.length === READS && reads.every((x) => x.ms < 250),
+      'onmessage never sees the port, its first message is load': workers.length === WORKERS
+        && workers.every((w) => w.seen[0] === 'cmd,url,chunks' && !w.seen.some((s) => /wotmDiscPort/.test(s))),
+    };
+    if (r.error || Object.values(checks).some((ok) => !ok)) failed = true;
+    all.push({ browser: name, version, error: r.error ?? null, checks, reads, hitsReported: (r.runs ?? []).map((run) => run.hits) });
+  }
+} finally {
+  server.close();
 }
-server.close();
 if (args.includes('--json')) console.log(JSON.stringify(all, null, 2));
 else for (const b of all) {
   console.log(`${b.browser} ${b.version}${b.error ? `: ${b.error}` : ''}`);

@@ -374,7 +374,7 @@ function syncDiscXHR(Base, client, chunks = null, { onHit = null, onRead = null 
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { cachingFetch, evictOld, prefetch, cachedChunks, syncReadHelper, syncReadClient, syncDiscXHR, givePorts, helperPorts, takePort };
 else if (typeof document === 'undefined' && globalThis.name === HELPER_NAME) {
-  // this is the helper worker (a page of Firefox starts it below)
+  // this is the helper worker (every page starts it below, and hands it a port per game worker)
   const subtle = globalThis.crypto?.subtle;
   const serve = syncReadHelper(discChunks.chunkedFetch(globalThis.fetch.bind(globalThis), { subtle }), { caches: globalThis.caches, subtle, estimate: globalThis.navigator?.storage?.estimate ? () => navigator.storage.estimate() : null });
   globalThis.onmessage = helperPorts(serve);   // the page hands it one port per game worker (givePorts)
