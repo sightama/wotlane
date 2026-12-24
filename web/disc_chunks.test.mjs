@@ -226,6 +226,99 @@ test('a chunk a background read fetched is reported as background, a game read\'
   assert.deepEqual(reported, [[8, false], [8, true]]);
 });
 
+// ---- a chunk asked for twice, and the game's reads before the background's ----
+
+// a server whose chunk files each wait until open() lets the oldest waiting one through; `order` lists the chunks in the order their
+// requests started. 64 bytes: chunks 0 to 7
+const BIG = 64;
+function gatedServer({ bad } = {}) {
+  const net = fakeServer({ size: BIG, file: Uint8Array.from({ length: BIG }, (_, i) => i), bad });
+  const gates = [], order = [];
+  const fn = async (url, init) => {
+    const m = /(\d+)\.bin/.exec(String(url));
+    if (!m) return net(url, init);
+    order.push(Number(m[1]));
+    await new Promise((resolve) => gates.push(resolve));
+    return net(url, init);
+  };
+  fn.order = order;
+  fn.open = () => gates.shift()?.();
+  fn.waiting = () => gates.length;
+  return fn;
+}
+const until = async (done, what) => {
+  for (let i = 0; i < 500 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.ok(done(), what);
+};
+const chunkRange = (n, extra = {}) => ({ ...range(n * CHUNK, n * CHUNK + CHUNK - 1), ...extra });
+const chunkBytes = (n) => Array.from({ length: CHUNK }, (_, i) => n * CHUNK + i);
+
+test('a game read of a chunk a background read is downloading waits for that download: one request, counted once, as the game\'s', async () => {
+  const net = gatedServer();
+  const reported = [];
+  const f = make(net, { onBytes: (n, how) => reported.push([n, how.background]) });
+  const back = f('http://x/data/game.iso', chunkRange(3, { background: true }));
+  await until(() => net.waiting() === 1, 'the background request started');
+  const game = f('http://x/data/game.iso', chunkRange(3));
+  net.open();
+  assert.deepEqual(await bytesOf(await game), chunkBytes(3));
+  assert.deepEqual(await bytesOf(await back), chunkBytes(3));
+  assert.deepEqual(net.order, [3]);
+  assert.deepEqual(reported, [[CHUNK, false]]);
+});
+
+test('a game read that joins a background chunk still waiting for a slot moves it ahead of the other background chunks', async () => {
+  const net = gatedServer();
+  const f = make(net, { maxInflight: 1 });
+  const reads = [0, 1, 2].map((n) => f('http://x/data/game.iso', chunkRange(n, { background: true })));
+  await until(() => net.waiting() === 1, 'chunk 0 started');
+  const game = f('http://x/data/game.iso', chunkRange(2));   // 1 and 2 wait behind 0
+  net.open();
+  await until(() => net.order.length === 2, 'the next chunk started');
+  assert.deepEqual(net.order, [0, 2]);
+  net.open();
+  assert.deepEqual(await bytesOf(await game), chunkBytes(2));
+  await until(() => net.order.length === 3, 'the last chunk started');
+  net.open();
+  await Promise.all(reads);
+  assert.deepEqual(net.order, [0, 2, 1]);
+});
+
+test('a waiting game read goes before waiting background reads, and the background ones still go after maxInflight game chunks', async () => {
+  const net = gatedServer();
+  const f = make(net, { maxInflight: 1 });
+  const reads = [f('http://x/data/game.iso', chunkRange(0, { background: true }))];
+  await until(() => net.waiting() === 1, 'chunk 0 started');
+  reads.push(f('http://x/data/game.iso', chunkRange(1, { background: true })));
+  for (const n of [2, 3, 4, 5]) reads.push(f('http://x/data/game.iso', chunkRange(n)));   // a steady line of game reads
+  for (let k = 1; k <= 5; k++) {
+    net.open();
+    await until(() => net.order.length === k + 1, `chunk request ${k + 1} started`);
+  }
+  net.open();
+  await Promise.all(reads);
+  assert.deepEqual(net.order, [0, 2, 1, 3, 4, 5]);
+});
+
+test('a shared chunk that fails fails every read waiting for it, and the next read asks the network again', async () => {
+  const net = gatedServer({ bad: (n, attempt) => (n === 4 && attempt < 3 ? new Uint8Array(CHUNK) : null) });   // wrong bytes, 3 times
+  const f = make(net, { tries: 3, retryDelayMs: 0, nonce: counter() });
+  const back = f('http://x/data/game.iso', chunkRange(4, { background: true }));
+  await until(() => net.waiting() === 1, 'the background request started');
+  const game = f('http://x/data/game.iso', chunkRange(4));
+  for (let k = 1; k <= 3; k++) {
+    await until(() => net.waiting() === 1, `try ${k} waits`);
+    net.open();
+  }
+  await assert.rejects(game, /SHA-256/);
+  await assert.rejects(back, /SHA-256/);
+  const again = f('http://x/data/game.iso', chunkRange(4));
+  await until(() => net.waiting() === 1, 'a new request for the chunk');
+  net.open();
+  assert.deepEqual(await bytesOf(await again), chunkBytes(4));
+  assert.deepEqual(net.order, [4, 4, 4, 4]);
+});
+
 // ---- with the browser cache on top ----
 
 function fakeCaches() {
