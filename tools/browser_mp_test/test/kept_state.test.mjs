@@ -16,6 +16,7 @@ const joined = [L('W2 joined (watching), 4 player(s)'), L('W2 watches the fight 
 const reached = '[server] lobby 0: W2 reached the match (watching)';
 const expired = (f) => L(`the kept state of frame ${f} expired`);
 const ask = (f) => L(`M2,M1 send the fight's state at frame ${f} for 1 joiner(s)`);
+const arrived = (f) => L(`the fight's state at frame ${f} arrived (1 bytes, 1 ms, 2 of 2 donor(s) alike)`);
 const log = (...parts) => parts.flat().join('\n') + '\n';
 const NAMES = { first: 'W1', second: 'W2' };
 
@@ -26,7 +27,7 @@ test('a state that expired before the second watcher joined: one fresh ask, no k
 });
 
 test('a state that expired between the second watcher\'s join and its game asking (the release check\'s log): one fresh ask', () => {
-  const v = keptStateVerdict(log(head, joined, expired(413), reached, ask(520), expired(520)), NAMES);
+  const v = keptStateVerdict(log(head, joined, expired(413), reached, ask(520), arrived(520), expired(520)), NAMES);   // 520 is W2's own
   assert.equal(v.expired, true);
   assert.equal(v.ok, true);
 });
@@ -76,4 +77,9 @@ test('the state the first watcher got is the last one that arrived between its w
   const after = [L("the fight's state at frame 600 arrived (1 bytes, 1 ms, 2 of 2 donor(s) alike)")];
   const v = keptStateVerdict(log(head, again, expired(413), joined, reached, L('W2 gets the kept state of frame 450'), after), NAMES);
   assert.deepEqual([v.expired, v.ok], [false, true]);
+  assert.match(v.detail, /frame 450/);
+});
+
+test('a kept state of another frame than the one the first watcher got fails', () => {
+  assert.equal(keptStateVerdict(log(head, joined, reached, L('W2 gets the kept state of frame 999')), NAMES).ok, false);
 });

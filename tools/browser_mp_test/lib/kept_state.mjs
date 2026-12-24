@@ -11,9 +11,9 @@ const indexOf = (text, re, from = 0) => {
 // `text`: the server log; `first`, `second`: the watchers' names. The state the first watcher got is the last one that arrived between
 // its "watches the fight in progress" and the second watcher's join. It was kept for the second watcher if it had not expired by the
 // second watcher's "reached the match" after its join: the server logs that line and attaches the watcher (its game asks for the state)
-// in one handler. Kept: the watcher gets the kept state and the donors are not asked again. Expired: exactly one new ask and no kept
-// state. One case shows no expiry line: when the server's tick has not dropped an old state yet, attaching the watcher drops it
-// silently (wotm_net_server.cpp attachWatcher) and asks again, so a fresh ask with no expiry before it fails here.
+// in one handler. Kept: the watcher gets the kept state of that frame and the donors are not asked again. Expired: exactly one new
+// ask and no kept state. One case shows no expiry line: when the server's tick has not dropped an old state yet, attaching the watcher
+// drops it silently (wotm_net_server.cpp attachWatcher) and asks again, so a fresh ask with no expiry before it fails here.
 // Returns { expired, ok, detail }
 export function keptStateVerdict(text, { first, second }) {
   const fail = (detail) => ({ expired: false, ok: false, detail });
@@ -30,7 +30,7 @@ export function keptStateVerdict(text, { first, second }) {
   const expiry = indexOf(text, new RegExp(`the kept state of frame ${frame} expired`), watched);
   const expired = expiry >= 0 && expiry < reached;
   const asks = count(text.slice(joined), ASK);
-  const gotKept = new RegExp(`${second} gets the kept state of frame`).test(text.slice(joined));
-  const ok = expired ? asks === 1 && !gotKept : gotKept && asks === 0;
-  return { expired, ok, detail: `frame ${frame} ${expired ? 'expired before' : 'still kept when'} ${second}'s game connected; ${asks} new ask(s), ${gotKept ? '' : 'no '}kept state given` };
+  const kept = /gets the kept state of frame (\d+)/.exec(text.slice(joined).split('\n').find((l) => l.includes(`${second} gets the kept state`)) ?? '');
+  const ok = expired ? asks === 1 && !kept : kept?.[1] === frame && asks === 0;
+  return { expired, ok, detail: `frame ${frame} ${expired ? 'expired before' : 'still kept when'} ${second}'s game connected; ${asks} new ask(s), ${kept ? `the kept state of frame ${kept[1]} given` : 'no kept state given'}` };
 }
