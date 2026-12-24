@@ -7,6 +7,7 @@
 #include "wotm_lockstep.hpp"
 #include "wotm_net_clock.hpp"
 #include "wotm_net_scenezip.hpp"
+#include "wotm_net_statezip.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_judging.hpp"
 #include "wotm_net_rttgate.hpp"
@@ -2471,6 +2472,114 @@ namespace
         for (size_t i = 0; i < 2000; ++i)
             b[(i * 29 + f * 7) % b.size()] = static_cast<uint8_t>(f + i);   // what moved
         return b;
+    }
+
+    constexpr size_t kStatezipGoldenSize = 371523;        // pack(stateLike(1 MiB)): its size and FNV-1a hash, the same on every machine
+    constexpr uint64_t kStatezipGoldenHash = 0x2cd558e1e8cdb516ull;
+
+    // a drop-in state's stand-in for wotm_net_statezip.hpp's tests: `n` bytes like RAM pages (runs of one value, counters, noise), the
+    // same on every machine
+    std::vector<uint8_t> stateLike(size_t n)
+    {
+        std::vector<uint8_t> v(n);
+        uint32_t x = 12345;
+        for (size_t i = 0; i < n; ++i)
+        {
+            x = x * 1103515245u + 12345u;
+            const size_t page = i / 4096;
+            v[i] = page % 3 == 0 ? 0 : page % 3 == 1 ? static_cast<uint8_t>(i / 16) : static_cast<uint8_t>(x >> 24);
+        }
+        return v;
+    }
+
+    // unpacks all of `packed` (as MatchClient does, in steps of `step` bytes): the state, or empty with `why`
+    std::vector<uint8_t> unpackAll(const std::vector<uint8_t> &packed, size_t maxRaw, std::string &why, size_t step = 64 * 1024)
+    {
+        wotm_net::statezip::Unpacker u;
+        if (!u.start(packed.data(), packed.size(), maxRaw, why))
+            return {};
+        for (;;)
+        {
+            const auto s = u.step(step);
+            if (s == wotm_net::statezip::Unpacker::Step::Done)
+                return u.take();
+            if (s == wotm_net::statezip::Unpacker::Step::Failed)
+            {
+                why = u.why();
+                return {};
+            }
+        }
+    }
+
+    // a drop-in state goes compressed (wotm_net_statezip.hpp): it comes back byte for byte, in whatever steps it is unpacked, empty
+    // included, and far smaller than raw
+    TEST(statezip_round_trip_is_exact)
+    {
+        for (const size_t n : {size_t(0), size_t(1), size_t(4096), size_t(3) << 20})
+        {
+            const std::vector<uint8_t> raw = stateLike(n);
+            const std::vector<uint8_t> packed = wotm_net::statezip::pack(raw);
+            std::string why;
+            for (const size_t step : {size_t(1000), size_t(1) << 20})
+                CHECK(unpackAll(packed, wotm_net::proto::kMaxSnapshot, why, step) == raw && why.empty());
+            if (n == (size_t(3) << 20))
+                CHECK(packed.size() < raw.size() / 2);
+        }
+    }
+
+    // two donors pack the same state to the same bytes (the server compares their copies byte for byte, and a member may be a browser
+    // and the other a native game or the server's copy): the packing is one fixed setting of one vendored zstd, so its bytes are the same
+    // on every machine this suite runs on (Linux, Windows, macOS, wasm), which the hash below holds to
+    TEST(statezip_packs_the_same_state_to_the_same_bytes_on_every_machine)
+    {
+        const std::vector<uint8_t> raw = stateLike(size_t(1) << 20);
+        const std::vector<uint8_t> a = wotm_net::statezip::pack(raw), b = wotm_net::statezip::pack(raw);
+        CHECK(a == b);
+        uint64_t h = 0xcbf29ce484222325ull;   // FNV-1a
+        for (const uint8_t c : a)
+            h = (h ^ c) * 0x100000001b3ull;
+        CHECK(a.size() == kStatezipGoldenSize && h == kStatezipGoldenHash);
+        if (a.size() != kStatezipGoldenSize || h != kStatezipGoldenHash)
+            std::printf("  statezip golden: size %zu hash 0x%016llx\n", a.size(), static_cast<unsigned long long>(h));
+    }
+
+    // the bytes come from another player: a stream cut short, corrupt, of more than one frame, not a stream, or opening to more than the
+    // limit is refused, the last before anything is made for it
+    TEST(statezip_refuses_cut_corrupt_and_oversized_streams)
+    {
+        const std::vector<uint8_t> raw = stateLike(size_t(1) << 20);
+        const std::vector<uint8_t> packed = wotm_net::statezip::pack(raw);
+        std::string why;
+        std::vector<uint8_t> cut(packed.begin(), packed.begin() + ptrdiff_t(packed.size() / 2));
+        CHECK(unpackAll(cut, wotm_net::proto::kMaxSnapshot, why).empty() && !why.empty());
+        std::vector<uint8_t> corrupt = packed;
+        corrupt[corrupt.size() / 2] ^= 0x5A;
+        why.clear();
+        CHECK(unpackAll(corrupt, wotm_net::proto::kMaxSnapshot, why).empty() && !why.empty());
+        std::vector<uint8_t> twice = packed;
+        twice.insert(twice.end(), packed.begin(), packed.end());
+        why.clear();
+        CHECK(unpackAll(twice, wotm_net::proto::kMaxSnapshot, why).empty() && !why.empty());
+        const std::vector<uint8_t> notOne = {'W', 'D', 'I', '2', 0, 0, 0, 0};
+        why.clear();
+        CHECK(unpackAll(notOne, wotm_net::proto::kMaxSnapshot, why).empty() && !why.empty());
+        const std::vector<uint8_t> skippable = {0x50, 0x2A, 0x4D, 0x18, 0, 0, 0, 0};   // a zstd skippable frame: no state in it
+        why.clear();
+        CHECK(unpackAll(skippable, wotm_net::proto::kMaxSnapshot, why).empty() && why == "not a packed state");
+        {
+            wotm_net::statezip::Unpacker failed;   // what a failed unpacking made is let go at once
+            std::vector<uint8_t> corrupt2 = packed;
+            corrupt2[corrupt2.size() / 2] ^= 0x5A;
+            CHECK(failed.start(corrupt2.data(), corrupt2.size(), wotm_net::proto::kMaxSnapshot, why));
+            auto s = wotm_net::statezip::Unpacker::Step::More;
+            while (s == wotm_net::statezip::Unpacker::Step::More)
+                s = failed.step(64 * 1024);
+            CHECK(s == wotm_net::statezip::Unpacker::Step::Failed && failed.madeBytes() == 0);
+        }
+        wotm_net::statezip::Unpacker u;   // a size past the limit: refused at the start, nothing made
+        why.clear();
+        CHECK(!u.start(packed.data(), packed.size(), raw.size() - 1, why) && !why.empty() && u.madeBytes() == 0);
+        CHECK(u.start(packed.data(), packed.size(), raw.size(), why) && u.madeBytes() == raw.size());
     }
 
     // the stream to a thin spectator: the first frame alone, then each against the one before, back byte for byte; a frame against the
@@ -8598,9 +8707,7 @@ namespace
         ClientConfig c = clientFor(cfg.port, ana);
         c.bots = p::seatList(matchField(fight, "bots"), 8);
         auto m = std::make_unique<WorldMember>();
-        m->state.resize(stateBytes);
-        for (size_t i = 0; i < m->state.size(); ++i)
-            m->state[i] = static_cast<uint8_t>(i * 7 + 3);
+        m->state = stateLike(stateBytes);   // packs to about a third of its size, so its transfer still takes the wire a while
         m->answerDelay = answerDelay;
         m->idle = idle;
         std::string err;
@@ -15678,6 +15785,33 @@ namespace
         CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed && !bia->failed);
     }
 
+    // a drop-in state travels packed (wotm_net_statezip.hpp): the donor's MatchClient packs it, the server relays the packed bytes, and the
+    // joiner's unpacks it, byte for byte what the donor's game gave, with far fewer bytes on the joiner's line
+    TEST(dropin_state_arrives_packed_and_unpacks_exactly)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->state = stateLike(size_t(3) << 20);
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) &&
+              waitStartedRunning(tia.client, 5000));
+        tia.play(tia.client.firstMissing());
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 20000));
+        CHECK(state == copy->state && tia.client.snapshotRefusal().empty());
+        CHECK(tia.client.snapshotBytesReceived() < copy->state.size() / 2);
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
     // a thin seat taken mid-fight gets none of the copy's frames while its game loads the stage (it sends no samples yet), so they do not
     // share its line with the load; its first sample (its game is at the fight and draws) starts them
     TEST(thin_joiner_gets_frames_from_its_first_sample)
@@ -17155,7 +17289,8 @@ namespace
         std::vector<uint8_t> got;
         uint32_t from = 0;
         CHECK(waitFor([&] { return tia.client.snapshot(got, from); }, 10000));
-        CHECK(tia.client.snapshotBytesReceived() >= 60000u);
+        CHECK(got == copy->state);
+        CHECK(tia.client.snapshotBytesReceived() >= wotm_net::statezip::pack(copy->state).size());   // the bytes over its line: packed
         CHECK(!ana->failed && !copy->failed);
     }
 

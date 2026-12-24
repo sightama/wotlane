@@ -10,7 +10,7 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                               [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--stay-thin]
                               [--drop-promote] [--host-after <s>] [--kill-copy-at <s>] [--lag-member <frame>] [--park] [--world-mods <list>]
                               [--member-env NAME=value]...
-                              [--joiner-env NAME=value]... [--out <dir>]
+                              [--joiner-env NAME=value]... [--copy-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
                 must take that member out while the first member and the copy play on
@@ -56,6 +56,7 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
   --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
                 spaces or wildcards in it
   --joiner-env  one more variable for Cy's game only (repeatable), e.g. WOTM_FRAMESPIN=50
+  --copy-env    one more variable for the server's copy (repeatable, wotm_server --sim-env), e.g. WOTM_NET_SAVESTATE=<dir>
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
 A local wotm_server --world (native/net/build, sh tools/test_net.sh notest) with a 5 s countdown and --sim-exe: the server starts the
 headless game as its copy of the fight. Every game (members, joiner, copy) writes its per-frame state hash (WOTM_STATEHASH) and runs
@@ -67,10 +68,10 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= drop_promote= repair= world_mods= member_env= joiner_env= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= drop_promote= repair= world_mods= member_env= joiner_env= copy_env= out=
 host_after= lag_member= park= kill_copy_at=
 while [ $# -gt 0 ]; do
-    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--host-after|--kill-copy-at|--lag-member|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--copy-env|--world-mods|--thin-exit|--host-after|--kill-copy-at|--lag-member|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --members) members=$2; shift 2 ;;
@@ -99,6 +100,11 @@ while [ $# -gt 0 ]; do
                 *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --member-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
             esac
             member_env="$member_env $2"; shift 2 ;;
+        --copy-env)
+            case $2 in
+                *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --copy-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
+            esac
+            copy_env="$copy_env --sim-env $2"; shift 2 ;;
         --joiner-env)
             case $2 in
                 *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --joiner-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
@@ -169,7 +175,7 @@ if [ -n "$copy_host" ]; then
 fi
 # shellcheck disable=SC2086
 "$server" --port "$port" --world $bots --world-wait 5 ${world_mods:+--world-mods "$world_mods"} $timing --diag-dir "$out/diag" "$@" \
-    --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} ${thin_exit:+--sim-env "WOTM_THIN_EXITAT=$thin_exit"} ${thin_sync:+--sim-env WOTM_THIN_RECORDSYNC=1} \
+    --sim-env WOTM_AIVSAI=1 $copy_env ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} ${thin_exit:+--sim-env "WOTM_THIN_EXITAT=$thin_exit"} ${thin_sync:+--sim-env WOTM_THIN_RECORDSYNC=1} \
     >"$out/server.log" 2>&1 &
 pids="$pids $!"
 sleep 0.5
