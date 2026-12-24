@@ -1241,7 +1241,7 @@ cause can be read afterwards without asking anyone to copy logs.
   With rollback on ("Rollback"): `rb_win` (the frames this PC runs past its newest confirmed input), `rb_n` and `rb_frames` (the
   window's rollbacks and frames redone), `rb_redo_ms` (a redone frame, with the state it keeps) and `rb_save_ms` (a state kept).
   `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window over the network and from the
-  browser's disc cache (`web/diag.js` DiscWatch; Firefox's synchronous reads through the helper worker are not counted). A match
+  browser's disc cache (`web/diag.js` DiscWatch, the game's worker threads' synchronous reads included). A match
   start whose first frames came late with a large `disc_net_mb` waited on its download.
 - **What the server adds.** Every 5 s of a started match, one line per player: `transport` (ws or enet), `hz`, `delay`, `rtt_ms`,
   `rtt_high_ms`, `rtt_level_ms` (the round trip the delay covers: what the ping stays at or under 4/5 of the last 8 s), `in_pkts`

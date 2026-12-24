@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { cachingFetch, evictOld, prefetch, cachedChunks, syncReadHelper, syncReadClient, syncDiscXHR } = createRequire(import.meta.url)('./disc_cache.js');
+const { cachingFetch, evictOld, prefetch, cachedChunks, syncReadHelper, syncReadClient, syncDiscXHR, givePorts, helperPorts, takePort } = createRequire(import.meta.url)('./disc_cache.js');
 
 const CHUNK = 8;   // bytes per chunk in these tests
 const SIZE = 20;   // the fake file: bytes 0..19 (chunks 0, 1 and a short 2)
@@ -436,4 +436,93 @@ test('bytes a worker fetched of another version than the helper\'s are not kept'
   assert.equal(await get(serve, 0, 16), null);
   await serve({ op: 'put', url, start: 0, bytes: FILE.slice(0, 16), etag: '"v1"' });
   assert.deepEqual(await get(serve, 0, 16), [...FILE.slice(0, 16)]);
+});
+
+// the page's Worker for givePorts: records what it was made with and every message posted to it
+class FakeWorker {
+  constructor(url, opts) {
+    if (url === 'bad') throw new TypeError('bad worker script');
+    this.url = url;
+    this.opts = opts;
+    this.posted = [];
+  }
+  postMessage(m, transfer) { this.posted.push({ m, transfer }); }
+  terminate() { this.ended = true; }
+}
+class FakeChannel {
+  constructor() { this.port1 = { name: 'port1' }; this.port2 = { name: 'port2' }; }
+}
+const fakeHelper = () => ({ posted: [], postMessage(m, transfer) { this.posted.push({ m, transfer }); } });
+
+test('givePorts hands each game worker one port to the helper before anything else is posted to it, and leaves other workers alone', () => {
+  const helper = fakeHelper();
+  const W = givePorts(FakeWorker, helper, FakeChannel);
+  const game = new W('wotm.js', { name: 'em-pthread', workerData: 'em-pthread' });
+  assert.ok(game instanceof FakeWorker);
+  assert.ok(game instanceof W);
+  assert.equal(Object.getPrototypeOf(game), FakeWorker.prototype);
+  assert.deepEqual([game.url, game.opts], ['wotm.js', { name: 'em-pthread', workerData: 'em-pthread' }]);
+  assert.equal(game.posted.length, 1);
+  assert.equal(game.posted[0].m.wotmDiscPort.name, 'port2');
+  assert.deepEqual(game.posted[0].transfer, [game.posted[0].m.wotmDiscPort]);
+  assert.equal(helper.posted.length, 1);
+  assert.equal(helper.posted[0].m.port.name, 'port1');
+  assert.deepEqual(helper.posted[0].transfer, [helper.posted[0].m.port]);
+  const other = new W('other.js', { name: 'something' });
+  const bare = new W('plain.js');
+  assert.deepEqual([other.posted, bare.posted, helper.posted.length], [[], [], 1]);
+  assert.throws(() => new W('bad', { name: 'em-pthread' }), TypeError);
+  assert.equal(helper.posted.length, 1, 'a worker that failed to start gets no port');
+  assert.equal(W.prototype, FakeWorker.prototype);
+});
+
+test('givePorts tells the helper to drop a game worker\'s port when the worker is terminated', () => {
+  const helper = fakeHelper();
+  const W = givePorts(FakeWorker, helper, FakeChannel);
+  const a = new W('wotm.js', { name: 'em-pthread' });
+  new W('wotm.js', { name: 'em-pthread' });
+  a.terminate();
+  assert.equal(a.ended, true);
+  const [first, second, drop] = helper.posted.map((p) => p.m);
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(drop, { drop: first.id });
+  assert.equal(helper.posted.length, 3);
+});
+
+test('helperPorts serves each port it is given and closes and forgets one it is told to drop', async () => {
+  const served = [];
+  const onmessage = helperPorts((m) => { served.push(m); return Promise.resolve(); });
+  const port = { closed: false, close() { this.closed = true; } };
+  onmessage({ data: { port, id: 7 } });
+  assert.equal(onmessage.ports.size, 1);
+  await port.onmessage({ data: { op: 'ping' } });
+  assert.deepEqual(served, [{ op: 'ping' }]);
+  onmessage({ data: { drop: 7 } });
+  assert.equal(port.closed, true);
+  assert.equal(port.onmessage, null);
+  onmessage({ data: { drop: 7 } });   // twice, or for a worker it never had: nothing happens
+  onmessage({ data: 'other' });
+  assert.equal(onmessage.ports.size, 0);
+});
+
+test('takePort takes the port message before the worker\'s own onmessage sees it, and passes every other message on', () => {
+  const scope = new EventTarget();
+  const port = takePort(scope);
+  const seen = [];
+  scope.onmessage = null;
+  scope.addEventListener('message', (e) => seen.push(e.data));   // Emscripten's handler, added after
+  const p = { name: 'port2' };
+  scope.dispatchEvent(new MessageEvent('message', { data: { wotmDiscPort: p } }));
+  scope.dispatchEvent(new MessageEvent('message', { data: { cmd: 1 } }));
+  assert.equal(port(), p);
+  assert.deepEqual(seen, [{ cmd: 1 }]);
+});
+
+test('the client with no port to the helper misses at once: no ping, no wait', () => {
+  const posted = [];
+  let t = 0;
+  const client = syncReadClient((m) => posted.push(m.op), { ready: () => false, now: () => (t += 1) });
+  assert.equal(client.ask('http://x/data/game.iso', 0, 8), null);
+  client.remember('http://x/data/game.iso', 0, new Uint8Array(8));
+  assert.deepEqual(posted, []);
 });
