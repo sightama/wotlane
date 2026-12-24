@@ -64,13 +64,14 @@ export function armSummary(rows) {
   };
 }
 
-// The rule, fixed before the first run. The flag goes on only if every condition holds; otherwise it stays off, with the reasons:
+// The rule, fixed before the first run. The flag goes on only if every condition holds; otherwise it stays off, with the reasons. A join
+// counts only on its first try: one promoted after a take-out and the page's retry is a missed join, and its time is not counted:
 // - Firefox (whose slow promotion it is for): the median Join-to-promotion is at least 1.0 s shorter with the flag, and the
 //   Mann-Whitney test of the two arms gives p < 0.05 in that direction (the off arm the slower on the whole);
 // - Chromium: the median Join-to-promotion is no more than 0.5 s longer with the flag;
-// - in each browser, no more failed joins with the flag than without;
+// - in each browser, no more joins missed on the first try with the flag than without;
 // - in each browser, the median worst frame gap of the keeper (the others) and of the joiner on its own game grows by no more than 50 ms;
-// - each arm has at least RULE.minVisits promotions, and as many of each gap's samples.
+// - each arm has at least RULE.minVisits first-try promotions, and as many of each gap's samples.
 // It fails closed: an arm with a made-up visit, a visit of a failed probe run or a visit with page errors keeps the flag off, and so does
 // anything that cannot be compared (no samples).
 export const RULE = {
@@ -88,18 +89,20 @@ export function decide(byBrowser) {
       if (s.probeFailed > 0) reasons.push(`${browser} ${arm}: ${s.probeFailed} visit(s) of a probe run that failed`);
       if (s.crashed > 0) reasons.push(`${browser} ${arm}: ${s.crashed} visit(s) with page errors (a crashed visitor)`);
     }
-    if (off.promotedS.length < RULE.minVisits || on.promotedS.length < RULE.minVisits) {
-      reasons.push(`${browser}: too few promotions (${off.promotedS.length} off, ${on.promotedS.length} on; ${RULE.minVisits} each needed)`);
+    const missed = (s) => s.visits - s.firstTryJoined;
+    if (missed(on) > missed(off)) reasons.push(`${browser}: ${missed(on)} join(s) missed on the first try on, ${missed(off)} off`);
+    const offS = off.firstTryPromotedS, onS = on.firstTryPromotedS;
+    if (offS.length < RULE.minVisits || onS.length < RULE.minVisits) {
+      reasons.push(`${browser}: too few first-try promotions (${offS.length} off, ${onS.length} on; ${RULE.minVisits} each needed)`);
       continue;
     }
-    const gain = median(off.promotedS) - median(on.promotedS), mw = mannWhitney(off.promotedS, on.promotedS);
-    numbers.push(`${browser}: promotion median ${median(off.promotedS).toFixed(1)} s off, ${median(on.promotedS).toFixed(1)} s on (p ${mw.p.toFixed(3)})`);
+    const gain = median(offS) - median(onS), mw = mannWhitney(offS, onS);
+    numbers.push(`${browser}: first-try promotion median ${median(offS).toFixed(1)} s off, ${median(onS).toFixed(1)} s on (p ${mw.p.toFixed(3)})`);
     if (browser === 'firefox' && !(gain >= RULE.firefoxGainS && mw.p < RULE.firefoxP && mw.u1 > mw.mu))
       reasons.push(`firefox: promotion ${gain.toFixed(1)} s sooner by median (p ${mw.p.toFixed(3)}, ${mw.u1 > mw.mu ? 'faster' : 'not faster'} on the whole); `
         + `${RULE.firefoxGainS} s, p < ${RULE.firefoxP} and faster on the whole needed`);
     if (browser === 'chromium' && !(-gain <= RULE.chromiumLossS))
       reasons.push(`chromium: promotion ${(-gain).toFixed(1)} s later; no more than ${RULE.chromiumLossS} s allowed`);
-    if (on.failed > off.failed) reasons.push(`${browser}: ${on.failed} failed join(s) on, ${off.failed} off`);
     for (const [k, who] of [['keeperGapMs', 'keeper'], ['joinerOwnGapMs', 'joiner on its own game']]) {
       if (off[k].length < RULE.minVisits || on[k].length < RULE.minVisits) {
         reasons.push(`${browser}: too few gap samples of the ${who} (${off[k].length} off, ${on[k].length} on; ${RULE.minVisits} each needed)`);

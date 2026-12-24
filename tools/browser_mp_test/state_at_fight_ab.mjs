@@ -71,12 +71,12 @@ const probeArgs = (p, base = out) => ['--browser', p.browser, '--runs', String(v
 const rule = [
   `state-at-fight A/B, ${new Date().toISOString()}: ${blocks} block(s) x ${visitors} visitor(s) per arm and browser (${blocks * visitors} visits each), `
     + `${mbps} Mbit/s, ${Number(delay) * 2} ms round trip, ${fight} s of fight first; machine load ${loadavg().map((x) => x.toFixed(1)).join(' ')} on ${cpus().length} cores`,
-  'The flag goes on only if all of these hold; otherwise it stays off, with the reasons:',
+  'The flag goes on only if all of these hold; otherwise it stays off, with the reasons. A join counts only on its first try: one promoted after a take-out and the page\'s retry is a missed join, and its time is not counted:',
   `- Firefox: the median Join-to-promotion is at least ${RULE.firefoxGainS} s shorter with the flag, and the Mann-Whitney test of the two arms gives p < ${RULE.firefoxP} with the flag the faster on the whole;`,
   `- Chromium: the median Join-to-promotion is no more than ${RULE.chromiumLossS} s longer with the flag;`,
-  '- in each browser, no more failed joins (a visit with no promotion) with the flag than without;',
+  '- in each browser, no more joins missed on the first try with the flag than without;',
   `- in each browser, the median worst frame gap of the keeping member and of the joiner on its own game grows by no more than ${RULE.gapGrowthMs} ms;`,
-  `- each arm has at least ${RULE.minVisits} promotions in each browser.`,
+  `- each arm has at least ${RULE.minVisits} first-try promotions in each browser.`,
   'Reported besides, not in the rule: Join to the first stream frame, MiB over the joiner\'s line by its first frame, by its promotion and in all, and the joiner\'s worst gap on the stream.',
 ].join('\n');
 console.log(rule);
