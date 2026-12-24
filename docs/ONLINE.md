@@ -531,7 +531,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   world says so first. A refused client gets `bigmap-ram`, which names the stream instead of the RAM when it has the 128 MB game. This holds for a computer measured slow (`hz=30`, `ram=128`) as well, with or without
   the phone flag. A MATCH that would still have the phone run its own
   game (no `thin=1`, or `promote=1`) sends the page back to the choice with the same refusal (`phoneOwnGameOnBigMap`).
-  `node tools/browser_mp_test/bigmap_phones.mjs --mods <folder>` checks both ways in an iPhone (WebKit) and an Android phone (Chrome).
+  `node tools/browser_mp_test/bigmap_phones.mjs --mods <folder>` checks both ways in an iPhone (WebKit) and an Android phone (Playwright's Chromium on the graphics card).
   A big-map stage's MATCH carries `bigmap=1`, for which
   the page loads `big/wotm.js` instead of `wotm.js`. Both builds share one simulation id. On a big-map stage the page plays as a thin
   player without `?thin=1`: the server seats a client that asked to join on the stream first (`promote=1`, the page's default) as a

@@ -4,28 +4,29 @@ import { cpSync, existsSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmS
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
-import { REPO, launchBrowsers, launchFirefox, loadPlaywright, startLocal } from './lib/infra.mjs';
+import { REPO, cdpBrowser, drawsAsAsked, launchBrowsers, launchFirefox, loadPlaywright, startLocal, webglRenderer } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
 import { contextOptions } from './lib/phone.mjs';
-import { bigMapRefusal } from './lib/bigmap.mjs';
+import { bigMapRefusal, worldRefusals } from './lib/bigmap.mjs';
 import { unexpectedConsoleErrors } from './lib/logs.mjs';
 
-const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder> --join thin|stream [--browser firefox|chromium|chrome|webkit] [--site <dist>] [--server <wotm_server>]
+const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder> --join thin|stream [--browser firefox|chromium|chromium-gpu|chrome|webkit] [--site <dist>] [--server <wotm_server>]
                                                      [--seconds S] [--phone | --phone-size] [--cpu-throttle N] [--device-memory GB] [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city)
   --join     thin: the page opens with ?thin=1 and only draws the copy's frames; stream: the page's default join (stream-first: it
              draws the copy's frames while its own game catches up hidden, then switches to the game)
   --browser  firefox (Playwright's, on the graphics card; default), chromium (Playwright's, software GL: the big-map gate refuses it),
+             chromium-gpu (Playwright's Chromium on the graphics card; a software renderer fails the run),
              chrome (the installed Chrome on its GPU; WOTM_LANE_AWAY=1) or webkit (Playwright's, Safari's engine, in a persistent profile for OPFS)
   --site     a web_dist built with tools/build_web.sh --big (default <runtime>/web_dist)
   --server   the wotm_server to run (default native/net/build/wotm_server): another commit's, to measure a join rule against
   --seconds  how long the page is measured once it draws (default 90)
-  --phone    (chrome, chromium, webkit) a phone: in Chromium an Android phone (412x915 at 2.6x, touch, a mobile user agent), in WebKit
+  --phone    (chrome, chromium, chromium-gpu, webkit) a phone: in Chromium an Android phone (412x915 at 2.6x, touch, a mobile user agent), in WebKit
              Playwright's iPhone 13 held sideways: what web/lobby.js phoneDevice reads, so the RAM gate (helloRam) keeps it to the 64 MB
              build and the big map refuses it (reported as refused)
   --phone-size  that phone's screen with no phone signals: how a phone-class device the gate lets in draws
   --bigmap-phone  the page is opened with WOTM_BIGMAP_PHONE=1: a phone may load big maps, to draw the copy's stream only (web/lobby.js)
-  --cpu-throttle N  (chrome, chromium) CDP slows the page's main thread N times (its workers keep their speed)
+  --cpu-throttle N  (chrome, chromium, chromium-gpu) CDP slows the page's main thread N times (its workers keep their speed)
   --device-memory GB  what navigator.deviceMemory says (Chrome reports 0.25 to 8; the gate refuses under 4)
 What runs: wotm_server --world on cities 1,4 with --bigmap-stages 1, bots, the server clock and the thin stream, its copy the 128 MB
 native build (runtime/build_server) with the mods; N1, a native 128 MB thin player (hidden, muted), starts the big-map fight; then
@@ -60,9 +61,9 @@ function args() {
     else if (k === '--device-memory') o.deviceMemory = Number(v());
     else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
-  if ((o.phone || o.phoneSize) && o.browser === 'firefox') { console.error(`error: ${o.phone ? '--phone' : '--phone-size'} needs --browser chrome, chromium or webkit (Firefox has no phone view)`); process.exit(2); }
-  if (o.cpuThrottle > 1 && !['chrome', 'chromium'].includes(o.browser)) { console.error('error: --cpu-throttle needs --browser chromium or chrome (DevTools protocol)'); process.exit(2); }
-  if (!o.mods || !['thin', 'stream'].includes(o.join) || !['chrome', 'chromium', 'firefox', 'webkit'].includes(o.browser) || !(o.seconds > 0) ||
+  if ((o.phone || o.phoneSize) && o.browser === 'firefox') { console.error(`error: ${o.phone ? '--phone' : '--phone-size'} needs --browser chrome, chromium, chromium-gpu or webkit (Firefox has no phone view)`); process.exit(2); }
+  if (o.cpuThrottle > 1 && !cdpBrowser(o.browser)) { console.error('error: --cpu-throttle needs --browser chromium, chromium-gpu or chrome (DevTools protocol)'); process.exit(2); }
+  if (!o.mods || !['thin', 'stream'].includes(o.join) || !['chrome', 'chromium', 'chromium-gpu', 'firefox', 'webkit'].includes(o.browser) || !(o.seconds > 0) ||
       !(o.cpuThrottle >= 1) || !(o.deviceMemory >= 0)) {
     console.error(USAGE);
     process.exit(2);
@@ -71,9 +72,13 @@ function args() {
 }
 
 const o = args();
+if (!existsSync(o.mods)) { console.error(`no mods folder at ${o.mods}`); process.exit(2); }
 const rt = join(REPO, 'runtime');
 const site0 = o.site || join(rt, 'web_dist');
 if (!existsSync(join(site0, 'big', 'wotm.wasm'))) { console.error(`no big/wotm.wasm in ${site0}: sh tools/build_web.sh --big`); process.exit(2); }
+if (!existsSync(join(site0, 'messages.js'))) { console.error(`no messages.js in ${site0}: not a web_dist (tools/build_web.sh)`); process.exit(2); }
+// the big-map refusal as the site under test words it (its own messages.js: --site can be another build than this checkout)
+const siteRefusals = worldRefusals(join(site0, 'messages.js'));
 const exe = join(rt, 'build_server', 'ps2xRuntime', 'wotm');
 if (!existsSync(exe)) { console.error(`no ${exe}: sh tools/setup_server_build.sh`); process.exit(2); }
 const out = o.out || mkdtempSync(join(os.tmpdir(), 'bigmap-join-'));
@@ -184,6 +189,10 @@ try {
   if (o.deviceMemory)   // what navigator.deviceMemory says (Chrome: 0.25 to 8)
     await context.addInitScript((gb) => Object.defineProperty(Navigator.prototype, 'deviceMemory', { get: () => gb, configurable: true }), o.deviceMemory);
   const page = context.pages()[0] ?? await context.newPage();
+  // the renderer the page draws with (judgeJoin fails a chromium-gpu view in software)
+  result.renderer = await webglRenderer(page);
+  console.log(`${o.browser}: WebGL renderer ${result.renderer || '(none)'}`);
+  if (!drawsAsAsked(o.browser, result.renderer)) throw new Error(`chromium-gpu drew in software (${result.renderer || 'no renderer named'})`);
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push({ text: m.text(), url: m.location().url ?? '' }); });
   page.on('pageerror', (e) => consoleErrors.push({ text: `uncaught: ${e?.message ?? e}`, url: page.url() }));   // never on the console
   if (o.cpuThrottle > 1)   // CDP slows the page's main thread only (not its workers)
@@ -200,7 +209,7 @@ try {
   let first = null, refusal = '';
   while (Date.now() < end && first === null && !refusal) {
     first = firstFrameAt(await log());
-    refusal = bigMapRefusal(await pageText()) ?? '';
+    refusal = bigMapRefusal(await pageText(), siteRefusals) ?? '';
     if (first === null && !refusal) await sleep(1000);
   }
   result.refused = refusal || null;   // the gate (helloRam: a phone, under 4 GB or software GL) keeps the page to its 64 MB build
