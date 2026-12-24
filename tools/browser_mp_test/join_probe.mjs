@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { chromiumOptions, firefoxOptions, freePort, loadPlaywright, REPO } from './lib/infra.mjs';
 import { startThrottleProxy } from './lib/throttle_proxy.mjs';
 import { startProdSite, ensureChunks, ensureBrotli } from './lib/prod_site.mjs';
-import { joinMarks, chunkKind, visitEnd, phaseGaps, windowGap, kGapMs, sampleFrameGaps, pageLogReader } from './lib/joinmarks.mjs';
+import { joinMarks, chunkKind, visitEnd, phaseGaps, windowGap, kGapMs, sampleFrameGaps, pageLogReader, chunkFetches, stoppedWhy } from './lib/joinmarks.mjs';
 import { traceDisc, discTraceSummary, traceWarmer, lobbyAsksAfterBoot } from './lib/disc_trace.mjs';
 
 const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
@@ -23,6 +23,8 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --runs N          visitors, one after the other, each in a fresh profile (default 1)
   --visitors N      first visitors at once in each run, each in its own fresh profile and on its own line (--mbps, --delay) (default 1);
                     with --no-keeper they start the world's fight together, and each visit ends --stay s after its first fight frame
+  --shared-line     the --visitors share one line (--mbps, --delay) as pages on one home connection do; each visitor's own bytes then
+                    come from its resource timings
   --fight S         seconds of fight before the first visitor comes (default 20)
   --stay S          seconds a visitor stays after its promotion, or after its own fight start (--cold) (default 5)
   --dwell S         seconds a visitor stays on the front panel before it presses Join (default 0: at once), as a player who reads it
@@ -111,8 +113,11 @@ children.push(spawn(serverExe, ['--port', String(tcp), '--ws-port', String(ws), 
   ...many('server-arg')],
 { stdio: ['ignore', serverLog, serverLog] }));
 children.push(spawn('caffeinate', ['-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' }));   // no display wake (hands off)
-// each visitor's own line (--visitors: one each)
-const proxies = await Promise.all(Array.from({ length: visitors }, () => startThrottleProxy({ target: { host: '127.0.0.1', port: site.port }, mbps, delayMs })));
+// each visitor's own line (--visitors: one each), or one line for them all (--shared-line)
+const sharedLine = args.includes('--shared-line');
+const lineCount = sharedLine ? 1 : visitors;
+const proxies = await Promise.all(Array.from({ length: lineCount }, () => startThrottleProxy({ target: { host: '127.0.0.1', port: site.port }, mbps, delayMs })));
+const lineOf = (i) => proxies[sharedLine ? 0 : i];
 
 const pw = await loadPlaywright();
 // Caddy's own certificate: Chromium trusts its key (an ignored certificate error would turn the HTTP cache off), Firefox ignores the error
@@ -122,7 +127,7 @@ const host = await pw.chromium.launch(chromium());
 const log = (page) => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '');
 const rows = [];
 let keeperPage = null;   // the member that keeps the fight going (its frame gaps are the others' during each visit)
-const lines = [`visitor ${browserName}, line ${mbps ? mbps + ' Mbit/s' : 'no cap'}, ${delayMs * 2} ms round trip; load ${loadavg().map((x) => x.toFixed(1)).join(' ')}`];
+const lines = [`visitor ${browserName}, ${sharedLine ? `${visitors} visitors on one line` : 'line'} ${mbps ? mbps + ' Mbit/s' : 'no cap'}, ${delayMs * 2} ms round trip; load ${loadavg().map((x) => x.toFixed(1)).join(' ')}`];
 
 async function joinWorld(page, name, monster) {
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
@@ -218,7 +223,10 @@ async function visit(n, proxy) {
   // the game's disc reads that took 100 ms or more (its "[boot] ... disc: LSN ... in <ms> ms" lines): the ones the cache did not serve at once
   const slow = seen.map(([, l]) => /disc: LSN \d+, \d+ sectors \(ISO\) in ([0-9.]+) ms/.exec(l)).filter((m) => m && Number(m[1]) >= 100).map((m) => Number(m[1]));
   const slowReads = { count: slow.length, ms: Math.round(slow.reduce((a, b) => a + b, 0)) };
-  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, slowReads, discTrace, lobbyAsks, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
+  const fetches = chunkFetches(perf?.resources ?? []);   // this page's own, also on a shared line
+  const matchToFightMs = at.match && at.fightFrame ? at.fightFrame.t - at.match.t : null;
+  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, slowReads, discTrace, lobbyAsks, resources: perf?.resources ?? [], disc: perf?.disc ?? null,
+    fetches, matchToFightMs, stopped: stoppedWhy(seen.map(([, l]) => l).join('\n')) });
 }
 
 try {
@@ -233,7 +241,7 @@ try {
     if (Date.now() >= until) throw new Error('the member that keeps the fight going never saw it start');
     await sleep(fightSecs * 1000);
   }
-  for (let r = 0; r < runs; ++r) await Promise.all(proxies.map((proxy, i) => visit(r * visitors + i + 1, proxy)));
+  for (let r = 0; r < runs; ++r) await Promise.all(Array.from({ length: visitors }, (_, i) => visit(r * visitors + i + 1, lineOf(i))));
 } catch (e) {
   lines.push(`error: ${e.stack || e.message}`);
   process.exitCode = 1;
@@ -264,7 +272,9 @@ else {
     }
     lines.push(`  joins ${r.tries}, promoted on join ${r.promotedTry ?? 'none'} (a later join is the page's retry after a take-out)`);
     lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
-    lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
+    lines.push(`  total ${MiB(r.total)} MiB over the line${sharedLine ? ' (every visitor\'s)' : ''}${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
+    const fx = r.fetches;
+    lines.push(`  match start to first fight frame ${r.matchToFightMs === null ? 'n/a' : `${(r.matchToFightMs / 1000).toFixed(1)} s`}; this page ${MiB(fx.bytes)} MiB over the network, ${fx.chunkFiles} chunk files, ${fx.refetched} fetched more than once (${MiB(fx.refetchedBytes)} MiB extra); match stopped: ${r.stopped ?? 'no'}`);
     const ms = (v) => (v === null ? 'n/a' : `${v} ms`);
     lines.push(`  worst frame gap: joiner on the stream ${ms(r.gaps.joinerStreamMs)}, on its own game ${ms(r.gaps.joinerOwnMs)}, keeper ${ms(r.gaps.keeperMs)}`);
   }

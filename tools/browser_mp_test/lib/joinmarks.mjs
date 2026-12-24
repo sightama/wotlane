@@ -160,3 +160,24 @@ export function sampleFrameGaps(gapMs, g = globalThis) {
     Object.defineProperty(lines, '__marked', { value: true });
   } });
 }
+
+// The page's resource timings ({ name, transfer }) as what it took over the network: `bytes` in all, the disc chunk files it downloaded
+// (`chunkFiles`, a retry URL being the same file) and those it downloaded more than once (`refetched`, with the bytes of the extra
+// downloads). A transfer of 0 came from the HTTP cache, not over the line. On a line several pages share, these are this page's own.
+export function chunkFetches(resources) {
+  const downloads = new Map();   // chunk file path -> bytes of each download
+  let bytes = 0;
+  for (const r of resources) {
+    bytes += r.transfer || 0;
+    const path = new URL(r.name).pathname;
+    if (!(r.transfer > 0) || !/^\/data\/[^/]+\/\d+\.bin$/.test(path)) continue;
+    downloads.set(path, [...(downloads.get(path) ?? []), r.transfer]);
+  }
+  const extra = [...downloads.values()].filter((d) => d.length > 1);
+  return { bytes, chunkFiles: downloads.size, refetched: extra.length, refetchedBytes: extra.reduce((a, d) => a + d.slice(1).reduce((x, y) => x + y, 0), 0) };
+}
+
+// Why the page's match stopped (its first "[net] stopped: <why>" line: taken out, refused, a lost connection), or null
+export function stoppedWhy(text) {
+  return /\[net\] stopped: (.*)$/m.exec(text)?.[1] ?? null;
+}

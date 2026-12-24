@@ -2,7 +2,7 @@
 // ABOUTME: resource timings and the bytes sampled over its line. Run with `node --test tools/browser_mp_test/test/`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chunkKind, joinMarks, visitEnd, phaseGaps, windowGap, sampleFrameGaps, pageLogReader } from '../lib/joinmarks.mjs';
+import { chunkKind, joinMarks, visitEnd, phaseGaps, windowGap, sampleFrameGaps, pageLogReader, chunkFetches, stoppedWhy } from '../lib/joinmarks.mjs';
 
 const lists = {
   boot: { 'game.iso': [0, 1], 'SCUS_971.97': [0] },
@@ -199,4 +199,23 @@ test('joinMarks: one join promoted is try 1 of 1; no join at all is 0 tries and 
   const none = joinMarks({ seen: [[500, '0.40s [web] page']], samples: [[0, 0]], at: {}, perf: null, kind: () => 'page' });
   assert.equal(none.tries, 0);
   assert.equal(none.promotedTry, null);
+});
+
+test('chunkFetches: the page\'s bytes over the network, and the chunk files it fetched more than once (a retry URL is the same file)', () => {
+  const at = (path, transfer) => ({ name: `https://localhost:9/${path}`, transfer });
+  const r = chunkFetches([
+    at('wotm.wasm', 4000),
+    at('data/iso1/7.bin', 100), at('data/iso1/7.bin', 100),                 // the game and a prefetch both downloaded chunk 7
+    at('data/iso1/8.bin', 100), at('data/iso1/8.bin?retry=r1', 100),        // a retry after a bad copy is a second download too
+    at('data/iso1/9.bin', 100), at('data/iso1/9.bin', 0),                    // the second came from the HTTP cache: not over the line
+    at('data/elf1/0.bin', 50),
+  ]);
+  assert.deepEqual(r, { bytes: 4550, chunkFiles: 4, refetched: 2, refetchedBytes: 200 });
+  assert.deepEqual(chunkFetches([]), { bytes: 0, chunkFiles: 0, refetched: 0, refetchedBytes: 0 });
+});
+
+test('stoppedWhy: the reason of the page\'s first "[net] stopped" line, null when its match never stopped', () => {
+  const log = '24.07s [net] start: player 2 of 8\n38.10s [net] stopped: taken out: 20.0 s behind the server clock\n39.00s [net] stopped: again';
+  assert.equal(stoppedWhy(log), 'taken out: 20.0 s behind the server clock');
+  assert.equal(stoppedWhy('1.00s [web] display 60.0 Hz'), null);
 });
