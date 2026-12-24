@@ -1062,9 +1062,12 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   - **Its presses:** a ring per face button or shoulder over the bottom of the game's frame, in a pad's layout, the moment it samples
     the press (`wotm_thin::drawEcho`).
 - **A slow link** (`--thin-pace`, off by default): the server hands a frame to a thin client on a WebSocket only while the frames
-  already on their way to it are not late by more than 80 ms past that connection's fastest round trip of the last 10 s
+  already on their way to it are not late by more than 80 ms past that connection's round trip on an empty line
   (`ServerConfig::thinPaceLateMs`; `native/net/wotm_net_sendlag.hpp` `SendLag`, from a ping after each frame, whose pong comes back once
-  the other end has read the frame; such a ping leaves the round trip of the delay advice alone). Without it, the server hands over the
+  the other end has read the frame; such a ping leaves the round trip of the delay advice alone). That base is the fastest round trip of
+  the last 10 s, or the last one measured on an empty line when faster: on a link a little slower than the stream the line never empties
+  by itself, so when no pong came back within 5 ms of that round trip for 10 s, the next frame waits until the frames before it are read
+  and goes after a ping of its own. Without it, the server hands over the
   newest frame whenever its own write buffer is empty, and the frames queue in its socket, any proxy and the slow link: at 5 Mbit/s a
   frame is 1.3 to 1.9 s old when it opens, at 2 Mbit/s about 4 s. With it (30-monster frames, `wotm_net_test thinlink_table` with
   `WOTM_THINLINK_FRAMES`): at 5 Mbit/s and 40 ms 21.8 frames a second, 209 ms old at the 95th percentile; at 3 Mbit/s 328 to 483 ms; at

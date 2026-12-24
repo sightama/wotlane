@@ -2523,6 +2523,99 @@ namespace
         CHECK(lag.lateUs(2'000'000) > 1'000'000);   // still very late: the oldest kept is long out
     }
 
+    // A modelled slow link for SendLag (no real time): one ordered queue that takes each frame `frameMs` (times 1 plus or minus
+    // `vary`, at random), a fixed round trip after it; a frame offered at 30 a second, a ping after each frame sent (a pace ping) and one
+    // every 100 ms (WsLink's). `drain`: frames go as SendLag::next says (its round trip on an empty line); else only while not late
+    struct ModelledLink
+    {
+        double fps = 0;              // frames sent a second
+        uint64_t mostOverUs = 0;     // the most the base was above the true round trip
+    };
+    ModelledLink modelledLink(double frameMs, double rttMs, double vary, int seconds, bool drain)
+    {
+        constexpr uint64_t kBudgetUs = 80'000;
+        wotm_net::SendLag lag;
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<double> size(1.0 - vary, 1.0 + vary);
+        const uint64_t rtt = static_cast<uint64_t>(rttMs * 1000.0), start = 1'000'000, end = start + seconds * 1'000'000ull;
+        std::deque<std::pair<uint64_t, uint64_t>> pongs;   // (the ping's send time, when its pong comes back)
+        uint64_t freeAt = 0, lastPing = 0, nextFrame = start, nextPing = start, sent = 0;
+        ModelledLink r;
+        using Mark = wotm_net::SendLag::Mark;
+        const auto ping = [&](uint64_t now, Mark mark) {
+            lastPing = std::max(now, lastPing + 1);   // rising, as WsLink's are
+            lag.pingSent(lastPing, mark);
+            pongs.push_back({lastPing, std::max(now, freeAt) + rtt});   // behind what the queue still holds
+        };
+        for (uint64_t t = start; t < end; t += 1000)
+        {
+            for (; !pongs.empty() && pongs.front().second <= t; pongs.pop_front())
+                lag.pongBack(pongs.front().first, t);
+            if (t >= nextPing)
+                ping(t, Mark::Plain), nextPing = t + 100'000;
+            if (t >= nextFrame)
+            {
+                nextFrame += 33'333;
+                const wotm_net::SendLag::Next next =
+                    drain ? lag.next(t, kBudgetUs)
+                          : (lag.lateUs(t) <= kBudgetUs ? wotm_net::SendLag::Next::Send : wotm_net::SendLag::Next::Hold);
+                if (next != wotm_net::SendLag::Next::Hold)
+                {
+                    if (next == wotm_net::SendLag::Next::PingFirst)
+                        ping(t, Mark::Clean);
+                    freeAt = std::max<double>(static_cast<double>(t), static_cast<double>(freeAt)) + frameMs * 1000.0 * size(rng);
+                    ++sent;
+                    ping(t, Mark::AfterData);
+                }
+            }
+            if (lag.baseUs() > 0)
+                r.mostOverUs = std::max(r.mostOverUs, lag.baseUs() > rtt ? lag.baseUs() - rtt : 0);
+        }
+        r.fps = static_cast<double>(sent) / seconds;
+        return r;
+    }
+
+    // Neon on #624: on a link a little slower than the stream the line never empties, the true round trip leaves the window and the
+    // base follows the queue up. With SendLag::next a round trip on an empty line comes at least every kCleanEveryUs
+    TEST(sendlag_the_base_stays_the_true_round_trip_on_a_link_that_never_goes_idle)
+    {
+        for (double frameMs : {33.4, 34.0, 36.0, 40.0, 45.0, 50.0})
+            for (double rttMs : {20.0, 60.0, 150.0, 250.0})
+                for (double vary : {0.0, 0.1})
+                {
+                    const ModelledLink now = modelledLink(frameMs, rttMs, vary, 300, true), before = modelledLink(frameMs, rttMs, vary, 300, false);
+                    if (now.mostOverUs > 20'000 || now.fps < before.fps - 1.0)
+                        std::fprintf(stderr, "  %.1f ms a frame, %.0f ms, vary %.1f: base up to %llu ms over, %.1f fps (%.1f without)\n", frameMs,
+                                     rttMs, vary, static_cast<unsigned long long>(now.mostOverUs / 1000), now.fps, before.fps);
+                    CHECK(now.mostOverUs <= 20'000);
+                    CHECK(now.fps >= before.fps - 1.0);
+                }
+    }
+
+    // the line is empty once the ping after the last data is back, plain pings still out or not; only then a clean ping counts, and
+    // with none back for kCleanEveryUs next() holds frames until the line is empty, then asks for one first
+    TEST(sendlag_a_clean_ping_counts_once_the_data_before_it_is_read)
+    {
+        using L = wotm_net::SendLag;
+        constexpr uint64_t s = 1'000'000, budget = 80'000;
+        L lag;
+        lag.pingSent(s, L::Mark::AfterData), lag.pingSent(s + 1, L::Mark::Plain);
+        lag.pongBack(s, s + 40'000);   // the frame is read; the plain ping is still out
+        CHECK(lag.lineEmpty() && lag.outstanding() == 1u);
+        const uint64_t stale = s + L::kCleanEveryUs;   // no clean round trip yet: one is due
+        CHECK(lag.next(stale, budget) == L::Next::PingFirst);
+        lag.pingSent(stale, L::Mark::AfterData);       // a frame went with no clean ping before it
+        CHECK(!lag.lineEmpty() && lag.next(stale + 1, budget) == L::Next::Hold);
+        lag.pingSent(stale + 2, L::Mark::Clean);       // not on an empty line: does not count
+        CHECK(lag.next(stale + 3, budget) == L::Next::Hold);
+        lag.pongBack(stale + 2, stale + 50'000);
+        CHECK(lag.lineEmpty() && lag.next(stale + 50'001, budget) == L::Next::PingFirst);
+        lag.pingSent(stale + 50'002, L::Mark::Clean);   // on an empty line: while it is out, frames go as the lateness says
+        CHECK(lag.next(stale + 50'003, budget) == L::Next::Send);
+        lag.pongBack(stale + 50'002, stale + 90'000);
+        CHECK(lag.next(stale + 90'001, budget) == L::Next::Send && lag.next(stale + 90'000 + L::kCleanEveryUs, budget) == L::Next::PingFirst);
+    }
+
     TEST(scenezip_packs_each_frame_against_the_one_before)
     {
         wotm_net::scenezip::Packer pack;
@@ -14555,6 +14648,7 @@ namespace
         double otherFps = 0, otherAgeMed = 0, otherAgeP95 = 0;
         std::vector<double> loopAgeP95;   // with loops: each one's frame age p95
         std::vector<int> loopBaseMs;      // and the highest base round trip the server judged by in it
+        std::vector<double> loopFps;      // and Tia's frames a second in it
     };
 
     double percentile(std::vector<double> v, double q)
@@ -14719,6 +14813,7 @@ namespace
                          static_cast<double>(ages.size()) / loopS, percentile(ages, 0.5), percentile(ages, 0.95), base, late);
             r.loopAgeP95.push_back(percentile(ages, 0.95));
             r.loopBaseMs.push_back(base);
+            r.loopFps.push_back(static_cast<double>(ages.size()) / loopS);
         }
         return r;
     }
@@ -14749,7 +14844,8 @@ namespace
     // stays busy the base round trip must not climb (each loop's within 10 ms of the first's), nor the frames' age with it (each loop's
     // p95 within 12% of the first's plus 33 ms: the loops measured on the same frames, paced and not, rose at most 6% over the first,
     // doubled for a loaded machine, and a p95 moves by whole frames, one every 33 ms), and under a limit of its own from the first loop
-    // on: 400 ms at 5 Mbit/s, 1400 ms at 2 Mbit/s
+    // on: 400 ms at 5 Mbit/s, 1400 ms at 2 Mbit/s. And the frames keep coming, with a base measured: in every loop at least 15 frames a
+    // second at 5 Mbit/s and 6 at 2 Mbit/s, and a base above 0 (a p95 of no frames is 0, a base never measured -1)
     TEST(thinlink_long_run_keeps_its_base)
     {
         const char *on = std::getenv("WOTM_THINLINK_LONG");
@@ -14757,11 +14853,16 @@ namespace
             return;
         const char *path = std::getenv("WOTM_THINLINK_FRAMES");
         const RecordedFrames rec = path && *path ? RecordedFrames(path, 600) : RecordedFrames::synthetic(300, 24 * 1024);
-        for (const auto &[kbit, rtt, mostAgeMs] : {std::tuple{5000, 40, 400.0}, std::tuple{2000, 150, 1400.0}})
+        CHECK(!rec.a.empty() && !rec.b.empty());   // a file missing, or with no frames of one of the two seats
+        if (rec.a.empty() || rec.b.empty())
+            return;
+        for (const auto &[kbit, rtt, mostAgeMs, leastFps] : {std::tuple{5000, 40, 400.0, 15.0}, std::tuple{2000, 150, 1400.0, 6.0}})
         {
             std::fprintf(stderr, "  %d Mbit/s, %d ms, paced, 3 loops:\n", kbit / 1000, rtt);
             const LinkRow r = thinThroughLink(rec, kbit, rtt, 150, true, 10, 3);
             CHECK(r.loopAgeP95.size() == 3);
+            for (size_t n = 0; n < r.loopFps.size(); ++n)   // frames in every loop (a p95 of none is 0) and a base measured in it
+                CHECK(r.loopFps[n] >= leastFps && r.loopBaseMs[n] > 0);
             for (size_t n = 1; n < r.loopBaseMs.size(); ++n)
                 CHECK(r.loopBaseMs[n] <= r.loopBaseMs.front() + 10);
             for (size_t n = 1; n < r.loopAgeP95.size(); ++n)

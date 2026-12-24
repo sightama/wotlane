@@ -4302,11 +4302,15 @@ namespace wotm_net
         const bool fresh = m.scene[w.sceneSeat] && (m.sceneFrame[0] == kNoFrame || m.sceneFrame[w.sceneSeat] + kSceneStale >= m.sceneFrame[0]);
         const uint8_t seat = fresh ? w.sceneSeat : 0;
         const uint32_t newest = m.sceneFrame[seat];
-        // --thin-pace: only while the frames already on their way to it are not late (a slow link gets fewer frames, not older ones)
+        // --thin-pace: only while the frames already on their way to it are not late (a slow link gets fewer frames, not older ones), and
+        // now and then only once they are all read, with a ping before the next (its base round trip, on an empty line: SendLag::next)
         const bool paced = cfg_.thinPace && w.peer.ws;
+        const SendLag::Next next = paced ? w.peer.ws->link->nextFrame(static_cast<uint64_t>(cfg_.thinPaceLateMs) * 1000u) : SendLag::Next::Send;
         if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame) &&
-            (!paced || w.peer.ws->link->lateUs() <= static_cast<uint64_t>(cfg_.thinPaceLateMs) * 1000u))
+            next != SendLag::Next::Hold)
         {
+            if (next == SendLag::Next::PingFirst)
+                w.peer.ws->link->pacePing(true);
             if (!w.scenePack || w.packSeat != seat)
                 w.scenePack = std::make_shared<scenezip::Packer>(), w.packSeat = seat;
             std::vector<uint8_t> packed;
