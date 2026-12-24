@@ -142,6 +142,7 @@ void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound adva
 void wotmSoundMixUnheard(bool on);                   // wotm_snd.inc: for WOTM_SIMAB=snd (wotm_simab.inc)
 void wotmSoundUnheardBySample(bool on);              // wotm_snd.inc: for WOTM_SIMAB=sndstep (wotm_simab.inc)
 void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
+size_t wotmSoundHoldMusic(bool on);                   // wotm_snd.inc: music samples wait while on (a stream-first joiner, wotm_dropin.inc)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
 bool wotmPersonalPause(uint16_t buttons, uint8_t ly, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
 bool wotmPersonalOptions();   // wotm_mainmenu.inc: the personal pause's RECOMPILED OPTIONS is open (it reads the devices itself)

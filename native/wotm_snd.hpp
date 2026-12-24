@@ -655,7 +655,8 @@ public:
             load = std::make_shared<StreamLoad>();
             load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
             load->read = rd;
-            if (!readAtOnce && size_t(hd.perCh) * hd.nch >= kMusicBytes) {
+            load->music = size_t(hd.perCh) * hd.nch >= kMusicBytes;
+            if (!readAtOnce && load->music) {
                 load->stageSeq = stageSeq_.load() + 1;
                 if (frameLocked_) { if (musicLoadFrames_) load->startFrame = frames_ + musicLoadFrames_; }
                 else if (musicLoadDelayMs_) load->notBefore = std::chrono::steady_clock::now() + std::chrono::milliseconds(musicLoadDelayMs_);
@@ -680,6 +681,18 @@ public:
     void setMusicLoadDelay(u32 frames, u32 ms) { musicLoadFrames_ = frames; musicLoadDelayMs_ = ms; }
     // The native layer calls it when a stage is first drawn: music that started before then (the stage's own) loads now, whatever its delay
     void stageOnScreen() { stageSeq_.fetch_add(1); loadCv_.notify_all(); }
+    // While held, music (kMusicBytes or more) loads only for waitStreams: a joiner that watches the stream first keeps the line for it. Only
+    // the samples wait; the stream plays on, silent, in step with everyone's. Returns how many music loads wait in the queue
+    size_t holdMusic(bool on) {
+        size_t held = 0;
+        {
+            std::lock_guard<std::mutex> lk(loadM_);
+            musicHeld_ = on;
+            held = size_t(std::count_if(loadQueue_.begin(), loadQueue_.end(), [](const std::shared_ptr<StreamLoad> &s) { return s->music; }));
+        }
+        loadCv_.notify_all();
+        return held;
+    }
     // Waits until every stream's samples are in (tests and the tools that record a stream to a file)
     void waitStreams() {
         std::unique_lock<std::mutex> lk(loadM_);
@@ -902,6 +915,7 @@ private:
         u32 startFrame = 0;   // music, frame locked: the engine frame from which it loads
         std::chrono::steady_clock::time_point notBefore{};   // music, not frame locked: the time from which it loads whatever happens
         u32 stageSeq = 0;     // music: it loads once the stage on screen count (stageOnScreen) has reached this, 0: no such wait
+        bool music = false;   // kMusicBytes or more: holdMusic holds it
     };
     static constexpr size_t kStreamLoads = 4;
     // Music (a stream of 2 MB or more) on the page build is read once the stage is on screen: its downloads would otherwise be in the line
@@ -1425,7 +1439,9 @@ private:
                 for (;;) {   // the first stream that may load now: music waits for frames, a voice behind it does not
                     if (loadStop_) return;
                     const auto ready = std::find_if(loadQueue_.begin(), loadQueue_.end(), [&](const std::shared_ptr<StreamLoad> &s) {
-                        return loadNow_ || (s->stageSeq && stageSeq_.load() >= s->stageSeq) || (s->startFrame ? framesRun_.load(std::memory_order_relaxed) >= s->startFrame : std::chrono::steady_clock::now() >= s->notBefore);
+                        if (loadNow_) return true;
+                        if (s->music && musicHeld_) return false;
+                        return (s->stageSeq && stageSeq_.load() >= s->stageSeq) || (s->startFrame ? framesRun_.load(std::memory_order_relaxed) >= s->startFrame : std::chrono::steady_clock::now() >= s->notBefore);
                     });
                     if (ready != loadQueue_.end()) { l = *ready; loadQueue_.erase(ready); break; }
                     if (loadQueue_.empty()) loadCv_.wait(lk);
@@ -1623,6 +1639,7 @@ private:
     std::condition_variable loadCv_;
     std::thread loadThread_;
     bool loadStop_ = false, loadBusy_ = false, loadNow_ = false;   // loadNow_: every queued stream loads, whatever frame it is (waitStreams)
+    bool musicHeld_ = false;                                       // under loadM_: holdMusic
 #ifdef __EMSCRIPTEN__
     u32 musicLoadFrames_ = kMusicLoadFrames, musicLoadDelayMs_ = 20000;   // the page build: a download; the stage on screen opens it sooner
 #else
@@ -1989,6 +2006,7 @@ inline void Engine::loadState(rollback::Reader &r) {
         auto load = std::make_shared<StreamLoad>();
         load->lsn = n.lsn; load->start = n.start; load->perCh = n.perCh; load->inter = n.inter; load->nch = n.nch;
         load->read = reader_;
+        load->music = size_t(n.perCh) * n.nch >= kMusicBytes;
         for (u32 c = 0; c < n.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(n.perCh, u8(0));
         newLoads.push_back(std::move(load));
     }

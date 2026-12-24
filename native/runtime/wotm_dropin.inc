@@ -40,6 +40,7 @@ namespace wotm_dropin
     bool g_joiner = false;
     bool g_streamFirst = false;   // MATCH join=1 thin=1 promote=1 (WOTM_STREAMFIRST=1): draws copy stream while catching up, then promotes
     bool g_demoted = false;       // currently catching up hidden after a server Demote (re-promotes unless demotedForGood)
+    bool g_musicHeld = false;     // a stream-first joiner: the stage's music downloads once it plays or stays on the stream (releaseMusic)
     bool g_repairCapable = false; // WOTM_REPAIR=1 member: keeps compressed first frame and loads copy state on proto::Repair
     bool g_repairing = false;     // currently catching up unpaced after restoring the copy's repair state
     uint32_t g_repairStateFrame = 0;
@@ -109,6 +110,12 @@ namespace wotm_dropin
         const char *rep = std::getenv("WOTM_REPAIR");
         g_repairCapable = rep && std::strcmp(rep, "1") == 0 && !g_watcher && !g_referee && (!wotmThin() || g_streamFirst);
         g_phase = Phase::FirstFrame;
+        if (g_streamFirst)   // the line carries the copy's stream until promotion; the music's samples only, never its place in the game
+        {
+            g_musicHeld = true;
+            wotmSoundHoldMusic(true);
+            std::fprintf(stderr, "[dropin] stream-first: the stage's music waits for promotion\n");
+        }
         std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n",
                      g_referee ? "the server's copy" : g_watcher ? "watching" : g_streamFirst ? "joining on the stream first" : g_joiner ? "joining" : "a member",
                      g_joiner && !g_streamFirst ? " a fight in progress" : "", bots);
@@ -260,10 +267,21 @@ namespace wotm_dropin
         wotm_rollback::g_runtime->requestStop();
     }
 
+    // the held music of a stream-first joiner loads now, once per fight: a later demotion keeps it
+    void releaseMusic(const char *why)
+    {
+        if (!g_musicHeld)
+            return;
+        g_musicHeld = false;
+        const size_t held = wotmSoundHoldMusic(false);
+        std::fprintf(stderr, "[dropin] stream-first: the stage's music loads now (%s, %zu held load(s))\n", why, held);
+    }
+
     // a joiner that can't go on: it leaves the fight at once (the server gives its seat back to the bot and frees it for the next
     // joiner) and shows why
     void giveUp(const std::string &why)
     {
+        releaseMusic("left");
         wotm_sync::g_net->stop();
         wotm_sync::netFail(why);
     }
@@ -272,6 +290,7 @@ namespace wotm_dropin
     void stayThin(uint8_t *rdram, const std::string &why)
     {
         std::fprintf(stderr, "[dropin] stream-first: %s; staying on the stream\n", why.c_str());
+        releaseMusic("stays on the stream");
         g_firstFrame = rb::Snapshot{};
         g_demoted = false;
         g_repairing = false;
@@ -599,6 +618,7 @@ namespace wotm_dropin
             const bool wasDemoted = g_demoted;
             g_demoted = false;
             g_phase = Phase::Playing;
+            releaseMusic("promoted");
             if (wasDemoted)
                 std::fprintf(stderr, "[dropin] demotion: promoted back at frame %u (%.0f ms after demotion, %u stream frame(s) drawn)\n",
                              frame, ms(g_restoredAt, now), drawn);

@@ -2583,6 +2583,74 @@ namespace
         e.setReader(nullptr);
     }
 
+    // A stream-first joiner's music waits for its release (holdMusic), whatever its frames, the stage on screen or a read that comes at
+    // once (a file, a cached download) say; a voice does not. Only the samples wait: the frames run while it is held leave the sound
+    // state the same frames leave with the music heard
+    TEST(sound_engine_held_music_loads_only_once_released_and_runs_as_heard_music_does)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);   // 3 MB: music
+        const std::vector<uint8_t> small = testStream();
+        std::atomic<int> musicRuns{0};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn == 760 ? big : small;
+            if ((lsn != 760 && lsn != 761) || sectors * 2048u > f.size())
+                return false;
+            if (lsn == 760 && sectors > 1)
+                ++musicRuns;
+            std::memcpy(dst, f.data(), sectors * 2048u);   // at once: no download to wait for
+            return true;
+        });
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 2500);
+        auto frames = [&](int n, std::vector<int16_t> &out) {
+            for (int f = 0; f < n; ++f)
+            {
+                e.advanceFrame(1);
+                std::vector<int16_t> buf(2 * 800);
+                e.mix(buf.data(), 800);
+                out.insert(out.end(), buf.begin(), buf.end());
+            }
+        };
+        auto loud = [](const std::vector<int16_t> &v) { return std::any_of(v.begin(), v.end(), [](int16_t s) { return s != 0; }); };
+        auto settle = [&](auto done) {
+            for (int i = 0; i < 200 && !done(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        e.holdMusic(true);
+        const uint32_t music = e.playStream(760, 0x400, 0, 1);
+        CHECK(music != 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot start;
+        st.save(start, 0);
+        std::vector<int16_t> held;
+        frames(40, held);   // past its 30 frames
+        rb::Snapshot heldState;
+        st.save(heldState, 0);
+        e.stageOnScreen();
+        const uint32_t voice = e.playStream(761, 0x400, 0, 1);
+        CHECK(voice != 0);
+        settle([&] { return false; });
+        CHECK(musicRuns == 0 && !e.streamsLoaded());   // the voice loads, the music waits
+        CHECK(!loud(held) && e.playing(music));        // it plays on, silent
+        CHECK(e.holdMusic(false) == 1);
+        settle([&] { return e.streamsLoaded(); });
+        CHECK(musicRuns > 0 && e.streamsLoaded());
+        // in step: the same 40 frames from the same start, the music heard now, leave the state the held ones left
+        CHECK(st.load(start));
+        std::vector<int16_t> heard;
+        frames(40, heard);
+        rb::Snapshot heardState;
+        st.save(heardState, 0);
+        CHECK(loud(heard));
+        CHECK(st.compare(heldState, heardState).equal);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // Music whose samples come late starts from silence over a short fade, not with a click: output gain only, outside the sound state
     TEST(sound_engine_late_music_fades_in)
     {
@@ -3339,6 +3407,46 @@ namespace
         std::vector<int16_t> late;
         frames(2, late);
         CHECK(loud(late));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // a joiner's restored state names music it has no load of yet: that new load waits for the release too, and nothing is read before
+    TEST(sound_engine_held_music_holds_a_named_load_from_a_restored_state)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        const std::vector<uint8_t> small = testStream();
+        std::atomic<int> runs{0};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn == 770 ? big : small;
+            if (lsn < 770 || lsn > 774 || sectors * 2048u > f.size())
+                return false;
+            if (lsn == 770 && sectors > 1)
+                ++runs;
+            std::memcpy(dst, f.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const uint32_t music = e.playStream(770, 0x400, 0, 1);
+        CHECK(music != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot donor;
+        st.save(donor, 0);
+        loadOtherStreams(e, 771);   // this PC's loads of that place are gone: a restore makes a new one
+        const rb::Snapshot named = withoutRemadeBlobs(donor);
+        e.holdMusic(true);
+        const int before = runs;
+        CHECK(st.load(named) && e.playing(music));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(runs == before && !e.streamsLoaded());
+        CHECK(e.holdMusic(false) == 1);
+        for (int i = 0; i < 200 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(runs == before + 1 && e.streamsLoaded());
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
