@@ -34,14 +34,8 @@ namespace wotm_net
             if (mark == Mark::AfterData)
                 afterDataOut_ = sentUs;
             out_.push_back(sentUs);
-            if (out_.size() > kMaxOut)
-            {
-                if (out_.front() == cleanOut_)
-                    cleanOut_ = 0;
-                if (out_.front() == afterDataOut_)
-                    afterDataOut_ = 0;
+            if (out_.size() > kMaxOut)   // the marks stay: a stalled line is not empty, a later pong clears them
                 out_.pop_front();
-            }
         }
 
         // the pong of the ping sent at `sentUs`, back at `nowUs` (one of a ping this side did not send is ignored)
@@ -54,9 +48,11 @@ namespace wotm_net
             if (afterDataOut_ != 0 && afterDataOut_ <= sentUs)
                 afterDataOut_ = 0;
             const uint64_t rtt = nowUs - sentUs;
-            if (cleanOut_ != 0 && cleanOut_ <= sentUs)
+            if (cleanOut_ != 0 && cleanOut_ == sentUs)
                 cleanRttUs_ = rtt, lastCleanUs_ = nowUs, cleanOut_ = 0;
-            else if (cleanRttUs_ != 0 && rtt <= cleanRttUs_ + kConfirmUs)   // the empty line seen again
+            else if (cleanOut_ != 0 && cleanOut_ < sentUs)   // its own pong skipped: a later one is longer by what followed it
+                cleanOut_ = 0;
+            if (cleanRttUs_ != 0 && rtt <= cleanRttUs_ + kConfirmUs)   // the empty line seen again
                 cleanRttUs_ = std::min(cleanRttUs_, rtt), lastCleanUs_ = nowUs;
             while (!rtts_.empty() && rtts_.back().second >= rtt)   // the fastest of the window, kept as a falling run
                 rtts_.pop_back();

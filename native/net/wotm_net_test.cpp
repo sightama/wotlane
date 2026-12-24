@@ -2616,6 +2616,47 @@ namespace
         CHECK(lag.next(stale + 90'001, budget) == L::Next::Send && lag.next(stale + 90'000 + L::kCleanEveryUs, budget) == L::Next::PingFirst);
     }
 
+    // a link that stalls 20 s with a plain ping every 100 ms: the pings push the frame's ping out of the kept ones, yet the line is not
+    // empty and no frame goes; once the link answers again the base is the true round trip
+    TEST(sendlag_a_stalled_link_holds_frames_and_keeps_its_base)
+    {
+        using L = wotm_net::SendLag;
+        constexpr uint64_t s = 1'000'000, budget = 80'000, rtt = 40'000;
+        L lag;
+        lag.pingSent(s, L::Mark::Clean), lag.pongBack(s, s + rtt);   // the clean round trip: 40 ms
+        lag.pingSent(s + 100'000, L::Mark::AfterData);               // a frame, then the link stalls
+        uint64_t t = s + 100'001;
+        bool onlyHold = true;
+        for (; t < s + 20'100'000; t += 100'000)
+        {
+            lag.pingSent(t, L::Mark::Plain);
+            if (t >= s + 300'000)   // past the frame's round trip and the lateness budget
+                onlyHold &= lag.next(t + 1, budget) == L::Next::Hold;
+        }
+        CHECK(onlyHold && !lag.lineEmpty());
+        const uint64_t back = t;   // the link answers: every kept ping comes back at once, then pings take 40 ms again
+        lag.pongBack(t - 100'000, back);
+        CHECK(lag.lineEmpty() && lag.outstanding() == 0u);
+        for (uint64_t u = back; u < back + 12'000'000; u += 100'000)
+            lag.pingSent(u, L::Mark::Plain), lag.pongBack(u, u + rtt);
+        CHECK(lag.baseUs() == rtt);
+    }
+
+    // the clean ping's own pong skipped (a browser may): the pong of the ping after the next frame is not taken as the clean round
+    // trip, which would be too long by the frame
+    TEST(sendlag_a_skipped_clean_pong_leaves_the_clean_round_trip)
+    {
+        using L = wotm_net::SendLag;
+        constexpr uint64_t s = 1'000'000;
+        L lag;
+        lag.pingSent(s, L::Mark::Clean), lag.pongBack(s, s + 40'000);     // the clean round trip: 40 ms
+        const uint64_t again = s + 12'000'000;                              // past the window and kCleanEveryUs: a clean ping is due
+        lag.pingSent(again, L::Mark::Clean);                                // its pong never comes
+        lag.pingSent(again + 1, L::Mark::AfterData);                        // a frame that takes 30 ms on the line
+        lag.pongBack(again + 1, again + 1 + 70'000);
+        CHECK(lag.baseUs() == 40'000);   // the clean 40 ms, not the frame's 70
+    }
+
     TEST(scenezip_packs_each_frame_against_the_one_before)
     {
         wotm_net::scenezip::Packer pack;
