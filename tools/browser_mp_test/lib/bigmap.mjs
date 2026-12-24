@@ -58,9 +58,11 @@ export const PHONE_VIEWS = [
 // copy's stream). {ok, why}: a join needs a first frame, a thin frame rate, no unexpected console error, and it stays on the stream (no
 // promotion or game frame rate, no desync, not taken out)
 export function judgeJoin(expect, r, reason = '') {
-  // a chromium-gpu view must draw on the graphics card (r.renderer, the page's WebGL renderer): otherwise its verdict says nothing
-  if (!drawsAsAsked(r.browser, r.renderer)) return { ok: false, why: `chromium-gpu drew in software (${r.renderer || 'no renderer named'})` };
   const errors = r.consoleErrors?.count ? `; ${r.consoleErrors.count} console error(s), first: ${r.consoleErrors.first[0]}` : '';
+  // a chromium-gpu view must draw on the graphics card (r.renderer, the page's WebGL renderer): otherwise its verdict says nothing
+  // (a run that failed before the renderer was read, r.renderer undefined, says why instead)
+  if (r.renderer === undefined && r.error) return { ok: false, why: `${r.error}${errors}` };
+  if (!drawsAsAsked(r.browser, r.renderer)) return { ok: false, why: `chromium-gpu drew in software (${r.renderer || 'no renderer named'})` };
   // `reason`: the page's own reason the view must be refused for (window.wotmBigMapBlock: 'phone', 'gl', 'memory'), so a phone view
   // refused for drawing in software does not pass as refused for being a phone
   if (r.refused && reason && r.refusedBy !== reason)

@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmS
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
-import { REPO, cdpBrowser, launchBrowsers, launchFirefox, loadPlaywright, startLocal, webglRenderer } from './lib/infra.mjs';
+import { REPO, cdpBrowser, drawsAsAsked, launchBrowsers, launchFirefox, loadPlaywright, startLocal, webglRenderer } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
 import { contextOptions } from './lib/phone.mjs';
 import { bigMapRefusal, worldRefusals } from './lib/bigmap.mjs';
@@ -72,11 +72,13 @@ function args() {
 }
 
 const o = args();
+if (!existsSync(o.mods)) { console.error(`no mods folder at ${o.mods}`); process.exit(2); }
 const rt = join(REPO, 'runtime');
 const site0 = o.site || join(rt, 'web_dist');
+if (!existsSync(join(site0, 'big', 'wotm.wasm'))) { console.error(`no big/wotm.wasm in ${site0}: sh tools/build_web.sh --big`); process.exit(2); }
+if (!existsSync(join(site0, 'messages.js'))) { console.error(`no messages.js in ${site0}: not a web_dist (tools/build_web.sh)`); process.exit(2); }
 // the big-map refusal as the site under test words it (its own messages.js: --site can be another build than this checkout)
 const siteRefusals = worldRefusals(join(site0, 'messages.js'));
-if (!existsSync(join(site0, 'big', 'wotm.wasm'))) { console.error(`no big/wotm.wasm in ${site0}: sh tools/build_web.sh --big`); process.exit(2); }
 const exe = join(rt, 'build_server', 'ps2xRuntime', 'wotm');
 if (!existsSync(exe)) { console.error(`no ${exe}: sh tools/setup_server_build.sh`); process.exit(2); }
 const out = o.out || mkdtempSync(join(os.tmpdir(), 'bigmap-join-'));
@@ -190,6 +192,7 @@ try {
   // the renderer the page draws with (judgeJoin fails a chromium-gpu view in software)
   result.renderer = await webglRenderer(page);
   console.log(`${o.browser}: WebGL renderer ${result.renderer || '(none)'}`);
+  if (!drawsAsAsked(o.browser, result.renderer)) throw new Error(`chromium-gpu drew in software (${result.renderer || 'no renderer named'})`);
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push({ text: m.text(), url: m.location().url ?? '' }); });
   page.on('pageerror', (e) => consoleErrors.push({ text: `uncaught: ${e?.message ?? e}`, url: page.url() }));   // never on the console
   if (o.cpuThrottle > 1)   // CDP slows the page's main thread only (not its workers)

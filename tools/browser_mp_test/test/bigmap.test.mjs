@@ -134,6 +134,9 @@ test('judgeJoin: a chromium-gpu view that draws in software (or names no rendere
   assert.deepEqual(judgeJoin('refused', { ...phone, renderer: swift }, 'phone'), { ok: false, why: `chromium-gpu drew in software (${swift})` });
   assert.deepEqual(judgeJoin('refused', { ...phone, renderer: '' }, 'phone'), { ok: false, why: 'chromium-gpu drew in software (no renderer named)' });
   assert.equal(judgeJoin('refused', { ...phone, browser: 'webkit', renderer: '' }, 'phone').ok, true);
+  // a run that failed before the page's renderer was read (server start, N1, the browser's launch) says why, not "software"
+  const early = { browser: 'chromium-gpu', error: 'N1 got no big-map fight', consoleErrors: { count: 0, first: [] } };
+  assert.deepEqual(judgeJoin('joined', early), { ok: false, why: 'N1 got no big-map fight' });
 });
 
 test('the phone views: Android runs in Playwright\'s Chromium on the graphics card (never the installed Chrome), and "android" must be refused for being a phone', async () => {
@@ -150,12 +153,13 @@ test('the phone views: Android runs in Playwright\'s Chromium on the graphics ca
 
 // bigmap_join.mjs --site can serve another build than this checkout: the refusal it waits for must be worded by that site's own
 // messages.js (2026-12-24: a site whose wording differed made a refused phone view wait 300 s and fail as "drew no frame")
-test('worldRefusals reads the sentences from the messages.js it is given, so bigMapRefusal follows the site under test', async () => {
+test('worldRefusals reads the sentences from the messages.js it is given, so bigMapRefusal follows the site under test', async (t) => {
   const { bigMapRefusal, worldRefusals } = await import('../lib/bigmap.mjs');
-  const { mkdtempSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'bigmap-msgs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ours = readFileSync(new URL('../../../web/messages.js', import.meta.url), 'utf8');
   const theirs = ours.replaceAll('Big maps', 'Large maps').replaceAll('big map', 'large map');
   assert.notEqual(theirs, ours);

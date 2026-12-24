@@ -145,6 +145,30 @@ test('bigmap_join.mjs defaults to Firefox and says in one line why --phone and -
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stderr, /^error: --cpu-throttle needs --browser chromium, chromium-gpu or chrome/);
   assert.equal(run('--cpu-throttle', '4', '--browser', 'webkit').status, 2);
-  // chromium-gpu speaks the DevTools protocol: past the option checks (it then stops on the missing mods folder)
-  assert.doesNotMatch(run('--cpu-throttle', '4', '--browser', 'chromium-gpu').stderr, /needs --browser|usage:/);
+  // chromium-gpu speaks the DevTools protocol: past the option checks, it stops on the missing mods folder (the same on CI and on a Mac
+  // with a dist)
+  r = run('--cpu-throttle', '4', '--browser', 'chromium-gpu');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(r.stderr, 'no mods folder at /nonexistent\n');
+});
+
+test('bigmap_join.mjs stops with one line and exit 2 on a site with no big build or no messages.js, before it loads anything', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'bigmap-site-'));
+  try {
+    const mods = join(dir, 'mods'), site = join(dir, 'site');
+    mkdirSync(mods), mkdirSync(join(site, 'big'), { recursive: true });
+    const run = (s) => spawnSync(process.execPath, [join(REPO, 'tools/browser_mp_test/bigmap_join.mjs'), '--mods', mods, '--join', 'thin', '--site', s], { encoding: 'utf8' });
+    let r = run(join(dir, 'nosite'));
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.equal(r.stderr, `no big/wotm.wasm in ${join(dir, 'nosite')}: sh tools/build_web.sh --big\n`);
+    writeFileSync(join(site, 'big', 'wotm.wasm'), '');
+    r = run(site);
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.equal(r.stderr, `no messages.js in ${site}: not a web_dist (tools/build_web.sh)\n`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
