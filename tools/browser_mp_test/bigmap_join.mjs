@@ -7,7 +7,7 @@ import os from 'node:os';
 import { REPO, cdpBrowser, launchBrowsers, launchFirefox, loadPlaywright, startLocal, webglRenderer } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
 import { contextOptions } from './lib/phone.mjs';
-import { bigMapRefusal } from './lib/bigmap.mjs';
+import { bigMapRefusal, worldRefusals } from './lib/bigmap.mjs';
 import { unexpectedConsoleErrors } from './lib/logs.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bigmap_join.mjs --mods <folder> --join thin|stream [--browser firefox|chromium|chromium-gpu|chrome|webkit] [--site <dist>] [--server <wotm_server>]
@@ -74,6 +74,8 @@ function args() {
 const o = args();
 const rt = join(REPO, 'runtime');
 const site0 = o.site || join(rt, 'web_dist');
+// the big-map refusal as the site under test words it (its own messages.js: --site can be another build than this checkout)
+const siteRefusals = worldRefusals(join(site0, 'messages.js'));
 if (!existsSync(join(site0, 'big', 'wotm.wasm'))) { console.error(`no big/wotm.wasm in ${site0}: sh tools/build_web.sh --big`); process.exit(2); }
 const exe = join(rt, 'build_server', 'ps2xRuntime', 'wotm');
 if (!existsSync(exe)) { console.error(`no ${exe}: sh tools/setup_server_build.sh`); process.exit(2); }
@@ -204,7 +206,7 @@ try {
   let first = null, refusal = '';
   while (Date.now() < end && first === null && !refusal) {
     first = firstFrameAt(await log());
-    refusal = bigMapRefusal(await pageText()) ?? '';
+    refusal = bigMapRefusal(await pageText(), siteRefusals) ?? '';
     if (first === null && !refusal) await sleep(1000);
   }
   result.refused = refusal || null;   // the gate (helloRam: a phone, under 4 GB or software GL) keeps the page to its 64 MB build
