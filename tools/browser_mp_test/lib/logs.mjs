@@ -91,6 +91,19 @@ export function seatKept({ lost, loadsAtJoin, loadsNow }) {
   return { kept: true, why: 'kept its seat' };
 }
 
+// whether the members of a drop-in run stayed in the fight to the end: [{name, log, loads}], `loads` the times the member's page loaded
+// (1: never again; -1: not read). {ok, lines}: one line per member, naming the stop reason a taken-out member's log gives
+export function membersStayed(members) {
+  const lines = members.map(({ name, log, loads }) => {
+    const stopped = netStopped(log);
+    if (stopped) return `${name} was taken out of the fight: ${stopped}`;
+    if (loads < 0) return `${name}'s page loads could not be read`;
+    if (loads !== 1) return `${name}'s page loaded again during the fight`;
+    return `${name} stayed in the fight`;
+  });
+  return { ok: lines.every((l) => l.endsWith(' stayed in the fight')), lines };
+}
+
 // whether wotm_server's log says it checked `name`'s state after its takeover ("<name>'s state matches the fight's"): the proof a
 // joiner plays its seat with the room's state, which only the server can give
 export function joinerChecked(serverLog, name) {

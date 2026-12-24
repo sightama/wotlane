@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  netStart, netStopped, hashes, compareHashes, gameFps, lastWaits, desyncs, padButtons, hasLine, serverLobbyLines, roundsEnded, seatKept,
+  netStart, netStopped, hashes, compareHashes, gameFps, lastWaits, desyncs, padButtons, hasLine, serverLobbyLines, roundsEnded, seatKept, membersStayed,
 } from '../lib/logs.mjs';
 
 const log = [
@@ -189,4 +189,19 @@ test('seatKept: a joiner whose page loaded again at any time after its join did 
   assert.deepEqual(seatKept({ lost: null, loadsAtJoin: 1, loadsNow: 2 }), { kept: false, why: 'its page loaded again after its join' });
   assert.deepEqual(seatKept({ lost: '[net] stopped: taken out', loadsAtJoin: 1, loadsNow: 1 }), { kept: false, why: 'lost its seat: [net] stopped: taken out' });
   assert.equal(seatKept({ lost: null, loadsAtJoin: 1, loadsNow: -1 }).kept, false);   // the count could not be read
+});
+
+// dropin_live's verdict on the members: the server can take a member out while the joiner passes (2026-12-23: "M2-017d's game did
+// not run its first fight frame within 20000 ms: taken out", and the run said PASSED with M2 still named a member)
+test('membersStayed: a member taken out of the fight, or whose page loaded again, fails the run and says so', () => {
+  const out = '38.08s [net] stopped: rejected by the server: you were taken out of the match: your game did not start the fight in time (the others play on)';
+  assert.deepEqual(membersStayed([{ name: 'M1', log: '[net] start: player 1 of 8', loads: 1 }, { name: 'M2', log: `[net] start: player 2 of 8\n${out}`, loads: 1 }]), {
+    ok: false,
+    lines: ['M1 stayed in the fight',
+      'M2 was taken out of the fight: rejected by the server: you were taken out of the match: your game did not start the fight in time (the others play on)'],
+  });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: '', loads: 2 }]), { ok: false, lines: ['M1\'s page loaded again during the fight'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: '', loads: -1 }]), { ok: false, lines: ['M1\'s page loads could not be read'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: '[net] start', loads: 1 }, { name: 'M2', log: '[net] start', loads: 1 }]),
+    { ok: true, lines: ['M1 stayed in the fight', 'M2 stayed in the fight'] });
 });
