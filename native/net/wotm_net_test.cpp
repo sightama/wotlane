@@ -15054,14 +15054,16 @@ namespace
 
     // --thin-pace: a thin player behind a 5 Mbit/s link with a 40 ms round trip keeps most of its frames, none older than 250 ms at the
     // 95th percentile (without it: 1.5 s); its input delay stays at 8 frames or less (the link is busy most of the time with frames,
-    // and its seals wait behind the one on the wire: 3 frames is not reached); the other seat is untouched
+    // and its seals wait behind the one on the wire: 3 frames is not reached); the other seat is untouched. Most of its frames: at least
+    // 0.55 of the frames a second the other seat got in the same run, since the machine's speed moves both (0.62 to 0.78 measured on a
+    // Mac, on Linux and on Linux emulated on a Mac; a pacer that sends a slow link every second frame gets 0.48 to 0.53)
     TEST(thinlink_paced_thin_player_behind_a_5_mbit_link_gets_fresh_frames)
     {
         const RecordedFrames rec = RecordedFrames::synthetic(120, 24 * 1024);
         const LinkRow r = thinThroughLink(rec, 5000, 40, 8, true);
         std::fprintf(stderr, "  5 Mbit/s, 40 ms, paced: %.1f fps, age %.0f / %.0f ms, delay %u; other %.1f fps, age p95 %.0f ms\n", r.fps, r.ageMed,
                      r.ageP95, r.delay, r.otherFps, r.otherAgeP95);
-        CHECK(r.fps >= 18.0 && r.ageP95 < 250.0 && r.delay <= 8u);   // (frames a little over the link: the table, on real frames, gives 21.7 fps and 5)
+        CHECK(r.fps >= 0.55 * r.otherFps && r.ageP95 < 250.0 && r.delay <= 8u);   // (frames a little over the link: the table, on real frames, gives 21.7 fps and 5)
         CHECK(r.otherFps >= 25.0 && r.otherAgeP95 < 50.0);
     }
     // ...and with no limit but a 150 ms round trip, pacing takes no frames away (it waits only for a queue, not for the round trip)
