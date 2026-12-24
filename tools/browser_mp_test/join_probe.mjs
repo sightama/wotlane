@@ -39,6 +39,7 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --timeout S       give up on a visitor after S seconds (default 180)
   --out <dir>       logs, the visitors' page logs and results.json (default a temporary folder)
   --json            print results.json's content instead of the table
+  --no-trace        leave out the disc cache and match warmer traces (lib/disc_trace.mjs): a visit to check they do not slow the page
 A visitor opens the site's entry page in a fresh profile, presses Join global world as soon as it shows (its name typed at once), and
 is timed from the navigation: page usable, wasm downloaded, MATCH, runtime start, the game's "[boot] ready", the first
 stream frame and the promotion. The bytes over its line by each mark come from the throttling proxy (site and WebSockets apart).
@@ -137,8 +138,10 @@ async function visit(n, proxy) {
   const context = await engine.launchPersistentContext(profile, { ...(browserName === 'firefox' ? firefoxOptions({}) : chromium()),
     viewport: { width: 960, height: 600 }, ...insecureOk });
   await context.addInitScript(sampleFrameGaps, kGapMs);
-  await context.addInitScript(traceDisc);   // cache hit or miss, and how long, for each disc read (visitor<n>_disc_trace.json)
-  await context.addInitScript(traceWarmer);   // the match warmer's asks: a lobby ask while the game loads may replace the boot's fetch
+  if (!args.includes('--no-trace')) {
+    await context.addInitScript(traceDisc);   // cache hit or miss, and how long, for each disc read (visitor<n>_disc_trace.json)
+    await context.addInitScript(traceWarmer);   // the match warmer's asks: a lobby ask while the game loads may replace the boot's fetch
+  }
   await context.addInitScript(() => {
     performance.setResourceTimingBufferSize?.(20000);
     window.__disc = { game: 0, background: 0 };   // the page's disc channel: bytes the game waited for, and the prefetches'
@@ -251,7 +254,7 @@ else {
       lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
     lines.push(`  disc reads of 100 ms or more: ${r.slowReads.count}, ${(r.slowReads.ms / 1000).toFixed(1)} s in all`);
     const h = r.discTrace.helper, sec = (t) => (t === null ? 'never' : `${(t / 1000).toFixed(2)} s`);
-    lines.push(`  helper gets: ${h.hits} hits (${(h.hitMs / 1000).toFixed(1)} s in all, slowest ${h.slowestHitMs} ms), ${h.misses} misses, ${h.unanswered} unanswered; pings ${h.pings}, unanswered at ${h.pingsUnanswered.map(sec).join(' ') || 'none'}`);
+    lines.push(`  helper gets: ${h.hits} hits (${(h.hitMs / 1000).toFixed(1)} s in all, slowest ${h.slowestHitMs} ms), ${h.misses} misses, ${h.unanswered} unanswered, ${h.unknown} answered but unknown which way; pings ${h.pings}, unanswered at ${h.pingsUnanswered.map(sec).join(' ') || 'none'}`);
     const la = r.lobbyAsks;
     lines.push(`  boot's match ask ${sec(la.bootAt)}; lobby asks after it with a new choice (each replaces its fetch unless the warmer ignores lobby asks once the game boots): ${la.count}${la.at.length ? ` at ${la.at.map(sec).join(' ')}` : ''}; warmer stopped ${sec(la.endAt)}`);
     for (const [i, c] of Object.entries(r.discTrace.chunks)) {

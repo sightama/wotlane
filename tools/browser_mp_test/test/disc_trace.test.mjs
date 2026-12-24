@@ -7,6 +7,7 @@ import { discTraceSummary, traceDisc, lobbyAsksAfterBoot, traceWarmer } from '..
 const MiB = 1 << 20;
 const key = (file, i) => `https://wotlane.invalid/disc/${encodeURIComponent(file)}/${i}`;
 const url = (file) => `https://localhost:9/b/wl-1/data/${file}`;
+const fromText = (fn) => new Function(`return (${fn.toString()})`)();   // in the global scope: a use of a module name throws
 
 test('discTraceSummary gives each asked chunk its first store, its cache lookups, the helper gets that cover it and the worker puts', () => {
   const trace = [
@@ -36,11 +37,12 @@ test('discTraceSummary counts the helper gets by answer, the slowest hit and the
     { k: 'get', url: url('game.iso'), start: MiB, end: 2 * MiB, t: 20, ms: 30, status: 1 },
     { k: 'get', url: url('game.iso'), start: 2 * MiB, end: 3 * MiB, t: 30, ms: 2, status: 2 },
     { k: 'get', url: url('game.iso'), start: 3 * MiB, end: 4 * MiB, t: 40, ms: null, status: 0 },   // never answered while the page watched
+    { k: 'get', url: url('game.iso'), start: 4 * MiB, end: 5 * MiB, t: 45, ms: 900, status: -1 },   // answered, but which answer is not known
     { k: 'ping', t: 5, ms: 1, ok: true },
     { k: 'ping', t: 50, ms: null, ok: false },
   ];
   assert.deepEqual(discTraceSummary(trace, { file: 'game.iso', chunks: [] }).helper, {
-    hits: 2, misses: 1, unanswered: 1, hitMs: 450, slowestHitMs: 420, pings: 2, pingsUnanswered: [50],
+    hits: 2, misses: 1, unanswered: 1, unknown: 1, hitMs: 450, slowestHitMs: 420, pings: 2, pingsUnanswered: [50],
   });
 });
 
@@ -56,7 +58,7 @@ test('traceDisc records the page cache stores and lookups and the sync channel g
     async put(k, v) { clock += 7; store.set(String(k), v); }
   }
   const g = { BroadcastChannel: FakeChannel, Cache: FakeCache, performance: { now: () => clock }, Atomics, setTimeout };
-  traceDisc(g);
+  fromText(traceDisc)(g);   // as addInitScript runs it: its own text only, nothing of this module
   const c = new FakeCache();
   await c.match(key('game.iso', 5));
   await c.put(key('game.iso', 5), 'bytes');
@@ -98,7 +100,7 @@ test('lobbyAsksAfterBoot counts the lobby asks after the boot\'s that would star
 
 test('traceWarmer records the page warmer\'s asks, stops and cancels once the page sets it, and they still reach it', () => {
   const g = { performance: { now: () => 7 } };
-  traceWarmer(g);
+  fromText(traceWarmer)(g);
   const seen = [];
   g.wotmMatchPrefetch = { warmer: { want: (...a) => seen.push(['want', ...a]), stop: () => seen.push(['stop']), cancel: () => seen.push(['cancel']) }, other: 1 };
   g.wotmMatchPrefetch.warmer.want('3', [{ monster: 2, skin: 'x', name: 'A' }], 0, { music: false });
@@ -111,4 +113,40 @@ test('traceWarmer records the page warmer\'s asks, stops and cancels once the pa
     { op: 'want', t: 7, stage: '3', members: [], waitMs: null, opts: {} },
     { op: 'stop', t: 7 },
   ]);
+});
+
+test('traceDisc marks a get unknown when its answer is read after a newer get came (the worker reuses its buffer), with the time as a bound', async () => {
+  const channels = [];
+  let clock = 0;
+  const g = { BroadcastChannel: class { constructor(name) { this.name = name; channels.push(this); } }, performance: { now: () => clock }, setTimeout };
+  fromText(traceDisc)(g);
+  const sync = channels.find((c) => c.name === 'wotlane-disc-sync');
+  const sab = new SharedArrayBuffer(16), ctl = new Int32Array(sab, 0, 2);
+  clock = 100;
+  sync.onmessage({ data: { op: 'get', url: url('game.iso'), start: 0, end: MiB, sab } });
+  clock = 150;
+  Atomics.store(ctl, 0, 1);   // the helper answers a hit
+  Atomics.notify(ctl, 0);
+  Atomics.store(ctl, 0, 0);   // the worker takes it and asks again on the same buffer before the page looks
+  clock = 151;
+  sync.onmessage({ data: { op: 'get', url: url('game.iso'), start: MiB, end: 2 * MiB, sab } });
+  clock = 160;
+  await new Promise((r) => setTimeout(r, 10));
+  clock = 170;
+  Atomics.store(ctl, 0, 2);
+  Atomics.notify(ctl, 0);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(g.__discTrace.map(({ start, t, ms, status }) => ({ start, t, ms, status })), [
+    { start: 0, t: 100, ms: 60, status: -1 },
+    { start: MiB, t: 151, ms: 19, status: 2 },
+  ]);
+});
+
+test('traceDisc takes Atomics.waitAsync answering at once (the time ran out or the value moved) without throwing', async () => {
+  const channels = [];
+  const g = { BroadcastChannel: class { constructor(name) { this.name = name; channels.push(this); } }, performance: { now: () => 5 }, setTimeout };
+  fromText(traceDisc)(g, { answerWaitMs: 0 });
+  channels.find((c) => c.name === 'wotlane-disc-sync').onmessage({ data: { op: 'get', url: url('game.iso'), start: 0, end: MiB, sab: new SharedArrayBuffer(16) } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(g.__discTrace.map(({ ms, status }) => ({ ms, status })), [{ ms: null, status: 0 }]);
 });

@@ -1,17 +1,17 @@
 // ABOUTME: Traces a page's disc cache from outside the page code (an init script): its chunk stores and lookups and the sync helper's
 // ABOUTME: gets, pings and puts with their answers and times, and sums the trace up per chunk; and the match warmer's asks. Used by join_probe.mjs.
 
-const CHUNK_KEY = 'https://wotlane.invalid/disc/';   // web/disc_cache.js chunkKey
-
 // The init script (it runs in the page before its scripts; `g` is the page's global). Appends to g.__discTrace, times in ms on
-// performance.now():
+// performance.now(). addInitScript sends only this function's text: everything it uses is inside it.
 //   { k: 'put', key, t, ms }                     the page stored a chunk (the prefetches and the page's own game reads store this way)
 //   { k: 'match', key, t, ms, hit }              the page looked a chunk up
 //   { k: 'get', url, start, end, t, ms, status }  a game worker asked the helper for [start, end): status 1 hit, 2 miss, 0 no answer in
-//                                                10 s (ms null); t is when the page heard the ask
+//                                                `answerWaitMs` (ms null), -1 answered but which answer is not known; t is when the page
+//                                                heard the ask, ms when it saw the answer (an upper bound: the page may be busy)
 //   { k: 'ping', t, ms, ok }                     a game worker checked that the helper listens (it gives up after 300 ms)
 //   { k: 'wput', url, start, len, t }            a game worker read a range itself (a miss) and handed it to the helper to keep
-export function traceDisc(g = globalThis) {
+export function traceDisc(g = globalThis, { answerWaitMs = 10000 } = {}) {
+  const CHUNK_KEY = 'https://wotlane.invalid/disc/';   // web/disc_cache.js chunkKey
   const trace = (g.__discTrace = []);
   const now = () => g.performance.now();
   const keyOf = (k) => (typeof k === 'string' ? k : k?.url ?? String(k));
@@ -33,34 +33,53 @@ export function traceDisc(g = globalThis) {
       return r;
     };
   }
-  // the answer lands in the asker's buffer: watch it flip from 0
+  // the answer lands in the asker's buffer: watch it flip from 0. done(status, ms): status as read when the page looked, 0 and ms null
+  // when no answer came in time, -1 when one came but the buffer already holds 0 again (the asker took it and reset it)
   const answered = (ctl, t, done) => {
-    const finish = () => {
+    const finish = (timedOut) => {
       const status = Atomics.load(ctl, 0);
-      done(status, status ? now() - t : null);
+      if (status) done(status, now() - t);
+      else if (timedOut) done(0, null);
+      else done(-1, now() - t);
     };
-    if (Atomics.load(ctl, 0) !== 0) return finish();
-    if (Atomics.waitAsync) return Atomics.waitAsync(ctl, 0, 0, 10000).value.then(finish, finish);
-    const until = t + 10000;
-    const poll = () => (Atomics.load(ctl, 0) !== 0 || now() > until ? finish() : g.setTimeout(poll, 2));
+    if (Atomics.load(ctl, 0) !== 0) return finish(false);
+    if (Atomics.waitAsync) {
+      const w = Atomics.waitAsync(ctl, 0, 0, answerWaitMs);
+      if (!w.async) return finish(w.value === 'timed-out');
+      return w.value.then((v) => finish(v === 'timed-out'), () => finish(false));
+    }
+    const until = t + answerWaitMs;
+    const poll = () => (Atomics.load(ctl, 0) !== 0 ? finish(false) : now() > until ? finish(true) : g.setTimeout(poll, 2));
     poll();
   };
+  // A worker asks every get on one buffer: it resets the status and asks again as soon as it has an answer, so a status the page reads
+  // after a newer get came may be that one's. A SharedArrayBuffer comes as a new object with each message, so the page cannot tell
+  // whose buffer is whose: an answer read after any newer get is unknown (-1), never a hit or a miss
+  let gets = 0;
   if (typeof g.BroadcastChannel !== 'function') return;
   new g.BroadcastChannel('wotlane-disc-sync').onmessage = (e) => {
     const m = e.data, t = now();
     if (m?.op === 'ping') answered(new Int32Array(m.sab), t, (status, ms) => trace.push({ k: 'ping', t, ms, ok: status === 1 && ms <= 300 }));
-    else if (m?.op === 'get') answered(new Int32Array(m.sab, 0, 2), t, (status, ms) => trace.push({ k: 'get', url: m.url, start: m.start, end: m.end, t, ms, status }));
+    else if (m?.op === 'get') {
+      const mine = ++gets;
+      answered(new Int32Array(m.sab, 0, 2), t, (status, ms) => {
+        const known = status <= 0 || gets === mine ? status : -1;
+        trace.push({ k: 'get', url: m.url, start: m.start, end: m.end, t, ms, status: known });
+      });
+    }
     else if (m?.op === 'put') trace.push({ k: 'wput', url: m.url, start: m.start, len: m.bytes?.length ?? 0, t });
   };
 }
 
+const CHUNK_KEY = 'https://wotlane.invalid/disc/';   // web/disc_cache.js chunkKey (traceDisc keeps its own copy)
 const CHUNK_BYTES = 1 << 20;
 const fileOfUrl = (url) => decodeURIComponent(String(url).split(/[?#]/)[0].split('/').pop());
-const STATUS = { 0: 'none', 1: 'hit', 2: 'miss' };
+const STATUS = { '-1': 'unknown', 0: 'none', 1: 'hit', 2: 'miss' };
 
 // Sums a traceDisc trace up. `file`/`chunks`: the chunks to follow, each { stored: first page store t or null, lookups: the page's
-// [{t, ms, hit}], gets: the helper gets that cover it [{t, ms, status: 'hit'|'miss'|'none'}], workerPuts: [t] }. `helper`: all the
-// visit's gets by answer, the time the hits took in all and at most, and the pings, with the times of those left unanswered.
+// [{t, ms, hit}], gets: the helper gets that cover it [{t, ms, status: 'hit'|'miss'|'none'|'unknown'}], workerPuts: [t] }. `helper`: all
+// the visit's gets by answer (unknown apart: never a hit, a miss or unanswered), the time the hits took in all and at most, and the
+// pings, with the times of those left unanswered.
 export function discTraceSummary(trace, { file, chunks }) {
   const ofChunk = (i) => `${CHUNK_KEY}${encodeURIComponent(file)}/${i}`;
   const covers = (e, i) => fileOfUrl(e.url) === file && e.start < (i + 1) * CHUNK_BYTES && (e.end ?? e.start + e.len) > i * CHUNK_BYTES;
@@ -81,6 +100,7 @@ export function discTraceSummary(trace, { file, chunks }) {
     hits: hits.length,
     misses: gets.filter((e) => e.status === 2).length,
     unanswered: gets.filter((e) => e.status === 0).length,
+    unknown: gets.filter((e) => e.status === -1).length,
     hitMs: Math.round(hits.reduce((a, e) => a + e.ms, 0)),
     slowestHitMs: Math.round(Math.max(0, ...hits.map((e) => e.ms))),
     pings: pings.length,
@@ -115,7 +135,8 @@ export function traceWarmer(g = globalThis) {
 }
 
 // The lobby asks after the boot's (its want has waitMs 0) and before the next stop() or cancel() that a warmer which takes every new
-// choice would start over for: each one whose choice ([stage, members, music]) differs from the ask before it. `bootAt`, `endAt`: the
+// choice would start over for: each one whose choice ([stage, members, music]) differs from the ask before it. The choice leaves the
+// bots out as that warmer's key does (web/match_prefetch.js before it warmed a world's bots), the one where the count matters. `bootAt`, `endAt`: the
 // boot's ask and the stop or cancel that ended the count (null for none)
 export function lobbyAsksAfterBoot(calls) {
   const choice = (c) => JSON.stringify([c.stage, c.members.map((m) => [m.monster, m.skin]), c.opts.music ?? true]);
