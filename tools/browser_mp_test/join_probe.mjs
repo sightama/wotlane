@@ -9,6 +9,7 @@ import { chromiumOptions, firefoxOptions, freePort, loadPlaywright, REPO } from 
 import { startThrottleProxy } from './lib/throttle_proxy.mjs';
 import { startProdSite, ensureChunks, ensureBrotli } from './lib/prod_site.mjs';
 import { joinMarks, chunkKind, visitEnd, phaseGaps, windowGap, kGapMs, sampleFrameGaps, pageLogReader } from './lib/joinmarks.mjs';
+import { traceDisc, discTraceSummary } from './lib/disc_trace.mjs';
 
 const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --dist <dir>      the web dist (default <repo>/runtime/web_dist); the server and its copy must be of the same build
@@ -136,6 +137,7 @@ async function visit(n, proxy) {
   const context = await engine.launchPersistentContext(profile, { ...(browserName === 'firefox' ? firefoxOptions({}) : chromium()),
     viewport: { width: 960, height: 600 }, ...insecureOk });
   await context.addInitScript(sampleFrameGaps, kGapMs);
+  await context.addInitScript(traceDisc);   // cache hit or miss, and how long, for each disc read (visitor<n>_disc_trace.json)
   await context.addInitScript(() => {
     performance.setResourceTimingBufferSize?.(20000);
     window.__disc = { game: 0, background: 0 };   // the page's disc channel: bytes the game waited for, and the prefetches'
@@ -195,7 +197,11 @@ async function visit(n, proxy) {
     nav: performance.getEntriesByType('navigation').map((e) => ({ responseEnd: e.responseEnd, domContentLoaded: e.domContentLoadedEventEnd, load: e.loadEventEnd }))[0],
     resources: performance.getEntriesByType('resource').map((e) => ({ name: e.name, start: e.startTime, end: e.responseEnd, size: e.encodedBodySize, transfer: e.transferSize })),
     disc: window.__disc,
+    discTrace: window.__discTrace ?? [],
   })).catch(() => null);
+  // the trace's times are the page's performance.now(), on the navigation's clock like the marks
+  const discTrace = discTraceSummary(perf?.discTrace ?? [], { file: 'game.iso', chunks: boot['game.iso'] ?? [] });
+  writeFileSync(join(out, `visitor${n}_disc_trace.json`), JSON.stringify({ summary: discTrace, trace: perf?.discTrace ?? [] }, null, 1) + '\n');
   writeFileSync(join(out, `visitor${n}.log`), seen.map(([t, l]) => `${(t / 1000).toFixed(2).padStart(7)} ${l}`).join('\n') + '\n');
   await context.close();
   rmSync(profile, { recursive: true, force: true });
@@ -203,7 +209,7 @@ async function visit(n, proxy) {
   // the game's disc reads that took 100 ms or more (its "[boot] ... disc: LSN ... in <ms> ms" lines): the ones the cache did not serve at once
   const slow = seen.map(([, l]) => /disc: LSN \d+, \d+ sectors \(ISO\) in ([0-9.]+) ms/.exec(l)).filter((m) => m && Number(m[1]) >= 100).map((m) => Number(m[1]));
   const slowReads = { count: slow.length, ms: Math.round(slow.reduce((a, b) => a + b, 0)) };
-  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, slowReads, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
+  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, slowReads, discTrace, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
 }
 
 try {
@@ -238,6 +244,13 @@ else {
     for (const k of ['html', 'front', 'button', 'click', 'startNow', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted', 'ownStart', 'fightFrame'])
       lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
     lines.push(`  disc reads of 100 ms or more: ${r.slowReads.count}, ${(r.slowReads.ms / 1000).toFixed(1)} s in all`);
+    const h = r.discTrace.helper, sec = (t) => (t === null ? 'never' : `${(t / 1000).toFixed(2)} s`);
+    lines.push(`  helper gets: ${h.hits} hits (${(h.hitMs / 1000).toFixed(1)} s in all, slowest ${h.slowestHitMs} ms), ${h.misses} misses, ${h.unanswered} unanswered; pings ${h.pings}, unanswered at ${h.pingsUnanswered.map(sec).join(' ') || 'none'}`);
+    for (const [i, c] of Object.entries(r.discTrace.chunks)) {
+      const gets = c.gets.map((g) => `${g.status} at ${sec(g.t)} in ${g.ms === null ? '?' : Math.round(g.ms)} ms`).join(', ') || 'none';
+      const looks = c.lookups.map((l) => `${l.hit ? 'hit' : 'miss'} at ${sec(l.t)}`).join(', ') || 'none';
+      lines.push(`  boot chunk ${i}: stored ${sec(c.stored)}; helper gets ${gets}; page lookups ${looks}; worker reads ${c.workerPuts.length}`);
+    }
     lines.push(`  joins ${r.tries}, promoted on join ${r.promotedTry ?? 'none'} (a later join is the page's retry after a take-out)`);
     lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
     lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);

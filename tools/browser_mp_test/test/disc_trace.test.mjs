@@ -1,0 +1,82 @@
+// ABOUTME: Tests for lib/disc_trace.mjs: how a page's disc cache trace (stores, cache lookups, the sync helper's gets, pings and puts)
+// ABOUTME: sums up per chunk and over the visit. Run with `node --test tools/browser_mp_test/test/`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { discTraceSummary, traceDisc } from '../lib/disc_trace.mjs';
+
+const MiB = 1 << 20;
+const key = (file, i) => `https://wotlane.invalid/disc/${encodeURIComponent(file)}/${i}`;
+const url = (file) => `https://localhost:9/b/wl-1/data/${file}`;
+
+test('discTraceSummary gives each asked chunk its first store, its cache lookups, the helper gets that cover it and the worker puts', () => {
+  const trace = [
+    { k: 'match', key: key('game.iso', 780), t: 100, ms: 2, hit: false },   // the boot prefetch looks first and misses
+    { k: 'put', key: key('game.iso', 780), t: 900, ms: 5 },
+    { k: 'put', key: key('game.iso', 780), t: 950, ms: 5 },   // a second store of the same chunk: the first one counts
+    { k: 'put', key: key('SCUS_971.97', 780), t: 300, ms: 1 },   // another file's chunk of the same number is not this one
+    { k: 'get', url: url('game.iso'), start: 779 * MiB, end: 781 * MiB, t: 1200, ms: 640, status: 1 },
+    { k: 'get', url: url('game.iso'), start: 781 * MiB, end: 782 * MiB, t: 1300, ms: 3, status: 2 },
+    { k: 'wput', url: url('game.iso'), start: 781 * MiB, len: MiB, t: 1500 },
+    { k: 'match', key: key('game.iso', 780), t: 2000, ms: 1, hit: true },
+  ];
+  const s = discTraceSummary(trace, { file: 'game.iso', chunks: [780, 781, 782] });
+  assert.deepEqual(s.chunks[780], {
+    stored: 900,
+    lookups: [{ t: 100, ms: 2, hit: false }, { t: 2000, ms: 1, hit: true }],
+    gets: [{ t: 1200, ms: 640, status: 'hit' }],
+    workerPuts: [],
+  });
+  assert.deepEqual(s.chunks[781], { stored: null, lookups: [], gets: [{ t: 1300, ms: 3, status: 'miss' }], workerPuts: [1500] });
+  assert.deepEqual(s.chunks[782], { stored: null, lookups: [], gets: [], workerPuts: [] });
+});
+
+test('discTraceSummary counts the helper gets by answer, the slowest hit and the pings left unanswered', () => {
+  const trace = [
+    { k: 'get', url: url('game.iso'), start: 0, end: MiB, t: 10, ms: 420, status: 1 },
+    { k: 'get', url: url('game.iso'), start: MiB, end: 2 * MiB, t: 20, ms: 30, status: 1 },
+    { k: 'get', url: url('game.iso'), start: 2 * MiB, end: 3 * MiB, t: 30, ms: 2, status: 2 },
+    { k: 'get', url: url('game.iso'), start: 3 * MiB, end: 4 * MiB, t: 40, ms: null, status: 0 },   // never answered while the page watched
+    { k: 'ping', t: 5, ms: 1, ok: true },
+    { k: 'ping', t: 50, ms: null, ok: false },
+  ];
+  assert.deepEqual(discTraceSummary(trace, { file: 'game.iso', chunks: [] }).helper, {
+    hits: 2, misses: 1, unanswered: 1, hitMs: 450, slowestHitMs: 420, pings: 2, pingsUnanswered: [50],
+  });
+});
+
+test('traceDisc records the page cache stores and lookups and the sync channel gets with their answer and time', async () => {
+  const listeners = [];
+  class FakeChannel {
+    constructor(name) { this.name = name; listeners.push(this); }
+  }
+  let clock = 0;
+  const store = new Map();
+  class FakeCache {
+    async match(k) { clock += 4; return store.get(String(k)) ?? undefined; }
+    async put(k, v) { clock += 7; store.set(String(k), v); }
+  }
+  const g = { BroadcastChannel: FakeChannel, Cache: FakeCache, performance: { now: () => clock }, Atomics, setTimeout };
+  traceDisc(g);
+  const c = new FakeCache();
+  await c.match(key('game.iso', 5));
+  await c.put(key('game.iso', 5), 'bytes');
+  await c.match(key('game.iso', 5));
+  await c.match('https://localhost:9/other');   // not a disc chunk: left out
+  const sync = listeners.find((l) => l.name === 'wotlane-disc-sync');
+  const sab = new SharedArrayBuffer(16);
+  clock = 100;
+  sync.onmessage({ data: { op: 'get', url: url('game.iso'), start: 0, end: MiB, sab } });
+  clock = 160;
+  const ctl = new Int32Array(sab, 0, 2);
+  Atomics.store(ctl, 0, 1);
+  Atomics.notify(ctl, 0);
+  sync.onmessage({ data: { op: 'put', url: url('game.iso'), start: MiB, bytes: new Uint8Array(8) } });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(g.__discTrace, [
+    { k: 'match', key: key('game.iso', 5), t: 0, ms: 4, hit: false },
+    { k: 'put', key: key('game.iso', 5), t: 4, ms: 7 },
+    { k: 'match', key: key('game.iso', 5), t: 11, ms: 4, hit: true },
+    { k: 'wput', url: url('game.iso'), start: MiB, len: 8, t: 160 },
+    { k: 'get', url: url('game.iso'), start: 0, end: MiB, t: 100, ms: 60, status: 1 },
+  ]);
+});
