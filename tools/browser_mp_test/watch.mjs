@@ -171,7 +171,7 @@ try {
   text = serverLog();
   // the state is kept for half the lag limit (7.5 s): on a loaded machine the first watcher's catch-up can outlast it, and W2 then gets a
   // fresh one (one new ask), never a state too old to stay with. What decides is whether it was still kept when W2's game asked for it
-  const kept = keptStateVerdict(text, 'W2');
+  const kept = keptStateVerdict(text, { first: 'W1', second: 'W2' });
   check(kept.expired ? 'the kept state had expired: the second watcher got a fresh one with one new ask'
                      : 'the second watcher got the kept state and the donors were not asked again',
     kept.ok, dropped('W2').exec(text)?.[0] ?? kept.detail);
