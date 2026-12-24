@@ -1,0 +1,8 @@
+# ABOUTME: The monsters a world fight with bots gives its seats (wotm_server startMatch), as MATCH's monsters= says them: one case a line.
+# ABOUTME: Checked against the server (wotm_net_test world_bot_species_*) and against the page's guess (web/match_prefetch.test.mjs).
+# <the humans' picks, in join order> <seats> <MATCH monsters=>
+3,5 8 3,5,1,2,4,7,8,9
+1 8 1,2,3,4,5,7,8,9
+2 4 2,1,3,4
+1,2,3,4,5,7,8 8 1,2,3,4,5,7,8,9
+3,5 12 3,5,1,2,4,7,8,9,10,11,1,2

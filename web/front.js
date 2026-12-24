@@ -322,9 +322,12 @@ function showMembers(m) {
 }
 
 // the disc chunks of the match this lobby would start (web/match_prefetch.js) come down while everyone waits, so no player's fight
-// load waits on the network at the start
+// load waits on the network at the start; a world countdown with bots on (and not locked off) warms the bot seats' monsters too, up to
+// the world's seats (a wrong guess costs only chunks: the MATCH line's list is what the game loads)
 function warmLobbyMatch(stage) {
-  if (stage !== undefined) window.wotmMatchPrefetch?.warmer.want(stage, members.members);
+  const w = inWorld ? lastWorld : null;
+  const bots = w && !w.fighting && !w.rotating && w.bots && !w.botsLocked ? w.max : 0;
+  if (stage !== undefined) window.wotmMatchPrefetch?.warmer.want(stage, members.members, undefined, { bots });
 }
 
 // the lobby's chat: the last CHAT_LINES lines, the newest in view
@@ -520,6 +523,7 @@ function wireLobby(client, build, state) {
       say(note.card(worldStatusLine(w, { watching: spectating })));
       if (w.stage) $('code').textContent = cityName(w.stage);
       syncWorldBots(w);
+      warmLobbyMatch(lobby?.settings?.stage);   // bots turned on or off
     }
     showVote(w, client);
     if (w.rotating) leaveForNextCity(w);

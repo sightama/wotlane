@@ -87,8 +87,13 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   of other versions and fetches in parallel the chunks every boot reads (`web/boot_chunks.json`, written by
   `python3 tools/web_boot_chunks.py <boot log> <SCUS_971.97>` from a boot to the title); the game starts once they are in. For an online match
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
-  once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces; the
-  game's boot asks again at once for what is still missing. A fight of 3 fighters or more (a world fight) loads the low resolution
+  once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces. A lobby's
+  fetch starts once the page's wasm and boot chunks have settled (`window.wotmBootWarm`: they share the line, and the game needs them
+  first), and takes what the load reads before the stage's music. A world countdown with bots on (not off, not locked) also warms the
+  bot seats' monsters, up to the world's seats: the server gives each bot seat the lowest playable species no seat holds
+  (`worldBotMembers`; `native/net/world_bot_species.txt` holds the server's own MATCH lines that both sides are tested against). It is
+  only a guess: the MATCH line's list is what the game loads. The game's boot asks again at once for what is still missing, without
+  waiting for the boot chunks. A fight of 3 fighters or more (a world fight) loads the low resolution
   sound banks (`SND/*_LS.BNK` whose names the game's ELF holds, `many` in `match_chunks.json`; the disc's `3MILE_LS` and `GENMN_LS` are
   loaded by nothing) in place of the 2-fighter `_S` ones, but for the first fighter of exactly 3 (`SoundManager::loadRTSoundBanks`), so its
   prefetch leaves out the other fighters' `few`: the chunks that only their monster's `SND/<MONSTER>_S.BNK` covers, unless another list of

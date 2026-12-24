@@ -75,12 +75,12 @@ PRESENTATION = (
 
 # Not in the game: the standalone viewers and players, tests, and the build script; also the Windows resources (wotm.rc links the icon
 # and the embedded UI assets into the exe: pure visuals, kept apart from PRESENTATION because the pattern check reads C++ only), and
-# native/net's standalone programs (the netcode's test, probe and load generator, the lobby command line and its client).
+# native/net's standalone programs (the netcode's test and its data, probe and load generator, the lobby command line and its client).
 # Left out of the simulation id.
 NOT_IN_GAME = (
     'native/fmvplay.cpp', 'native/monview.cpp', 'native/sndplay.cpp', 'native/sndgolden.cpp', 'native/viewer.cpp', 'native/tests', 'native/assets',
     'native/build.bat', 'native/wotm.ico', 'native/wotm.rc',
-    'native/net/wotm_net_test.cpp', 'native/net/wotm_net_probe.cpp', 'native/net/wotm_statezip_bench.cpp', 'native/net/wotm_net_load.cpp', 'native/net/wotm_net_load.hpp',
+    'native/net/wotm_net_test.cpp', 'native/net/world_bot_species.txt', 'native/net/wotm_net_probe.cpp', 'native/net/wotm_statezip_bench.cpp', 'native/net/wotm_net_load.cpp', 'native/net/wotm_net_load.hpp',
     'native/net/wotm_lobby.cpp', 'native/net/wotm_lobby_client.cpp', 'native/net/wotm_lobby_client.hpp',
 )
 

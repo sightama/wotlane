@@ -3,8 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 
-const { costumesFor, matchChunkList, matchOfEnv, createMatchWarmer, canKeepChunks } = createRequire(import.meta.url)('./match_prefetch.js');
+const require = createRequire(import.meta.url);
+const { costumesFor, matchChunkList, matchOfEnv, createMatchWarmer, canKeepChunks, worldBotMembers, playableOf } = require('./match_prefetch.js');
 
 const TABLE = {
   stages: { 1: [10, 11], 4: [12, 13] },
@@ -126,10 +128,12 @@ test('a choice whose table could not be read is asked again', async () => {
     clearTimer: () => {},
   });
   warmer.want('1', []);
-  await timers.shift()();
+  timers.shift()();
+  await new Promise((r) => setImmediate(r));
   fail = false;
   warmer.want('1', [], 0);   // the boot asks for the same match
-  await timers.shift()();
+  timers.shift()();
+  await new Promise((r) => setImmediate(r));
   assert.deepEqual(calls, [[10, 11]]);
 });
 
@@ -142,23 +146,92 @@ test('a match without its music leaves out the stage chunks only music covers', 
   assert.deepEqual(matchChunkList(TABLE, '1', members, { music: false }), [10, 11, 20, 21]);   // a table without music lists
 });
 
-test('the game\'s boot asking for the lobby\'s match without music stops the fetch that had it', async () => {
+// a warmer over `table` whose prefetches resolve when the test says (`calls[i].done()`) and whose `ready` is the test's
+function stepped(table, ready) {
   const calls = [], timers = [];
   const warmer = createMatchWarmer({
-    table: async () => MUSIC_TABLE,
-    prefetch: (chunks, opts) => { calls.push({ chunks, opts }); return new Promise(() => {}); },
+    table: async () => table,
+    prefetch: (chunks, opts) => new Promise((done) => calls.push({ chunks, opts, done })),
     setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimer: (id) => { if (id) timers[id - 1].fn = null; },
+    ...(ready ? { ready } : {}),
   });
-  const fire = async () => { for (const t of timers) { const fn = t.fn; t.fn = null; fn?.(); } await new Promise((r) => setImmediate(r)); };
+  const settle = () => new Promise((r) => setImmediate(r));
+  const fire = async () => { for (const t of timers) { const fn = t.fn; t.fn = null; fn?.(); } await settle(); };
+  return { warmer, calls, fire, settle };
+}
+
+test('a lobby fetches what the load reads first and the stage\'s music only after it', async () => {
+  const { warmer, calls, fire, settle } = stepped(MUSIC_TABLE);
+  warmer.want('1', [{ monster: 1, skin: '' }]);   // the lobby waits: music included, last
+  await fire();
+  assert.deepEqual(calls.map((c) => c.chunks), [[10, 11, 20, 21]]);
+  calls[0].done();
+  await settle();
+  assert.deepEqual(calls.map((c) => c.chunks), [[10, 11, 20, 21], [50, 51]]);
+});
+
+test('the game\'s boot asking for the lobby\'s match without music stops the fetch that had it', async () => {
+  const { warmer, calls, fire, settle } = stepped(MUSIC_TABLE);
   const members = [{ monster: 1, skin: '' }];
   warmer.want('1', members);   // the lobby waits: music included
   await fire();
-  assert.deepEqual(calls[0].chunks, [10, 11, 20, 21, 50, 51]);
-  warmer.want('1', members, 0, { music: false });   // the game boots: its load first, the music once the stage is on screen
+  warmer.want('1', members, 0, { music: false, booting: true });   // the game boots: its load first, the music once the stage is on screen
+  assert.equal(calls[0].opts.stop(), true);
+  calls[0].done();   // the lobby's load ends: its music is not asked for any more
+  await fire();
+  assert.deepEqual(calls.map((c) => c.chunks), [[10, 11, 20, 21], [10, 11, 20, 21]]);
+});
+
+test('once the game boots, lobby asks leave its fetch running and start none, until cancel(); a later boot ask still replaces it', async () => {
+  const { warmer, calls, fire } = stepped(MUSIC_TABLE);
+  const members = [{ monster: 1, skin: '' }];
+  warmer.want('1', [...members, { monster: 2, skin: '' }], 0, { music: false, booting: true });
+  await fire();
+  assert.equal(calls.length, 1);
+  warmer.want('1', members);   // the lobby's WORLD, MEMBERS or SETTINGS while the game loads
+  warmer.want('2', members, undefined, { bots: 8 });
+  await fire();
+  assert.equal(calls[0].opts.stop(), false);
+  assert.equal(calls.length, 1);
+  warmer.want('2', members, 0, { music: false, booting: true });   // the game boots another match
   assert.equal(calls[0].opts.stop(), true);
   await fire();
-  assert.deepEqual(calls[1].chunks, [10, 11, 20, 21]);
+  assert.equal(calls.length, 2);
+  warmer.cancel();   // the lobby was left: a later lobby warms its match again
+  warmer.want('1', members);
+  await fire();
+  assert.equal(calls.length, 3);
+});
+
+test('a boot ask the same as the lobby\'s waiting one starts at once, without the timer or ready()', async () => {
+  const calls = [];
+  const members = [{ monster: 1, skin: '' }];
+  const warmer = createMatchWarmer({ table: async () => TABLE, prefetch: async (chunks) => { calls.push(chunks); }, ready: () => new Promise(() => {}) });
+  warmer.want('1', members, undefined, { music: false });   // waits 1 s on its timer, then on ready(), which never settles here
+  warmer.want('1', members, 0, { music: false, booting: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(calls, [[10, 11, 20, 21]]);
+  warmer.stop();
+});
+
+test('a lobby\'s fetch starts once the page\'s wasm and boot chunks are in (or failed); the game\'s boot does not wait for them', async () => {
+  let bootIn;
+  const { warmer, calls, fire, settle } = stepped(TABLE, () => new Promise((r) => { bootIn = r; }));
+  warmer.want('1', [{ monster: 1, skin: '' }]);
+  await fire();
+  assert.equal(calls.length, 0);
+  bootIn();
+  await settle();
+  assert.deepEqual(calls.map((c) => c.chunks), [[10, 11, 20, 21]]);
+  const failed = stepped(TABLE, () => Promise.reject(new Error('no wasm')));
+  failed.warmer.want('1', []);
+  await failed.fire();
+  assert.deepEqual(failed.calls.map((c) => c.chunks), [[10, 11]]);
+  const booting = stepped(TABLE, () => new Promise(() => {}));   // the boot list still coming
+  booting.warmer.want('1', [], 0, { music: false, booting: true });
+  await booting.fire();
+  assert.deepEqual(booting.calls.map((c) => c.chunks), [[10, 11]]);
 });
 
 test('a fight of 3 fighters or more also needs the low resolution sound banks, which 2 fighters never load', () => {
@@ -185,4 +258,39 @@ test('in a fight of exactly 3 the first fighter keeps its monster\'s 2-fighter b
   assert.deepEqual(matchChunkList(table, '4', [ape, goliath, goliath]), [5, 12, 13, 20, 21, 25, 30, 32]);   // Goliath 1 and 2: costumes 1, 2
   assert.deepEqual(matchChunkList(table, '4', [goliath, ape, ape]), [5, 12, 13, 20, 21, 22, 30, 32, 35]);
   assert.deepEqual(matchChunkList(table, '4', [ape, goliath, goliath, ape]), [5, 12, 13, 20, 21, 22, 30, 32]);   // 4: every bank low resolution
+});
+
+// native/net/world_bot_species.txt: what the server's MATCH line gave each case (wotm_net_test world_bot_species_are_the_ones_the_page_expects)
+test('a world fight\'s bot seats get the monsters the server gives them, by the cases the server is checked against', () => {
+  const table = require('./match_chunks.json');
+  const file = readFileSync(new URL('../native/net/world_bot_species.txt', import.meta.url), 'utf8');
+  const cases = file.split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.split(' '));
+  assert.ok(cases.length >= 5);
+  for (const [picks, seats, monsters] of cases) {
+    const humans = picks.split(',').map((p) => { const [monster, skin = ''] = p.split(':'); return { monster: Number(monster), skin }; });
+    const bots = worldBotMembers(humans, Number(seats), playableOf(table)).map((b) => String(b.monster));
+    assert.equal([...picks.split(','), ...bots].join(','), monsters, `${picks} with ${seats} seats`);
+  }
+});
+
+test('a world lobby with bots on warms the bots\' monsters too, and a wrong seat count costs only chunks', async () => {
+  const table = { ...TABLE, monsters: { 1: TABLE.monsters[1], 2: { all: [40], costumes: [[41], [42], [43], [44]] } } };
+  const { warmer, calls, fire } = stepped(table);
+  warmer.want('1', [{ monster: 1, skin: '' }], undefined, { bots: 3 });   // seats 2 and 3: monster 2, then the least held (1)
+  await fire();
+  assert.deepEqual(calls[0].chunks, [10, 11, 20, 21, 22, 40, 41]);
+  warmer.want('1', [{ monster: 1, skin: '' }]);   // bots off: only the humans
+  await fire();
+  assert.deepEqual(calls[1].chunks, [10, 11, 20, 21]);
+});
+
+test('the page wires it: the boot\'s ask does not wait, a lobby\'s waits for the wasm and boot chunks, a world with bots warms its bots', () => {
+  const boot = readFileSync(new URL('./boot.js', import.meta.url), 'utf8');
+  const front = readFileSync(new URL('./front.js', import.meta.url), 'utf8');
+  const prefetchJs = readFileSync(new URL('./match_prefetch.js', import.meta.url), 'utf8');
+  assert.match(boot, /window\.wotmBootWarm = Promise\.all\(\[discWarm, wasmWarm\]\);/);
+  assert.match(boot, /warmer\.want\(match\.stage, match\.members, 0, \{ music: false, booting: true \}\)/);
+  assert.match(prefetchJs, /ready: \(\) => window\.wotmBootWarm,/);
+  assert.match(front, /const bots = w && !w\.fighting && !w\.rotating && w\.bots && !w\.botsLocked \? w\.max : 0;/);
+  assert.match(front, /syncWorldBots\(w\);\n      warmLobbyMatch\(lobby\?\.settings\?\.stage\);/);
 });
