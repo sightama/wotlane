@@ -110,13 +110,21 @@
   // version), a range GET from the chunk files that cover it, each fetched whole, checked against its manifest hash (another URL is tried
   // when it fails) and cut to size. With no index (a 404, the server is not split) and for anything the index does not list, `baseFetch`
   // answers as it is. An index that fails another way is an error: falling back to the whole file would hide a broken server. At most
-  // `maxInflight` chunk files are in flight at once. `onBytes(size, {background})` hears each chunk that arrived, `background` true when
-  // the read that fetched it said nothing waits for it (disc_cache.js prefetch).
+  // `maxInflight` chunk files are in flight at once. A chunk already asked for is not asked for again while it is in flight: a second
+  // read waits for the same download. A "game" read is any read not marked background: in the page, the boot and match prefetches and
+  // the main thread's own disc reads. The game's thread is a worker and reads with synchronous XHR (syncChunkReader below), so its
+  // reads never come here and share nothing with these downloads. A waiting game read's chunk file starts before waiting background
+  // ones (disc_cache.js prefetch, whose reads say nothing waits for them), and a background chunk a game read joins counts as the
+  // game's from then on. The oldest waiting background chunk still starts once `maxInflight` game chunks have started while background
+  // ones waited (one count for the queue), so a steady line of game reads cannot hold back for good a chunk the game may want next.
+  // `onBytes(size, {background})` hears each chunk that arrived once, `background` true when no game read waited for it.
   function chunkedFetch(baseFetch, { subtle = null, maxInflight = 12, tries = 3, retryDelayMs = 300, onBytes = null, nonce = randomNonce, log = console.error } = {}) {
     const indexes = new Map();     // base -> Promise of the index, or null when the server has none
     const manifests = new Map();   // base + digest -> Promise of the manifest
+    const inflight = new Map();   // base + digest + chunk number -> { ticket, promise } of a chunk being fetched
+    const waiting = { game: [], background: [] };   // tickets waiting for a slot, oldest first
     let active = 0;
-    const waiting = [];
+    let gamePassed = 0;   // game tickets started since a background one started, while background ones waited
 
     // a failed fetch is not kept: the next read asks again
     function remembered(map, key, load) {
@@ -141,29 +149,59 @@
       return parseManifest(await r.json(), entry, name);
     });
 
-    // the slot of a finished job goes straight to the next one waiting
-    async function limited(job) {
-      if (active >= maxInflight) await new Promise((resolve) => waiting.push(resolve));
+    // `ticket` ({background}) waits for a slot in its queue; the slot of a finished job goes straight to the next one waiting
+    async function limited(ticket, job) {
+      if (active >= maxInflight) await new Promise((resolve) => (ticket.background ? waiting.background : waiting.game).push(Object.assign(ticket, { start: resolve })));
       else active++;
       try {
         return await job();
       } finally {
-        const next = waiting.shift();
-        if (next) next();
-        else active--;
+        startNext();
       }
     }
 
-    async function getChunk(base, name, entry, manifest, n, background) {
+    // a game ticket first, unless maxInflight game ones have started while background ones waited
+    function startNext() {
+      const background = waiting.background.length > 0 && (!waiting.game.length || gamePassed >= maxInflight);
+      const next = background ? waiting.background.shift() : waiting.game.shift();
+      if (!next) return void active--;
+      gamePassed = background || !waiting.background.length ? 0 : gamePassed + 1;
+      next.start();
+    }
+
+    // a game read joined a background chunk: it is the game's now, and waits in the game's queue if it waits at all
+    function forTheGame(ticket) {
+      if (!ticket.background) return;
+      ticket.background = false;
+      const at = waiting.background.indexOf(ticket);
+      if (at >= 0) waiting.game.push(...waiting.background.splice(at, 1));
+    }
+
+    // the chunk's bytes, shared by every read of it while it is in flight (they only read them: read() copies out of them); a failed
+    // fetch is not kept, so the next read asks again
+    function getChunk(base, name, entry, manifest, n, background) {
+      const key = `${base}${entry.digest}/${n}`;
+      const shared = inflight.get(key);
+      if (shared) {
+        if (!background) forTheGame(shared.ticket);
+        return shared.promise;
+      }
+      const ticket = { background, start: null };
+      const promise = fetchChunk(base, name, entry, manifest, n, ticket).finally(() => inflight.delete(key));
+      inflight.set(key, { ticket, promise });
+      return promise;
+    }
+
+    async function fetchChunk(base, name, entry, manifest, n, ticket) {
       for (let attempt = 0; ; attempt++) {
-        const bytes = await limited(async () => {
+        const bytes = await limited(ticket, async () => {
           const r = await baseFetch(chunkUrl(base, entry, n, attempt && nonce()));
           if (r.status !== 200) throw new Error(`disc chunk ${n} of ${name}: HTTP ${r.status}`);
           return new Uint8Array(await r.arrayBuffer());
         });
         const hash = bytes.length === chunkLength(manifest, n) ? await (subtle ? sha256Hex(subtle, bytes) : sha256Sync(bytes)) : null;
         if (hash === manifest.sha256[n]) {
-          onBytes?.(bytes.length, { background });
+          onBytes?.(bytes.length, { background: ticket.background });
           return bytes;
         }
         if (attempt + 1 >= tries) throw new Error(`disc chunk ${n} of ${name} failed its SHA-256 check`);

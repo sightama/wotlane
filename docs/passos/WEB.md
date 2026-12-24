@@ -139,7 +139,12 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   fetch backend and `native/wotm_webdisc.cpp` know nothing of this: they still send HEAD and Range requests for `data/<file>`, and
   `web/disc_chunks.js` (a script tag in the page; the workers import it from `disc_cache.js`; like it, it is outside the `--pre-js` list, so
   the build ids stay) answers them: a HEAD from the index (the size, `Accept-Ranges` and an ETag of `"<digest>"`), a range GET from the
-  chunk files that cover it, fetched in parallel (12 at a time in a thread) and each checked against `sha256[n]` before use. A chunk that
+  chunk files that cover it, fetched in parallel (12 at a time in a thread) and each checked against `sha256[n]` before use. A chunk in
+  flight is fetched once: a second read waits for the same download. The boot and match prefetches' chunks, and the main thread's own
+  disc reads, start before the whole-game prefetch's waiting ones (and a whole-game prefetch chunk one of them joins moves up with it);
+  the oldest waiting whole-game prefetch chunk still starts once 12 others have gone past it. This sharing is within the page's
+  `fetch`: the game's thread reads with synchronous XHR (below), so a chunk it misses in the cache is fetched again even while a
+  prefetch is downloading it. A chunk that
   fails its check, or comes the wrong length, is asked for again from `<n>.bin?retry=1` (another URL, so a bad copy kept by the edge or
   the HTTP cache is not served twice), three tries in all, and then the read fails. The Cache API layer above keeps its caches by the
   digest instead of the ETag. A 404 for `index.json` means the server is not split: every request goes to the whole-file URL as it does
