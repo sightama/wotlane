@@ -198,7 +198,7 @@ test('once the game boots, lobby asks leave its fetch running and start none, un
   assert.equal(calls[0].opts.stop(), true);
   await fire();
   assert.equal(calls.length, 2);
-  warmer.cancel();   // the game is in its fight: the lobby warms its next match again
+  warmer.cancel();   // the lobby was left: a later lobby warms its match again
   warmer.want('1', members);
   await fire();
   assert.equal(calls.length, 3);

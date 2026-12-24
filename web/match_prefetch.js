@@ -109,7 +109,7 @@ function createMatchWarmer({ prefetch, table, ready = () => Promise.resolve(), d
         if (!gone() && late.length) await prefetch(late, opts);
       }, waitMs);
     },
-    // the lobby was left, or the booted game is in its fight: its fetch stops, and the next lobby's choices warm again
+    // the lobby was left: its fetch stops, and the next lobby's choices warm again (the boot's ask no longer holds them back)
     cancel() {
       ++gen;
       key = '';
