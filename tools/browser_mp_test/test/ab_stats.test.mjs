@@ -40,9 +40,11 @@ test('armSummary: times from the click, bytes by each mark, gaps, and a visit wi
   assert.equal(s.visits, 3);
 });
 
-// an arm's summary with these promotion times (s), every join made, gaps as given
-const arm = (promotedS, { failed = 0, keeper = 60, joiner = 80 } = {}) => ({
+// an arm's summary with these promotion times (s), every join made, gaps as given; `retried` of them came only on the page's retry
+// after a take-out (no first-try join)
+const arm = (promotedS, { failed = 0, keeper = 60, joiner = 80, retried = 0 } = {}) => ({
   visits: promotedS.length + failed, promotedS, firstFrameS: promotedS.map((p) => p - 12), failed,
+  firstTryJoined: promotedS.length - retried, firstTryPromotedS: promotedS.slice(retried),
   keeperGapMs: promotedS.map(() => keeper), joinerOwnGapMs: promotedS.map(() => joiner), mibByFirstFrame: [], mibByPromotion: [], mibTotal: [],
 });
 const firefoxOff = [31, 32, 33, 34, 35, 36, 30, 31, 32, 33, 34, 35];
@@ -64,7 +66,7 @@ test('decide: off with the reason when any condition fails', () => {
   assert.match(chromiumWorse.reasons.join(' '), /chromium.*promotion/i);
   const failed = decide(both(arm(firefoxOn, { failed: 1 }), arm(chromiumOff)));
   assert.equal(failed.on, false);
-  assert.match(failed.reasons.join(' '), /failed join/i);
+  assert.match(failed.reasons.join(' '), /missed on the first try/i);   // a visit with no promotion at all misses its first try too
   const gaps = decide(both(arm(firefoxOn, { keeper: 200 }), arm(chromiumOff)));
   assert.equal(gaps.on, false);
   assert.match(gaps.reasons.join(' '), /keeper/i);
@@ -121,4 +123,23 @@ test('decide: the flag stays off when Firefox is not faster on the whole with it
 
 test('armSummary: a visit with no total (null) has none, not 0 MiB', () => {
   assert.deepEqual(armSummary([row(1000, 17000, 30000, { total: null })]).mibTotal, []);
+});
+
+test('armSummary: a join promoted on its first try counts in firstTryJoined; one promoted only after the page tried again does not, and is no failed join', () => {
+  const s = armSummary([row(1000, 17000, 30000, { tries: 1, promotedTry: 1 }), row(1000, 17000, 95000, { tries: 2, promotedTry: 2 }),
+    row(1000, 17000, null, { tries: 2, promotedTry: null })]);
+  assert.equal(s.firstTryJoined, 1);
+  assert.equal(s.failed, 1);
+  assert.deepEqual(s.firstTryPromotedS, [29]);
+});
+
+test('decide: an arm whose joins came only on the page\'s retry after a take-out is judged by its first tries, and keeps the flag off', () => {
+  const retriesOnly = arm(firefoxOn, { retried: firefoxOn.length });
+  const d = decide({ firefox: { off: arm(firefoxOff), on: retriesOnly }, chromium: { off: arm(chromiumOff), on: arm(chromiumOff) } });
+  assert.equal(d.on, false);
+  assert.match(d.reasons.join(' '), /firefox.*first.try/i);
+  // one first try taken out: more joins missed on the first try with the flag than without
+  const some = decide({ firefox: { off: arm(firefoxOff), on: arm(firefoxOn, { retried: 1 }) }, chromium: { off: arm(chromiumOff), on: arm(chromiumOff) } });
+  assert.equal(some.on, false);
+  assert.match(some.reasons.join(' '), /first.try/i);
 });
