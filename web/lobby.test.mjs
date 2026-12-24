@@ -478,7 +478,12 @@ test('parsePings reads each member\'s round trip, null where the server has none
   assert.deepEqual(parsePings(parseLine('PINGS QZXW Ana:-,Bia:23,Cy:0')), { Ana: null, Bia: 23, Cy: 0 });
 });
 
-const noRotation = { rotating: false, stage: null, endsIn: null, vote: false, tally: [], next: null, watching: null, bots: true, botsLocked: false, restartIn: null, joiner: null };
+const noRotation = { rotating: false, stage: null, endsIn: null, vote: false, tally: [], next: null, watching: null, bots: true, botsLocked: false, restartIn: null, joiner: null, waitBigMap: false };
+
+test('parseWorld reads that this member waits out a fight on the big map it cannot play (wait=bigmap)', () => {
+  assert.equal(parseWorld(parseLine('WORLD WRLD fighting seats=2/8 stage=9 wait=bigmap')).waitBigMap, true);
+  assert.equal(parseWorld(parseLine('WORLD WRLD fighting seats=2/8 stage=9')).waitBigMap, false);
+});
 
 test('parseWorld reads the world line: state, seats and the countdown', () => {
   assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=2/8 start_in=11')), { code: 'WRLD', fighting: false, seats: 2, max: 8, startIn: 11, ...noRotation });
@@ -492,7 +497,7 @@ test('parseWorld reads the rotation: the city, the time left, the open vote with
     { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, ...noRotation, stage: '9', endsIn: 120 });
   assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=40 vote=1 tally=1:0,4:2,11:1 next=4')),
     { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, rotating: false, stage: '9', endsIn: 40, vote: true, watching: null,
-      bots: true, botsLocked: false, restartIn: null, joiner: null,
+      bots: true, botsLocked: false, restartIn: null, joiner: null, waitBigMap: false,
       tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }], next: '4' });
   const moving = parseWorld(parseLine('WORLD WRLD rotating stage=9 next=4'));
   assert.equal(moving.rotating, true);

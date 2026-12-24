@@ -451,10 +451,10 @@ namespace wotm_net
             bool warmedUp = false;           // ServerConfig::clockOwnStart: its game played its own first second past the start (pace)
             Clock::time_point lastSend{};
             bool dirty = false;
-            // how this player's input packets arrived since the last diagnostics line (Server::diagTick)
+            // how this player's input packets arrived since the last diagnostics line (Server::diagTick), and how many the server sent it
             struct InputWindow
             {
-                uint32_t packets = 0, behindSamples = 0, behindMax = 0;
+                uint32_t packets = 0, behindSamples = 0, behindMax = 0, outPackets = 0;
                 uint32_t holdBehindMax = 0;   // the most frames the Holdback judged it behind by (holdbackTick)
                 double gapSumMs = 0, gapMaxMs = 0, behindSum = 0;
             } window;
@@ -491,6 +491,9 @@ namespace wotm_net
             bool parked = false;
             int gamePlayers = 4;           // the game's players, seats 1 to n (4; a parked fight's: proto::parkedGamePlayers)
             bool past16 = false;           // past 16 monsters (ServerConfig::worldBigMapMonsters): only games that draw take part
+            // its stage's big-map version (MATCH bigmap=1, the copy's WOTM_BIGMAP=1): a world fight on a --bigmap-stages city. Every
+            // game plays the stock version without it (wotm_bigmap.hpp choose), so this one value decides for the players and the copy
+            bool bigMap = false;
             bool restartsOnJoin() const { return botsOff && !parked; }
             bool halfRate = false;
             InputTimeline inputs{0, 0};
@@ -733,9 +736,6 @@ namespace wotm_net
         wotm::worldstages::BigMapPlay bigMapHeldSeat(const Conn &c, const Lobby &l, const Match &m, int seat) const;
         // the ERROR line refusing client `c` big-map `stage` for `why`
         std::string bigMapRefusalFor(const Conn &c, const Lobby &l, const std::string &stage, wotm::worldstages::BigMapPlay why) const;
-        bool anyPlaysBigMaps(const Lobby &l) const;   // someone in the lobby plays the next fight on a big map
-        // the city the world plays instead (big maps), never `leaving` (the city a rotation moves off) when there is another
-        std::string worldStageFor(const Lobby &l, const std::string &stage, const std::string &leaving = "") const;
         void tickWorld();
         void tickWorldRotation();
         // the world's names and when each last did something (real input in a fight, a chat, vote or monster change; its first join
@@ -885,6 +885,10 @@ namespace wotm_net
         std::chrono::milliseconds stateCacheLife() const;   // stateCacheMs, cut to half the watcher lag limit
         // the slots and watchers still waiting for the room's state (Transfer), joiners first
         std::vector<Slot *> stateWaiters(Match &m);
+        // a member waiting out a fight on the city's big version, which its game can't play (joinLobby): no seat in that fight
+        bool waitsBigMapFight(const Lobby &l, const Conn &c) const;
+        int bigMapWaiters(const Lobby &l) const;   // how many members of `l` do
+        static bool holdsPlace(const Slot &s);     // a live seat, or one reserved for a joiner: it holds one of the world's places
         bool carriesTransfer(const Match &m, size_t slot) const;   // its connection carries the room's state now (either way)
         bool servesAtFight(const Match &m, const Slot &s) const;
         void askStateAtFight(Match &m);

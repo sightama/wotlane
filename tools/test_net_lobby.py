@@ -336,8 +336,9 @@ class LobbyTest(unittest.TestCase):
 
 
 class BigMapRamTest(unittest.TestCase):
-    """--ram: the HELLO says the game's RAM (ram=<MB>); a world on a big-map city (wotm_server --bigmap-stages) takes a 128 MB game and
-    refuses a 64 MB one (docs/investigacoes/2026-12-16/supermap-thin-client)."""
+    """--ram: the HELLO says the game's RAM (ram=<MB>). A world on a big-map city (wotm_server --bigmap-stages) lists the city as a big map
+    to a 128 MB game, whose fight there plays the big version (WOTM_BIGMAP=1); a 64 MB game's fight plays the city's stock version
+    (docs/ONLINE.md "Big maps")."""
     port = 7991
 
     @classmethod
@@ -347,34 +348,43 @@ class BigMapRamTest(unittest.TestCase):
 
     def setUp(self):
         BigMapRamTest.port += 1
-        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-bots', '--world-wait', '60',
+        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-bots', '--world-wait', '1',
                                         '--world-stages', '9,4', '--bigmap-stages', '9'], stdout=subprocess.DEVNULL)
         self.addCleanup(lambda: (self.server.kill(), self.server.wait()))
         time.sleep(0.3)
 
-    def test_ram_reaches_the_hello(self):
-        with net_lobby.Lobby('127.0.0.1', self.port, 'b1', ram=128) as big:
-            big.join('WRLD', 'Ana', 3)   # admitted: the world stays on the big map while Ana is in it
-            with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as small:
-                with self.assertRaises(net_lobby.LobbyError) as e:
-                    small.join('WRLD', 'Bia', 4)
-                self.assertIn('bigmap-ram', str(e.exception))
+    def world_row(self, lobby):
+        lobby.send('LIST')
+        row = ''
+        while True:
+            line = lobby.expect('')
+            if line == 'END':
+                return row
+            if line.startswith('LOBBY WRLD '):
+                row = line
 
-    def test_cli_ram_flag(self):
-        tool = [sys.executable, str(REPO / 'tools' / 'net_lobby.py'), '--server', f'127.0.0.1:{self.port}', '--build', 'b1']
-        ana = subprocess.Popen(tool + ['--code', 'WRLD', '--name', 'Ana', '--monster', '3', '--ram', '128', '--stay'],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: (ana.kill(), ana.wait()))
-        deadline = time.time() + 20   # until Ana is in the world (an empty world would move off the big map for Bia)
-        while time.time() < deadline:
-            with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as probe:
-                if any(l['code'] == 'WRLD' and l['count'] >= 1 for l in probe.list()):
-                    break
-            time.sleep(0.2)
-        bia = subprocess.run(tool + ['--code', 'WRLD', '--name', 'Bia', '--monster', '4'], capture_output=True, text=True, timeout=30)
-        self.assertNotEqual(bia.returncode, 0)
-        self.assertIn('big map', bia.stderr)
-        self.assertIsNone(ana.poll())   # Ana, 128 MB, is in the world and waits for its fight
+    def test_ram_reaches_the_hello(self):
+        with net_lobby.Lobby('127.0.0.1', self.port, 'b1', ram=128) as big, net_lobby.Lobby('127.0.0.1', self.port, 'b1') as small:
+            self.assertIn(' bigmap=1', self.world_row(big))   # the server read ram=128: the city is a big map this game can play
+            self.assertNotIn('bigmap', self.world_row(small))
+
+    def run_tool(self, *extra):
+        tool = [sys.executable, str(REPO / 'tools' / 'net_lobby.py'), '--server', f'127.0.0.1:{self.port}', '--build', 'b1',
+                '--code', 'WRLD', '--monster', '3', *extra]
+        return subprocess.run(tool, capture_output=True, text=True, timeout=30)
+
+    def test_cli_ram_flag_plays_the_big_version(self):
+        big = self.run_tool('--name', 'Ana', '--ram', '128')
+        self.assertEqual(big.returncode, 0, big.stderr)
+        self.assertIn('WOTM_BIGMAP=1', big.stdout)
+
+    def test_cli_without_ram_plays_the_stock_version(self):
+        small = self.run_tool('--name', 'Bia')
+        self.assertEqual(small.returncode, 0, small.stderr)
+        match = [l for l in small.stdout.splitlines() if l.startswith('WOTM_MATCH=')]
+        self.assertEqual(len(match), 1, small.stdout)
+        self.assertTrue(match[0].endswith(',9'), match[0])   # the stage field: the big-map city, stage 9
+        self.assertNotIn('WOTM_BIGMAP', small.stdout)
 
 
 class BrowseTest(unittest.TestCase):

@@ -12,7 +12,7 @@ const USAGE = `usage: node tools/page_check.mjs [--browser chrome|brave|chromium
   Chrome, Brave and Firefox start muted; WebKit has no mute switch, and nothing here makes a sound: the game is never started.`;
 
 const arg = argv(USAGE);
-const browserName = arg('browser', 'chrome');
+const browserName = arg('browser', 'firefox');
 if (!BROWSERS.includes(browserName)) { console.error(`unknown browser ${browserName}\n${USAGE}`); process.exit(2); }
 const label = arg('label', 'after');
 const out = arg('out', join(process.env.TMPDIR || '/tmp', `page_check_${Date.now()}`));

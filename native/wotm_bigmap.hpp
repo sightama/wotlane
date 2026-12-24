@@ -339,9 +339,10 @@ struct View
     }
 };
 
-// What a stage asks for at the match setup: its level patch's "bigMap" and "view" (wotm::levelpatch::infoFor; nullptr when the
-// stage has no patch with either), or WOTM_BIGMAP=1 (`envWanted`) with WOTM_BIGMAP_FARCLIP and WOTM_BIGMAP_FOG (`envView`) for a test
-// run. A patch's view wins when it has one; a patch that only asks for the big map takes the variables' view.
+// What a stage asks for at the match setup. The big map only when the match asks for it, WOTM_BIGMAP=1 (`envWanted`: MATCH bigmap=1,
+// or the copy's environment, or a test run): then the gate, with the level patch's "view" (wotm::levelpatch::infoFor; nullptr when the
+// stage has no patch with "bigMap" or "view"), else WOTM_BIGMAP_FARCLIP and WOTM_BIGMAP_FOG (`envView`). Without it every game, 64 or
+// 128 MB, plays the stock stage, whatever its patch says, so one city can be a big map in the world's fights and stock everywhere else.
 struct StageChoice
 {
     bool wanted = false;
@@ -350,7 +351,9 @@ struct StageChoice
 inline StageChoice choose(const levelpatch::StageInfo *info, bool envWanted, const View &envView)
 {
     StageChoice c;
-    c.wanted = envWanted || (info && info->bigMap);
+    c.wanted = envWanted;
+    if (!c.wanted)
+        return c;
     const bool patchView = info && (info->farClip > 0.f || info->fogMax > 0.f || info->fogMaxVal > 0.f);
     if (patchView)
     {

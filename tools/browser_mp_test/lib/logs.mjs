@@ -81,6 +81,16 @@ export function dropInLost(log) {
   return /\[net\] stopped:[^\n]*|\[dropin\][^\n]*staying on the stream[^\n]*|\[dropin\] demotion: server demoted seat[^\n]*/.exec(log)?.[0] ?? null;
 }
 
+// whether a drop-in joiner kept its seat to the end: nothing in its log took it out (`lost`, dropInLost) and its page never loaded again
+// since its join (`loadsAtJoin` and `loadsNow`, counted in the tab's sessionStorage; -1: not read). The log starts over on a reload,
+// so the reload is what shows a joiner taken out before its takeover was seen
+export function seatKept({ lost, loadsAtJoin, loadsNow }) {
+  if (lost) return { kept: false, why: `lost its seat: ${lost}` };
+  if (loadsNow < 0 || loadsAtJoin < 0) return { kept: false, why: 'its page loads could not be read' };
+  if (loadsNow !== loadsAtJoin) return { kept: false, why: 'its page loaded again after its join' };
+  return { kept: true, why: 'kept its seat' };
+}
+
 // whether wotm_server's log says it checked `name`'s state after its takeover ("<name>'s state matches the fight's"): the proof a
 // joiner plays its seat with the room's state, which only the server can give
 export function joinerChecked(serverLog, name) {

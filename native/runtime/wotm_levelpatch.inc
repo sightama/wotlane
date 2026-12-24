@@ -191,6 +191,17 @@ bool applyPatch(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint
         std::fprintf(stderr, "[levels] %s (%s): not valid JSON, no patch: %s\n", rel.c_str(), mod.c_str(), err.c_str());
         return false;
     }
+    {   // a big-map patch, and this load is not on the big map (the match did not ask, WOTM_BIGMAP): the stock stage
+        wotm::levelpatch::StageInfo info;
+        std::vector<std::string> why;
+        wotm::levelpatch::stageInfo(v, info, why);
+        if (!wotm::levelpatch::appliesTo(info, g_wotmBigMap))
+        {
+            std::fprintf(stderr, "[levels] %s (%s): a big-map patch, and this match is not on the big map: the stock stage\n", rel.c_str(),
+                         mod.c_str());
+            return false;
+        }
+    }
     if (!loadEnd || loadEnd > g_arena)
     {
         std::fprintf(stderr, "[levels] %s (%s): %s (end 0x%07X, arena 0x%07X), no patch\n", rel.c_str(), mod.c_str(),

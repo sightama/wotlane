@@ -35,10 +35,10 @@ test('private_clock_ab.sh passes the browser, Firefox and software-GL tabs to ev
   assert.ok(!runs[0].includes('--private-clock') && runs[1].includes('--server-arg --server-clock --server-arg --private-clock'));
 });
 
-test('private_clock_ab.sh defaults to Chrome and refuses a browser latency.mjs does not drive', () => {
+test('private_clock_ab.sh defaults to Playwright Chromium and refuses a browser latency.mjs does not drive', () => {
   const r = ab();
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /--browser chrome --firefox 0 --software-gl 0 /);
+  assert.match(r.stdout, /--browser chromium --firefox 0 --software-gl 0 /);
   const bad = ab('--browser', 'safari');
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /--browser: chrome, brave or chromium/);
