@@ -13,7 +13,8 @@ usage: sh tools/headless_cost.sh [--match <spec>] [--players <n>] [--step 1|2] [
   --seconds  how long the game runs (default 90)
   --exe      the game (default <runtime>/build_dev/ps2xRuntime/wotm)
   --log      the game's stderr (default <runtime>/headless_cost_<pid>.err.log)
-  VAR=value  more environment for the game, set after the defaults
+  VAR=value  more environment for the game, set after the defaults (a big-map level patch, WOTM_MODS=<dense mods>, applies only
+             with WOTM_BIGMAP=1 too, as in a world fight)
 The game runs headless and silent with no state hash (WOTM_STATEHASH would hash 32 MB a frame), the AI on every seat. Unpaced, it
 computes frames as fast as this machine allows, so its frames per second is the most one core gives this fight, and its process CPU
 per frame times the fight's rate (30 at --step 2) is what it costs to keep up. Prints the [headless] lines, their median, the peak

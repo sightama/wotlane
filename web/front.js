@@ -146,7 +146,7 @@ function showWorldCard() {
   $('playInstead').hidden = !spectating;   // a watcher of a waiting world can take a seat before the fight starts
   syncWorldBots(lastWorld);
   showFreeSpecies();
-  say(lastWorld ? worldStatusLine(lastWorld, { watching: spectating }) : spectating ? 'Waiting for the fight to start. You are watching.' : 'Waiting for the fight to start.');
+  say(note.card(lastWorld ? worldStatusLine(lastWorld, { watching: spectating }) : spectating ? 'Waiting for the fight to start. You are watching.' : 'Waiting for the fight to start.'));
 }
 
 // The vote on the next city, over the game while the server says it is open: one button per city with its votes and the key that votes
@@ -252,25 +252,29 @@ window.wotmWorldNewerPage = (text) => {
 
 // the reloaded page of a player the rotation moved: the same name and monster in the world again (a watcher as a watcher); the world is
 // still emptying for a moment, so a refusal is tried again a few times
+let rejoinAttempt = 0;   // a click of the player's own (byHand) moves it on: the automatic rejoin of an earlier number stops
+// a choice of the player's own (a Join or Watch click, a typed WRLD code, a private lobby): the automatic rejoin tries no more, even
+// when the choice fails, and the choice's lines carry no update note
+function endRejoin() { rejoinAttempt++; note.end(); }
+const byHand = (choose) => () => { endRejoin(); return choose(); };
 async function rejoinWorld(who) {
+  const attempt = ++rejoinAttempt;
   for (let tries = 1; ; tries++) {
-    if (front.hidden || lobby || entering) return note.end();   // the player has chosen something else
+    if (attempt !== rejoinAttempt || front.hidden || lobby || entering) return note.end();   // the player has chosen something else
     if (tries === 1) {
       $('name').value = who.name;
       $('monster').value = who.monster;
       if (who.updated) note.begin();
     }
-    if (await (who.watch ? watchWorld() : joinWorld())) {
-      if (note.on && !front.hidden) say(note.shown(''));   // the waiting card shows it, unless a fight took the player first
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 1500));
-    if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return note.end();
+    if (await (who.watch ? watchWorld() : joinWorld())) return;   // the waiting card (note.card) or the fight's start shows the note
+    if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return note.end();   // no retry
+    await new Promise((r) => setTimeout(r, 1500));   // a choice made meanwhile ends it at the loop's top
   }
 }
 
 // the world is one lobby that every page shares: leaving the card puts the Host and Join panel back as it was
 function resetWorldCard() {
+  note.cardGone();   // the card's update note goes with the card
   inWorld = false;
   lastWorld = null;
   spectating = false;
@@ -513,7 +517,7 @@ function wireLobby(client, build, state) {
   client.onWorld = (w) => {
     lastWorld = w;
     if (inWorld) {
-      say(worldStatusLine(w, { watching: spectating }));
+      say(note.card(worldStatusLine(w, { watching: spectating })));
       if (w.stage) $('code').textContent = cityName(w.stage);
       syncWorldBots(w);
     }
@@ -651,6 +655,7 @@ function stopWatchingLobbies() {
 
 async function hostOrJoin(join) {
   if (entering) return;
+  endRejoin();   // a choice of the player's own, even one refused below (a bad code, no name): the automatic world rejoin stops
   const name = cleanName($('name').value);
   if (!name) return askForName($('name'), say);
   const monster = $('monster').value;   // "<monster>" or "<monster>:<skin id>"
@@ -659,7 +664,7 @@ async function hostOrJoin(join) {
   myMonster = monster;
   remember('monster', monster);
   const code = $('joinCode').value.trim().toUpperCase();
-  if (join && code === WORLD_CODE) return joinWorld();
+  if (join && code === WORLD_CODE) return byHand(joinWorld)();
   if (join && !/^[A-Z2-9]{4}$/.test(code)) return say('The code has 4 characters (letters and digits).');
   say(join ? 'Joining' : 'Creating a lobby');
   const saved = join ? peekRejoin(tabStorage(), Date.now()) : null;
@@ -768,6 +773,7 @@ function reloadForWorldBuild(message, watch) {
 // with the Host/Join choice back and the server's reason on the panel, when it fails
 let lastEnterError = '';   // the server's reason the last enterLobby failed (rejoinWorld decides on a retry from it)
 async function enterLobby(enter, rematch = false, joinCode = '', world = false) {
+  if (!world) endRejoin();   // a private lobby chosen during a world rejoin's wait
   pings = {};
   healths = {};
   $('chatLog').replaceChildren();
@@ -993,8 +999,8 @@ function init() {
     playStartupMovies({ mode: recall('movies', 'skippable'), overlay: $('movie'), video: $('movieVideo'), hint: $('movieHint'), log: (t) => window.wotmLog?.push(t) });
     window.wotmStart(null, await buildId());
   });
-  $('joinWorld').addEventListener('click', joinWorld);
-  $('watchWorld').addEventListener('click', watchWorld);
+  $('joinWorld').addEventListener('click', byHand(joinWorld));
+  $('watchWorld').addEventListener('click', byHand(watchWorld));
   $('playInstead').addEventListener('click', playInstead);
   worldBotsUi = bindWorldBots({
     button: $('worldBots'),

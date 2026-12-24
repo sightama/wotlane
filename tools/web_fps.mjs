@@ -6,15 +6,15 @@ import { loadPlaywright, muted } from './browser_mp_test/lib/infra.mjs';
 
 const pw = await loadPlaywright();
 
-const [which = 'chrome', url, secs = '20'] = process.argv.slice(2);
+const [which = 'firefox', url, secs = '20'] = process.argv.slice(2);
 if (!url) { console.error('usage: node tools/web_fps.mjs <chrome|firefox> <page url> [secs]'); process.exit(2); }
 const fight = new URL(url);
 fight.searchParams.set('WOTM_MATCH', '3,1,1');   // a stage-3 fight, monsters 1 and 1, at once
 fight.searchParams.set('WOTM_AIVSAI', '1');
 fight.searchParams.set('PS2X_STATS', '1');
 
-const browser = which === 'firefox' ? await pw.firefox.launch(muted('firefox', { headless: false }))
-  : await pw.chromium.launch(muted('chromium', { channel: 'chrome', headless: false, args: ['--autoplay-policy=no-user-gesture-required'] }));
+const browser = which === 'firefox' ? await pw.firefox.launch(muted('firefox', { headless: true }))
+  : await pw.chromium.launch(muted('chromium', { channel: 'chrome', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] }));
 const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage();
 await page.goto(fight.href);
 const log = () => page.evaluate(() => window.wotmLog || []);

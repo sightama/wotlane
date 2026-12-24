@@ -78,7 +78,11 @@ logs only (the server-side DESYNC and "left the match" checks are local only).
   describes all tabs. CPU: cumulative CPU time of every browser process (`SystemInfo.getProcessInfo`) over the play window; `perf` says
   when the machine itself is the limit (fps under 50 with the browser using over 75% of the cores).
 - Chromium (headless shell, software GL) is the default; `--browser chrome` uses the installed Chrome with the GPU, `--headed` shows the
-  windows. `--isolation browser` starts one browser per player. `--firefox K` makes the last K players of every lobby use Playwright's Firefox
+  windows. Both need `WOTM_LANE_AWAY=1` (Lane said they stepped away): a headless installed Chrome took Lane's focus while Lane was at
+  the Mac, and a window takes the screen. `refuseUnsafeLaunch` in `lib/infra.mjs` refuses the installed Chrome and Brave (a `chrome`
+  or `msedge` channel), any `executablePath` and `headless: false` on every engine; `loadPlaywright()`, the one way the tools get
+  Playwright, checks every launch with it, and so does `muted()`. Without the switch, use `--browser firefox` (the real GPU) or
+  `--browser chromium` (software GL), headless. `--isolation browser` starts one browser per player. `--firefox K` makes the last K players of every lobby use Playwright's Firefox
   (a mixed lobby; needs a build with Firefox support). The lobby gets its own window height (`--lobby-height`; the card is taller than 400 px with 8
   members and scrolls) and the game its own size (`--height`).
 - `PS2X_PAD` scripted pads are not used: the page address doesn't pass `PS2X_PAD` to the game (`web/pageenv.js` allowlist), and the harness drives the keyboard. In the browser build a script's seconds count from the first pad read (`g_ps2PadClock`, `native/runtime/wotm_pad.inc`), because raylib's `GetTime()` is a wall-clock time there.
@@ -126,6 +130,34 @@ came from a browser cache, memory or disk; Firefox's requests are not seen). `--
 whole set from the script instead, and reports the storage quota and what `persist()` answers. The local server sends the page with
 `no-store`, so locally every visit downloads the wasm again; `--live` gives the real caching. Muted like every check here.
 
+## A tab left open across a deploy (a web dist before a release)
+
+`node tools/browser_mp_test/world_build_reload.mjs --site <web_dist> --data <runtime>/web_data [--browser firefox]` lays the dist out as
+the live site is (`deploy_web.sh`): its `entry.html` at `/`, sending the browser on to the build under `b/<page id>/`. Two sites:
+- the new one, whose `/` goes to the dist's build, plus a copy at `b/<old page>/` whose `version.json` names another simulation id
+  (a tab left open on the last release);
+- a stale one, whose `/` goes to that old build (the server moved, the site's page not yet).
+
+A local `wotm_server --world` is pinned to the dist's id. The run checks the page's own reload for the world's build refusal (`web/builds.js` `worldBuildReload`):
+- a player and a watcher on the old page come back after one reload, onto `/` and on to the new build, with the same name and choice;
+- every line of the waiting card leads with "The game was updated.", also after its countdown rewrites it;
+- the page's settings are untouched;
+- on the stale site the page reloads once, then the refusal's own sentence stays.
+
+It fails at once when its server or a web server does not come up, and stops them on Ctrl-C or SIGTERM. Headless and muted; run it
+under heavy-run.
+
+## Joining the world
+
+`node tools/browser_mp_test/join_probe.mjs --browser chromium|firefox --runs N` times a first visitor's join of a local world with a
+fight in progress, behind one throttled line (`--help`): each mark from the navigation to the first stream frame and the promotion,
+the bytes over the line by each, and the worst frame gaps (the visitor's on the stream and on its own game, the keeping member's over
+the visit). `node tools/browser_mp_test/state_at_fight_ab.mjs` runs it with `wotm_server --state-at-fight` off and on, in turn, in
+Firefox and Chromium, and decides from the visits whether the flag goes on, by a rule it prints and writes to `rule.txt` before the
+first run (`lib/ab_stats.mjs`, tested in `test/ab_stats.test.mjs`). It is a timing measurement: run it alone through
+`heavy-run --exclusive`. It refuses to start while the Teamfight Tactics client or `gaming_mode.sh` runs, and `--dry-run` checks
+the guards and what the runs need, and runs the report on made-up visits (which keep the flag off: the decision fails closed on anything that is not a whole measurement), with no browser.
+
 ## Fight screenshot (a web dist before a deploy)
 
 `node tools/browser_mp_test/fightshot.mjs chromium|chrome|firefox|brave <page url> <png> [secs] [--log <file>]` opens an AI vs AI fight
@@ -135,11 +167,11 @@ status shows "Stopped: ...", the runtime's abort); exit 2 on bad usage.
 
 ## GPU dust check
 
-`node tools/browser_mp_test/dustcheck.mjs chrome|firefox|brave <page url> [secs] [--log <file>] [--headless]` opens an AI vs AI fight on a served
+`node tools/browser_mp_test/dustcheck.mjs firefox|chrome|brave <page url> [secs] [--log <file>] [--headed]` opens an AI vs AI fight on a served
 page (`python3 tools/serve_web.py --site <dist> --data <disc folder>`) with `WOTM_GPUDUST=1 WOTM_DUSTCHECK=1` from the address and
 sums the game's `[dustcheck]` lines: each GPU dust texture read back against the CPU raster of the same sprites (`docs/passos/NATIVO.md`).
-Exit 1 when a texel is off by more than 2 levels or no line came (the GPU path did not run). The browser opens a window; `--headless`
-runs without one, where Chromium may draw with software GL instead of the GPU.
+Exit 1 when a texel is off by more than 2 levels or no line came (the GPU path did not run). The browser runs headless (Firefox draws on
+the GPU there; a headless Chrome may use software GL); `--headed` opens a window, with `WOTM_LANE_AWAY=1` only.
 
 ## Rollback synctest
 

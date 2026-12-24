@@ -727,8 +727,6 @@ void wotmSoundBankChurn(uint32_t frame)
 }
 // Rollback (wotm_rollback.inc): the engine as a snapshot piece
 wotm::rollback::Piece wotmSoundRollbackPiece() { return wotm::snd::Engine::get().rollbackPiece(); }
-// Drop-in (wotm_dropin.inc): whether every stream's samples are in (a stream's hash in a sent state is of all of them)
-bool wotmSoundStreamsLoaded() { return wotm::snd::Engine::get().streamsLoaded(); }
 // The present (wotm_present.inc): a stage was drawn for the first time, so the music started with it may load
 void wotmSoundStageOnScreen() { wotm::snd::Engine::get().stageOnScreen(); }
 // Thin spectators (wotm_thin.inc): what the game has playing now, for the frame the copy sends (what ended since is taken out). The
@@ -777,7 +775,6 @@ void wotmSoundBankChurn(uint32_t) {}
 #include "wotm_rollback.hpp"
 wotm::rollback::Piece wotmSoundRollbackPiece() { return {"sound engine", [](wotm::rollback::Writer &) {}, [](wotm::rollback::Reader &) {}}; }
 #endif
-bool wotmSoundStreamsLoaded() { return true; }
 void wotmSoundStageOnScreen() {}
 void wotmApplyAudioSettings() {}
 #if __has_include("wotm_soundstream.hpp")

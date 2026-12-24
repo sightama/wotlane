@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { chromiumOptions, firefoxOptions, freePort, loadPlaywright, REPO } from './lib/infra.mjs';
 import { startThrottleProxy } from './lib/throttle_proxy.mjs';
 import { startProdSite, ensureChunks, ensureBrotli } from './lib/prod_site.mjs';
-import { joinMarks, chunkKind, visitEnd } from './lib/joinmarks.mjs';
+import { joinMarks, chunkKind, visitEnd, phaseGaps, windowGap, kGapMs, sampleFrameGaps } from './lib/joinmarks.mjs';
 
 const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --dist <dir>      the web dist (default <repo>/runtime/web_dist); the server and its copy must be of the same build
@@ -39,6 +39,8 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
 A visitor opens the site's entry page in a fresh profile, presses Join global world as soon as it shows (its name typed at once), and
 is timed from the navigation: page usable, wasm downloaded, MATCH, runtime start, the game's "[boot] ready", the first
 stream frame and the promotion. The bytes over its line by each mark come from the throttling proxy (site and WebSockets apart).
+Each visit also has its worst frame gaps (the longest wait between two frames a page's game presented): the visitor's from its first
+stream frame to its promotion and from there to the visit's end, and the keeping member's over the visit.
 Local only: Caddy with the deploy owner's Caddyfile over HTTPS (HTTP/2; /lobby and /match go to the server, as on the site), a wotm_server --world --world-bots --server-clock --thin-stream with its copy.
 Headless and muted; the copy runs hidden and silent.`;
 
@@ -62,6 +64,11 @@ const query = ['world=1', ...many('page-arg'), ...many('env')].join('&');
 const out = resolve(opt('out', mkdtempSync(join(tmpdir(), 'join-probe-'))));
 mkdirSync(join(out, 'diag'), { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// the page's frame record (lib/joinmarks.mjs sampleFrameGaps), read with its clock's time now
+const frameRecord = (page) => page.evaluate(() => {
+  const g = window.__fg;
+  return g ? { seen: g.seen, gaps: g.gaps.slice(), last: g.last, now: performance.now(), marks: { ...g.marks } } : null;
+}).catch(() => null);
 const MiB = (n) => (n / (1 << 20)).toFixed(1);
 
 const boot = JSON.parse(readFileSync(join(dist, 'boot_chunks.json'), 'utf8'));
@@ -108,6 +115,7 @@ const insecureOk = browserName === 'firefox' ? { ignoreHTTPSErrors: true } : {};
 const host = await pw.chromium.launch(chromium());
 const log = (page) => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '');
 const rows = [];
+let keeperPage = null;   // the member that keeps the fight going (its frame gaps are the others' during each visit)
 const lines = [`visitor ${browserName}, line ${mbps ? mbps + ' Mbit/s' : 'no cap'}, ${delayMs * 2} ms round trip; load ${loadavg().map((x) => x.toFixed(1)).join(' ')}`];
 
 async function joinWorld(page, name, monster) {
@@ -123,6 +131,7 @@ async function visit(n) {
   const engine = browserName === 'firefox' ? pw.firefox : pw.chromium;
   const context = await engine.launchPersistentContext(profile, { ...(browserName === 'firefox' ? firefoxOptions({}) : chromium()),
     viewport: { width: 960, height: 600 }, ...insecureOk });
+  await context.addInitScript(sampleFrameGaps, kGapMs);
   await context.addInitScript(() => {
     performance.setResourceTimingBufferSize?.(20000);
     window.__disc = { game: 0, background: 0 };   // the page's disc channel: bytes the game waited for, and the prefetches'
@@ -140,6 +149,10 @@ async function visit(n) {
   const samples = [];   // [probe ms since navigation, bytes over the line]
   const at = {};   // probe-side marks: ms since navigation and the bytes by then
   const mark = (k, t) => { if (at[k] === undefined) at[k] = { t, bytes: bytesNow() }; };
+  // worst frame gaps (ms): the joiner from its first stream frame to its promotion and from there to the visit's end, the keeper over
+  // the whole visit
+  const gaps = { joinerStreamMs: null, joinerOwnMs: null, keeperMs: null };
+  const keeperFrom = keeperPage ? (await frameRecord(keeperPage))?.now ?? null : null;
   const t0 = Date.now();
   const nav = page.goto(`https://localhost:${proxy.port}/?${query}`, { timeout: timeoutSecs * 1000 });
   let clicked = false, pressed = false, count = 0, endAt = Infinity;
@@ -167,6 +180,10 @@ async function visit(n) {
     await sleep(100);
   }
   await nav.catch(() => {});
+  const own = await frameRecord(page);
+  if (own) Object.assign(gaps, phaseGaps(own, { firstFrameAt: own.marks.firstFrame ?? null, promotedAt: own.marks.promoted ?? null }));
+  const kept = keeperPage && keeperFrom !== null ? await frameRecord(keeperPage) : null;
+  if (kept) gaps.keeperMs = windowGap(kept, keeperFrom, kept.now);
   const perf = await page.evaluate(() => ({
     nav: performance.getEntriesByType('navigation').map((e) => ({ responseEnd: e.responseEnd, domContentLoaded: e.domContentLoadedEventEnd, load: e.loadEventEnd }))[0],
     resources: performance.getEntriesByType('resource').map((e) => ({ name: e.name, start: e.startTime, end: e.responseEnd, size: e.encodedBodySize, transfer: e.transferSize })),
@@ -176,12 +193,14 @@ async function visit(n) {
   await context.close();
   rmSync(profile, { recursive: true, force: true });
   const marks = joinMarks({ seen, samples, at, perf, kind: (url) => chunkKind(url, { boot, match, index }) });
-  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), errors, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
+  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
 }
 
 try {
   if (keeper) {
     const member = await (await host.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+    await member.addInitScript(sampleFrameGaps, kGapMs);
+    keeperPage = member;
     await member.goto(`https://localhost:${site.port}/?world=1&thin=1`, { timeout: 120000 });
     await joinWorld(member, 'Keeper', '3');
     const until = Date.now() + 180000;
@@ -210,6 +229,8 @@ else {
       lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
     lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
     lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
+    const ms = (v) => (v === null ? 'n/a' : `${v} ms`);
+    lines.push(`  worst frame gap: joiner on the stream ${ms(r.gaps.joinerStreamMs)}, on its own game ${ms(r.gaps.joinerOwnMs)}, keeper ${ms(r.gaps.keeperMs)}`);
   }
   lines.push(`logs: ${out}`);
   console.log(lines.join('\n'));

@@ -128,7 +128,8 @@ export function parseHealth(parsed) {
 // the global world's state, to its members (wire level 2); `stage` is the city of the fight (or of the coming one), `ends_in` the time the
 // fight has left, `vote` says the members can vote for the next city (`tally`, and `next`: the city that would follow now), `bots=0` says
 // bots are off (`locked=1` after a restart, when the joiner cannot flip bots back on), and `restart_in` counts down for joiners waiting out
-// the restart cooldown. WORLD <code> rotating stage=<city> next=<city> [joiner=<name>] says the fight is over and the world moves to `next`
+// the restart cooldown, and `wait=bigmap` tells a member with no seat in a fight on the city's big map (which its game can't load) that it
+// waits for the next fight. WORLD <code> rotating stage=<city> next=<city> [joiner=<name>] says the fight is over and the world moves to `next`
 export function parseWorld(parsed) {
   const [seats, max] = (parsed.fields.seats ?? '0/0').split('/').map(Number);
   const num = (v) => (v === undefined ? null : Number(v));
@@ -137,7 +138,7 @@ export function parseWorld(parsed) {
     startIn: num(parsed.fields.start_in), stage: parsed.fields.stage ?? null, endsIn: num(parsed.fields.ends_in),
     vote: parsed.fields.vote === '1', tally, next: parsed.fields.next ?? null, watching: num(parsed.fields.watching),
     bots: parsed.fields.bots !== '0', botsLocked: parsed.fields.locked === '1', restartIn: num(parsed.fields.restart_in),
-    joiner: parsed.fields.joiner ?? null };
+    joiner: parsed.fields.joiner ?? null, waitBigMap: parsed.fields.wait === 'bigmap' };
 }
 
 // the server's reason for refusing a JOIN of the world: 'full' (every place taken), 'busy' (a fight is on and takes no one in yet), or

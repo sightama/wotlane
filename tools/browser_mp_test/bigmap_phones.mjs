@@ -9,8 +9,8 @@ import { judgeJoin } from './lib/bigmap.mjs';
 
 // Android views run in the installed Chrome (its GPU): Playwright's Chromium draws in software, which the page refuses big maps for anyway
 const VIEWS = [
-  { name: 'iphone', args: ['--browser', 'webkit', '--phone'], expect: 'refused', what: 'iPhone 13 sideways, WebKit' },
-  { name: 'android', args: ['--browser', 'chrome', '--phone'], expect: 'refused', what: 'Android phone, Chrome mobile emulation' },
+  { name: 'iphone', args: ['--browser', 'webkit', '--phone'], expect: 'refused', reason: 'phone', what: 'iPhone 13 sideways, WebKit' },
+  { name: 'android', args: ['--browser', 'chrome', '--phone'], expect: 'refused', reason: 'phone', what: 'Android phone, Chrome mobile emulation' },
   { name: 'iphone-size', args: ['--browser', 'webkit', '--phone-size'], expect: 'joined', what: "an iPhone's screen, no phone signals, WebKit" },
   { name: 'android-size', args: ['--browser', 'chrome', '--phone-size'], expect: 'joined', what: "an Android phone's screen, no phone signals, Chrome" },
   { name: 'iphone-flag', args: ['--browser', 'webkit', '--phone', '--bigmap-phone'], expect: 'joined', what: 'iPhone 13 sideways, WebKit, WOTM_BIGMAP_PHONE=1' },
@@ -60,7 +60,7 @@ for (const view of VIEWS.filter((v) => o.only.includes(v.name))) {
     '--seconds', String(o.seconds), '--out', dir, '--json', json, ...(o.site ? ['--site', o.site] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   let r;
   try { r = JSON.parse(readFileSync(json, 'utf8')); } catch { r = { error: `bigmap_join.mjs exited ${run.status} with no result: ${(run.stderr || run.stdout || run.error?.message || '').trim().split('\n').slice(-2).join(' | ')}` }; }
-  rows.push({ view, r, ...judgeJoin(view.expect, r) });
+  rows.push({ view, r, ...judgeJoin(view.expect, r, view.reason) });
 }
 
 const fmt = (x, unit = '') => (x === null || x === undefined ? '-' : `${x}${unit}`);
