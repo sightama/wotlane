@@ -13076,7 +13076,8 @@ namespace
 
     // ---- #124: a private match on the clock drops to 30 Hz when a member's game cannot hold 60 ----
 
-    // the members at the switch's wire level; Bia's game runs a frame in 20 ms at most (50 frames a second)
+    // the members at the switch's wire level; Bia's game runs 50 frames a second, a frame every 20 ms on a fixed schedule (a 20 ms sleep
+    // after each frame runs fewer where the timer oversleeps: about 39 a second on a loaded Mac, too few to catch up at 30 Hz in time)
     std::vector<std::unique_ptr<WorldMember>> startSlowBia(const ServerConfig &cfg, std::vector<std::unique_ptr<Member>> &lobby,
                                                            std::vector<int> wires = {p::kWireStepSwitch, p::kWireStepSwitch},
                                                            bool biaSaysStepSeen = true)
@@ -13084,7 +13085,7 @@ namespace
         return startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, wires, [&](size_t i, WorldMember &w, ClientConfig &c) {
             c.wire = wires[i];
             if (i == 1u)
-                w.pace = std::chrono::milliseconds(20), c.sayStepSeen = biaSaysStepSeen;
+                w.period = std::chrono::milliseconds(20), c.sayStepSeen = biaSaysStepSeen;
         });
     }
 
@@ -13123,7 +13124,7 @@ namespace
                                       [](size_t i, WorldMember &w, ClientConfig &c) {
                                           c.wire = i == 0u ? p::kWireStepSwitch : p::kWireStepSwitch - 1;
                                           if (i == 1u)
-                                              w.pace = std::chrono::milliseconds(20);
+                                              w.period = std::chrono::milliseconds(20);
                                       });
         WorldMember *ana = ms[0].get(), *bia = ms[1].get();
         uint8_t step = 0;
