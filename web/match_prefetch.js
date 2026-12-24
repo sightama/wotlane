@@ -80,16 +80,18 @@ function matchOfEnv(value) {
 // (the load never reads it): the game's boot asks without it (boot.js); a choice asked the same way twice is one fetch. `bots`: a world
 // fight with bots on and that many seats, whose bot seats' monsters (worldBotMembers) are warmed too. A lobby's fetch starts once
 // `ready()` settles (the page's wasm and boot chunks: they share the line and the game needs them first); the game's boot (`booting`)
-// does not wait for it.
+// does not wait for it, and from its ask until cancel() the lobby's asks are ignored (the lobby still tells its changes while the game
+// loads the match it booted); a later boot ask still replaces it.
 // `prefetch(chunks, opts)` is disc_cache.js prefetch on game.iso; `table()` gives match_chunks.json (or throws: nothing is fetched)
 const CONCURRENCY = 4;
 function createMatchWarmer({ prefetch, table, ready = () => Promise.resolve(), delayMs = 1000, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let gen = 0, timer = 0, key = '', stopped = false;
+  let gen = 0, timer = 0, key = '', stopped = false, booted = false;
   return {
     want(stage, members, waitMs = delayMs, { music = true, bots = 0, booting = false } = {}) {
-      const next = JSON.stringify([stage, members.map((m) => [m.monster, m.skin ?? '']), music, bots]);
-      if (stopped || next === key) return;
+      const next = JSON.stringify([stage, members.map((m) => [m.monster, m.skin ?? '']), music, bots, booting]);
+      if (stopped || next === key || (booted && !booting)) return;
       key = next;
+      booted ||= booting;
       const mine = ++gen;
       const gone = () => stopped || mine !== gen;
       clearTimer(timer);
@@ -107,10 +109,11 @@ function createMatchWarmer({ prefetch, table, ready = () => Promise.resolve(), d
         if (!gone() && late.length) await prefetch(late, opts);
       }, waitMs);
     },
-    // the lobby was left: its fetch stops, and the next lobby's choices warm again
+    // the lobby was left, or the booted game is in its fight: its fetch stops, and the next lobby's choices warm again
     cancel() {
       ++gen;
       key = '';
+      booted = false;
       clearTimer(timer);
     },
     stop() {

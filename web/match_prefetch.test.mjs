@@ -183,6 +183,38 @@ test('the game\'s boot asking for the lobby\'s match without music stops the fet
   assert.deepEqual(calls.map((c) => c.chunks), [[10, 11, 20, 21], [10, 11, 20, 21]]);
 });
 
+test('once the game boots, lobby asks leave its fetch running and start none, until cancel(); a later boot ask still replaces it', async () => {
+  const { warmer, calls, fire } = stepped(MUSIC_TABLE);
+  const members = [{ monster: 1, skin: '' }];
+  warmer.want('1', [...members, { monster: 2, skin: '' }], 0, { music: false, booting: true });
+  await fire();
+  assert.equal(calls.length, 1);
+  warmer.want('1', members);   // the lobby's WORLD, MEMBERS or SETTINGS while the game loads
+  warmer.want('2', members, undefined, { bots: 8 });
+  await fire();
+  assert.equal(calls[0].opts.stop(), false);
+  assert.equal(calls.length, 1);
+  warmer.want('2', members, 0, { music: false, booting: true });   // the game boots another match
+  assert.equal(calls[0].opts.stop(), true);
+  await fire();
+  assert.equal(calls.length, 2);
+  warmer.cancel();   // the game is in its fight: the lobby warms its next match again
+  warmer.want('1', members);
+  await fire();
+  assert.equal(calls.length, 3);
+});
+
+test('a boot ask the same as the lobby\'s waiting one starts at once, without the timer or ready()', async () => {
+  const calls = [];
+  const members = [{ monster: 1, skin: '' }];
+  const warmer = createMatchWarmer({ table: async () => TABLE, prefetch: async (chunks) => { calls.push(chunks); }, ready: () => new Promise(() => {}) });
+  warmer.want('1', members, undefined, { music: false });   // waits 1 s on its timer, then on ready(), which never settles here
+  warmer.want('1', members, 0, { music: false, booting: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(calls, [[10, 11, 20, 21]]);
+  warmer.stop();
+});
+
 test('a lobby\'s fetch starts once the page\'s wasm and boot chunks are in (or failed); the game\'s boot does not wait for them', async () => {
   let bootIn;
   const { warmer, calls, fire, settle } = stepped(TABLE, () => new Promise((r) => { bootIn = r; }));
