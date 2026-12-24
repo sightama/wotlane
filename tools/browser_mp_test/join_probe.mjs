@@ -9,7 +9,7 @@ import { chromiumOptions, firefoxOptions, freePort, loadPlaywright, REPO } from 
 import { startThrottleProxy } from './lib/throttle_proxy.mjs';
 import { startProdSite, ensureChunks, ensureBrotli } from './lib/prod_site.mjs';
 import { joinMarks, chunkKind, visitEnd, phaseGaps, windowGap, kGapMs, sampleFrameGaps, pageLogReader } from './lib/joinmarks.mjs';
-import { traceDisc, discTraceSummary } from './lib/disc_trace.mjs';
+import { traceDisc, discTraceSummary, traceWarmer, lobbyAsksAfterBoot } from './lib/disc_trace.mjs';
 
 const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --dist <dir>      the web dist (default <repo>/runtime/web_dist); the server and its copy must be of the same build
@@ -138,6 +138,7 @@ async function visit(n, proxy) {
     viewport: { width: 960, height: 600 }, ...insecureOk });
   await context.addInitScript(sampleFrameGaps, kGapMs);
   await context.addInitScript(traceDisc);   // cache hit or miss, and how long, for each disc read (visitor<n>_disc_trace.json)
+  await context.addInitScript(traceWarmer);   // the match warmer's asks: a lobby ask while the game loads may replace the boot's fetch
   await context.addInitScript(() => {
     performance.setResourceTimingBufferSize?.(20000);
     window.__disc = { game: 0, background: 0 };   // the page's disc channel: bytes the game waited for, and the prefetches'
@@ -166,9 +167,12 @@ async function visit(n, proxy) {
   while (Date.now() - t0 < timeoutSecs * 1000 && Date.now() < endAt) {
     const s = await page.evaluate(() => {
       const b = document.getElementById('joinWorld'), now = document.getElementById('worldStartNow');
+      // the game's frame in its fight (boot.js waits for it to clear the loading); a crashed wasm throws here, and the log must still come
+      let fight = 0;
+      try { fight = window.Module?._wotm_web_net_stat?.(0) ?? 0; } catch { fight = 0; }
       return { origin: performance.timeOrigin, lines: window.wotmLog || [], front: !!document.getElementById('monster')?.options.length,
         button: !!b && !b.hidden && b.offsetParent !== null, startNow: !!now && !now.hidden && now.offsetParent !== null, started: !!window.Module,
-        fight: window.Module?._wotm_web_net_stat?.(0) ?? 0 };   // the game's frame in its fight (boot.js waits for it to clear the loading)
+        fight };
     }).catch(() => null);
     const t = Date.now() - t0;
     samples.push([t, bytesNow()]);
@@ -198,10 +202,12 @@ async function visit(n, proxy) {
     resources: performance.getEntriesByType('resource').map((e) => ({ name: e.name, start: e.startTime, end: e.responseEnd, size: e.encodedBodySize, transfer: e.transferSize })),
     disc: window.__disc,
     discTrace: window.__discTrace ?? [],
+    warmerTrace: window.__warmerTrace ?? [],
   })).catch(() => null);
   // the trace's times are the page's performance.now(), on the navigation's clock like the marks
   const discTrace = discTraceSummary(perf?.discTrace ?? [], { file: 'game.iso', chunks: boot['game.iso'] ?? [] });
-  writeFileSync(join(out, `visitor${n}_disc_trace.json`), JSON.stringify({ summary: discTrace, trace: perf?.discTrace ?? [] }, null, 1) + '\n');
+  const lobbyAsks = lobbyAsksAfterBoot(perf?.warmerTrace ?? []);
+  writeFileSync(join(out, `visitor${n}_disc_trace.json`), JSON.stringify({ summary: discTrace, trace: perf?.discTrace ?? [], warmer: perf?.warmerTrace ?? [] }, null, 1) + '\n');
   writeFileSync(join(out, `visitor${n}.log`), seen.map(([t, l]) => `${(t / 1000).toFixed(2).padStart(7)} ${l}`).join('\n') + '\n');
   await context.close();
   rmSync(profile, { recursive: true, force: true });
@@ -209,7 +215,7 @@ async function visit(n, proxy) {
   // the game's disc reads that took 100 ms or more (its "[boot] ... disc: LSN ... in <ms> ms" lines): the ones the cache did not serve at once
   const slow = seen.map(([, l]) => /disc: LSN \d+, \d+ sectors \(ISO\) in ([0-9.]+) ms/.exec(l)).filter((m) => m && Number(m[1]) >= 100).map((m) => Number(m[1]));
   const slowReads = { count: slow.length, ms: Math.round(slow.reduce((a, b) => a + b, 0)) };
-  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, slowReads, discTrace, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
+  rows.push({ n, browser: browserName, ...marks, total: bytesNow(), gaps, errors, slowReads, discTrace, lobbyAsks, resources: perf?.resources ?? [], disc: perf?.disc ?? null });
 }
 
 try {
@@ -246,6 +252,8 @@ else {
     lines.push(`  disc reads of 100 ms or more: ${r.slowReads.count}, ${(r.slowReads.ms / 1000).toFixed(1)} s in all`);
     const h = r.discTrace.helper, sec = (t) => (t === null ? 'never' : `${(t / 1000).toFixed(2)} s`);
     lines.push(`  helper gets: ${h.hits} hits (${(h.hitMs / 1000).toFixed(1)} s in all, slowest ${h.slowestHitMs} ms), ${h.misses} misses, ${h.unanswered} unanswered; pings ${h.pings}, unanswered at ${h.pingsUnanswered.map(sec).join(' ') || 'none'}`);
+    const la = r.lobbyAsks;
+    lines.push(`  boot's match ask ${sec(la.bootAt)}; lobby asks after it with a new choice (each replaces its fetch unless the warmer ignores lobby asks once the game boots): ${la.count}${la.at.length ? ` at ${la.at.map(sec).join(' ')}` : ''}; warmer stopped ${sec(la.endAt)}`);
     for (const [i, c] of Object.entries(r.discTrace.chunks)) {
       const gets = c.gets.map((g) => `${g.status} at ${sec(g.t)} in ${g.ms === null ? '?' : Math.round(g.ms)} ms`).join(', ') || 'none';
       const looks = c.lookups.map((l) => `${l.hit ? 'hit' : 'miss'} at ${sec(l.t)}`).join(', ') || 'none';

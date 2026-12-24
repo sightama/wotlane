@@ -1,5 +1,5 @@
 // ABOUTME: Traces a page's disc cache from outside the page code (an init script): its chunk stores and lookups and the sync helper's
-// ABOUTME: gets, pings and puts with their answers and times, and sums the trace up per chunk. Used by join_probe.mjs.
+// ABOUTME: gets, pings and puts with their answers and times, and sums the trace up per chunk; and the match warmer's asks. Used by join_probe.mjs.
 
 const CHUNK_KEY = 'https://wotlane.invalid/disc/';   // web/disc_cache.js chunkKey
 
@@ -86,5 +86,48 @@ export function discTraceSummary(trace, { file, chunks }) {
     pings: pings.length,
     pingsUnanswered: pings.filter((e) => !e.ok).map((e) => e.t),
   };
+  return out;
+}
+
+// The init script for the page's match warmer (web/match_prefetch.js window.wotmMatchPrefetch.warmer): records its want(), stop() and
+// cancel() calls in g.__warmerTrace as { op, t, stage, members: [{monster, skin}], waitMs (null: the lobby's default wait), opts }, and
+// passes each on
+export function traceWarmer(g = globalThis) {
+  const trace = (g.__warmerTrace = []);
+  const now = () => g.performance.now();
+  let value;
+  Object.defineProperty(g, 'wotmMatchPrefetch', {
+    configurable: true,
+    get: () => value,
+    set(v) {
+      value = v;
+      const w = v?.warmer;
+      if (!w) return;
+      const want = w.want, stop = w.stop, cancel = w.cancel;
+      w.want = function (stage, members, waitMs, opts) {
+        trace.push({ op: 'want', t: now(), stage, members: (members ?? []).map((m) => ({ monster: m.monster, skin: m.skin ?? '' })), waitMs: waitMs ?? null, opts: { ...opts } });
+        return want.apply(this, arguments);
+      };
+      w.stop = function () { trace.push({ op: 'stop', t: now() }); return stop.apply(this, arguments); };
+      w.cancel = function () { trace.push({ op: 'cancel', t: now() }); return cancel.apply(this, arguments); };
+    },
+  });
+}
+
+// The lobby asks after the boot's (its want has waitMs 0) and before the next stop() or cancel() that a warmer which takes every new
+// choice would start over for: each one whose choice ([stage, members, music]) differs from the ask before it. `bootAt`, `endAt`: the
+// boot's ask and the stop or cancel that ended the count (null for none)
+export function lobbyAsksAfterBoot(calls) {
+  const choice = (c) => JSON.stringify([c.stage, c.members.map((m) => [m.monster, m.skin]), c.opts.music ?? true]);
+  const boot = calls.findIndex((c) => c.op === 'want' && c.waitMs === 0);
+  const out = { bootAt: boot >= 0 ? calls[boot].t : null, count: 0, at: [], endAt: null };
+  if (boot < 0) return out;
+  let last = choice(calls[boot]);
+  for (const c of calls.slice(boot + 1)) {
+    if (c.op !== 'want') { out.endAt = c.t; break; }
+    const next = choice(c);
+    if (c.waitMs !== 0 && next !== last) { out.count++; out.at.push(c.t); }
+    last = next;
+  }
   return out;
 }

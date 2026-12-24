@@ -2,7 +2,7 @@
 // ABOUTME: sums up per chunk and over the visit. Run with `node --test tools/browser_mp_test/test/`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { discTraceSummary, traceDisc } from '../lib/disc_trace.mjs';
+import { discTraceSummary, traceDisc, lobbyAsksAfterBoot, traceWarmer } from '../lib/disc_trace.mjs';
 
 const MiB = 1 << 20;
 const key = (file, i) => `https://wotlane.invalid/disc/${encodeURIComponent(file)}/${i}`;
@@ -78,5 +78,37 @@ test('traceDisc records the page cache stores and lookups and the sync channel g
     { k: 'match', key: key('game.iso', 5), t: 11, ms: 4, hit: true },
     { k: 'wput', url: url('game.iso'), start: MiB, len: 8, t: 160 },
     { k: 'get', url: url('game.iso'), start: 0, end: MiB, t: 100, ms: 60, status: 1 },
+  ]);
+});
+
+test('lobbyAsksAfterBoot counts the lobby asks after the boot\'s that would start over the fetch (a new key), until stop or cancel', () => {
+  const m1 = [{ monster: 1, skin: '' }], m2 = [{ monster: 1, skin: '' }, { monster: 2, skin: '' }];
+  const calls = [
+    { op: 'want', t: 10, stage: '1', members: m1, waitMs: null, opts: {} },   // the lobby before the boot: not counted
+    { op: 'want', t: 20, stage: '1', members: m2, waitMs: 0, opts: { music: false } },   // the boot's ask
+    { op: 'want', t: 30, stage: '1', members: m1, waitMs: null, opts: { bots: 0 } },   // WORLD while loading: a new key
+    { op: 'want', t: 31, stage: '1', members: m1, waitMs: null, opts: { bots: 0 } },   // the same again: one start, not two
+    { op: 'want', t: 40, stage: '1', members: m2, waitMs: null, opts: {} },   // MEMBERS: a new key again
+    { op: 'stop', t: 50 },
+    { op: 'want', t: 60, stage: '2', members: m1, waitMs: null, opts: {} },   // after the stop: not counted
+  ];
+  assert.deepEqual(lobbyAsksAfterBoot(calls), { bootAt: 20, count: 2, at: [30, 40], endAt: 50 });
+  assert.deepEqual(lobbyAsksAfterBoot(calls.slice(0, 1)), { bootAt: null, count: 0, at: [], endAt: null });
+});
+
+test('traceWarmer records the page warmer\'s asks, stops and cancels once the page sets it, and they still reach it', () => {
+  const g = { performance: { now: () => 7 } };
+  traceWarmer(g);
+  const seen = [];
+  g.wotmMatchPrefetch = { warmer: { want: (...a) => seen.push(['want', ...a]), stop: () => seen.push(['stop']), cancel: () => seen.push(['cancel']) }, other: 1 };
+  g.wotmMatchPrefetch.warmer.want('3', [{ monster: 2, skin: 'x', name: 'A' }], 0, { music: false });
+  g.wotmMatchPrefetch.warmer.want('3', []);
+  g.wotmMatchPrefetch.warmer.stop();
+  assert.equal(g.wotmMatchPrefetch.other, 1);
+  assert.equal(seen.length, 3);
+  assert.deepEqual(g.__warmerTrace, [
+    { op: 'want', t: 7, stage: '3', members: [{ monster: 2, skin: 'x' }], waitMs: 0, opts: { music: false } },
+    { op: 'want', t: 7, stage: '3', members: [], waitMs: null, opts: {} },
+    { op: 'stop', t: 7 },
   ]);
 });
