@@ -113,15 +113,16 @@
   // `maxInflight` chunk files are in flight at once. A chunk already asked for is not asked for again while it is in flight: a second
   // read waits for the same download. A waiting game read's chunk file starts before waiting background ones (disc_cache.js prefetch,
   // whose reads say nothing waits for them), and a background chunk a game read joins counts as the game's from then on. The oldest
-  // waiting background chunk still starts once `maxInflight` game chunks have started past it, so a steady line of game reads cannot hold
-  // back for good a chunk the game may want next. `onBytes(size, {background})` hears each chunk that arrived once, `background` true when
-  // no game read waited for it.
+  // waiting background chunk still starts once `maxInflight` game chunks have started while background ones waited (one count for the
+  // queue), so a steady line of game reads cannot hold back for good a chunk the game may want next. `onBytes(size, {background})` hears
+  // each chunk that arrived once, `background` true when no game read waited for it.
   function chunkedFetch(baseFetch, { subtle = null, maxInflight = 12, tries = 3, retryDelayMs = 300, onBytes = null, nonce = randomNonce, log = console.error } = {}) {
     const indexes = new Map();     // base -> Promise of the index, or null when the server has none
     const manifests = new Map();   // base + digest -> Promise of the manifest
     const inflight = new Map();   // base + digest + chunk number -> { ticket, promise } of a chunk being fetched
     const waiting = { game: [], background: [] };   // tickets waiting for a slot, oldest first
     let active = 0;
+    let gamePassed = 0;   // game tickets started since a background one started, while background ones waited
 
     // a failed fetch is not kept: the next read asks again
     function remembered(map, key, load) {
@@ -146,7 +147,7 @@
       return parseManifest(await r.json(), entry, name);
     });
 
-    // `ticket` ({background, passed}) waits for a slot in its queue; the slot of a finished job goes straight to the next one waiting
+    // `ticket` ({background}) waits for a slot in its queue; the slot of a finished job goes straight to the next one waiting
     async function limited(ticket, job) {
       if (active >= maxInflight) await new Promise((resolve) => (ticket.background ? waiting.background : waiting.game).push(Object.assign(ticket, { start: resolve })));
       else active++;
@@ -157,12 +158,12 @@
       }
     }
 
-    // a game ticket first, unless the oldest background one has seen maxInflight game ones start past it
+    // a game ticket first, unless maxInflight game ones have started while background ones waited
     function startNext() {
-      const oldest = waiting.background[0];
-      const next = oldest && (!waiting.game.length || oldest.passed >= maxInflight) ? waiting.background.shift() : waiting.game.shift();
+      const background = waiting.background.length > 0 && (!waiting.game.length || gamePassed >= maxInflight);
+      const next = background ? waiting.background.shift() : waiting.game.shift();
       if (!next) return void active--;
-      if (oldest && next !== oldest) oldest.passed++;
+      gamePassed = background || !waiting.background.length ? 0 : gamePassed + 1;
       next.start();
     }
 
@@ -183,7 +184,7 @@
         if (!background) forTheGame(shared.ticket);
         return shared.promise;
       }
-      const ticket = { background, passed: 0, start: null };
+      const ticket = { background, start: null };
       const promise = fetchChunk(base, name, entry, manifest, n, ticket).finally(() => inflight.delete(key));
       inflight.set(key, { ticket, promise });
       return promise;
