@@ -92,16 +92,18 @@ export function seatKept({ lost, loadsAtJoin, loadsNow }) {
 }
 
 // whether the members of a drop-in run stayed in the fight to the end: [{name, log, loads}], `loads` the times the member's page loaded
-// (1: never again; -1: not read). {ok, lines}: one line per member, naming the stop reason a taken-out member's log gives
+// (1: never again; -1: not read). {ok, lines}: one line per member; a member that left names the line of its log that says why (a stop,
+// or its seat sent back to the copy's stream, as dropInLost reads for the joiner)
 export function membersStayed(members) {
-  const lines = members.map(({ name, log, loads }) => {
-    const stopped = netStopped(log);
-    if (stopped) return `${name} was taken out of the fight: ${stopped}`;
-    if (loads < 0) return `${name}'s page loads could not be read`;
-    if (loads !== 1) return `${name}'s page loaded again during the fight`;
-    return `${name} stayed in the fight`;
+  const verdicts = members.map(({ name, log, loads }) => {
+    if (!netStart(log)) return { ok: false, line: `${name} never started the fight` };
+    const lost = dropInLost(log);
+    if (lost !== null) return { ok: false, line: `${name} left the fight: ${lost}` };
+    if (loads < 0) return { ok: false, line: `${name}'s page loads could not be read` };
+    if (loads !== 1) return { ok: false, line: `${name}'s page loaded again during the fight` };
+    return { ok: true, line: `${name} stayed in the fight` };
   });
-  return { ok: lines.every((l) => l.endsWith(' stayed in the fight')), lines };
+  return { ok: verdicts.every((v) => v.ok), lines: verdicts.map((v) => v.line) };
 }
 
 // whether wotm_server's log says it checked `name`'s state after its takeover ("<name>'s state matches the fight's"): the proof a

@@ -193,15 +193,21 @@ test('seatKept: a joiner whose page loaded again at any time after its join did 
 
 // dropin_live's verdict on the members: the server can take a member out while the joiner passes (2026-12-23: "M2-017d's game did
 // not run its first fight frame within 20000 ms: taken out", and the run said PASSED with M2 still named a member)
-test('membersStayed: a member taken out of the fight, or whose page loaded again, fails the run and says so', () => {
+test('membersStayed: a member that never started, was taken out, went back to the stream or whose page loaded again fails the run and says so', () => {
+  const start = (n) => `24.07s [net] start: player ${n} of 8, delay 2 frames, ping 57 ms`;
   const out = '38.08s [net] stopped: rejected by the server: you were taken out of the match: your game did not start the fight in time (the others play on)';
-  assert.deepEqual(membersStayed([{ name: 'M1', log: '[net] start: player 1 of 8', loads: 1 }, { name: 'M2', log: `[net] start: player 2 of 8\n${out}`, loads: 1 }]), {
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loads: 1 }, { name: 'M2', log: `${start(2)}\n${out}`, loads: 1 }]), {
     ok: false,
-    lines: ['M1 stayed in the fight',
-      'M2 was taken out of the fight: rejected by the server: you were taken out of the match: your game did not start the fight in time (the others play on)'],
+    lines: ['M1 stayed in the fight', 'M2 left the fight: [net] stopped: rejected by the server: you were taken out of the match: your game did not start the fight in time (the others play on)'],
   });
-  assert.deepEqual(membersStayed([{ name: 'M1', log: '', loads: 2 }]), { ok: false, lines: ['M1\'s page loaded again during the fight'] });
-  assert.deepEqual(membersStayed([{ name: 'M1', log: '', loads: -1 }]), { ok: false, lines: ['M1\'s page loads could not be read'] });
-  assert.deepEqual(membersStayed([{ name: 'M1', log: '[net] start', loads: 1 }, { name: 'M2', log: '[net] start', loads: 1 }]),
+  // an empty stop reason still left the fight; so did a seat the server sent back to the copy's stream
+  assert.deepEqual(membersStayed([{ name: 'M1', log: `${start(1)}\n40.00s [net] stopped: `, loads: 1 }]), { ok: false, lines: ['M1 left the fight: [net] stopped: '] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: `${start(1)}\n41.00s [dropin] demotion: server demoted seat 1`, loads: 1 }]),
+    { ok: false, lines: ['M1 left the fight: [dropin] demotion: server demoted seat 1'] });
+  // no "[net] start" (the wait for it gives up after 120 s without failing; an unreadable log is '')
+  assert.deepEqual(membersStayed([{ name: 'M2', log: '', loads: 1 }]), { ok: false, lines: ['M2 never started the fight'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loads: 2 }]), { ok: false, lines: ['M1\'s page loaded again during the fight'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loads: -1 }]), { ok: false, lines: ['M1\'s page loads could not be read'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loads: 1 }, { name: 'M2', log: start(2), loads: 1 }]),
     { ok: true, lines: ['M1 stayed in the fight', 'M2 stayed in the fight'] });
 });
