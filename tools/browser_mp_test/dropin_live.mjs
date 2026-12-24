@@ -1,5 +1,5 @@
 // ABOUTME: Drop-in on a live site: two headless, muted members join the global world (?world=1), and once their fight runs a third page
-// ABOUTME: joins it; passes only when the joiner restored a donor's state and its log says it took its seat over, with no desync.
+// ABOUTME: joins it; passes only when the joiner restored a donor's state and took its seat over, no desync, and both members stayed in.
 // Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser firefox|chromium|chromium-gpu|chrome]
 //                                                   [--out <folder>] [--server-log <file>]
 //   --browser: firefox (default, Playwright's), chromium-gpu (Playwright's Chromium on the graphics card) and chrome (the installed one,
@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve } from 'node:path';
 import { drawsAsAsked, launchBrowsers, loadPlaywright, webglRenderer } from './lib/infra.mjs';
-import { dropInLost, dropInSeat, joinerChecked, seatKept } from './lib/logs.mjs';
+import { dropInLost, dropInSeat, joinerChecked, membersStayed, seatKept } from './lib/logs.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
 const site = new URL(arg('--url', 'https://playwotm.com/'));
@@ -96,7 +96,11 @@ try {
   const lost = dropInLost(await logOf(joiner));
   const verdict = seatKept({ lost, loadsAtJoin, loadsNow: await loadsOf(joiner) });
   console.log(`J${tag} ${verdict.why}`);
-  ok = joined && !!restored && !!seat && checked && !desync && verdict.kept;
+  // the members stayed in the fight too: the server takes out a member whose game does not start the fight in time or falls behind
+  const members = membersStayed(await Promise.all(pages.filter((p) => p.page !== joiner)
+    .map(async (p) => ({ name: p.name, log: await logOf(p.page), loads: await loadsOf(p.page) }))));
+  for (const line of members.lines) console.log(line);
+  ok = joined && !!restored && !!seat && checked && !desync && verdict.kept && members.ok;
   console.log(`names: M1-${tag} M2-${tag} J${tag} (the server's journal shows the same takeover as "J${tag} takes seat N over")`);
 } catch (e) {
   console.log(`stopped: ${e.message}`);

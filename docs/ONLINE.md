@@ -573,7 +573,11 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      stream (the stage's music, a voice) travels as its place on the disc, never as its samples: the joiner's sound engine starts its
      own load of that place and plays the stream silent, in step with the fight, until its samples are in (they are only what the
      fight sounds like; the room's hashes cover the game's RAM). A donor's own loads (how far they got, or a read that failed) never
-     change what it sends, and it does not wait for them. The
+     change what it sends, and it does not wait for them. It
+     travels packed with zstd (`wotm_net_statezip.hpp`, level 3, a quarter of its size or less): the donor's `MatchClient::sendSnapshot`
+     packs it on the game's encoder thread, the receiver's network thread unpacks it a step at a time between its polls, never on the
+     game's thread, its size held to the raw limit (`proto::kMaxSnapshot`) before anything is made for it, and the server relays and
+     keeps the packed bytes as they are. Every donor packs the same state to the same bytes (one fixed setting of the vendored zstd). The
      server relays only bytes two donors sent alike: a state comes from another player's machine, and the joiner's game would load
      it. When they differ, one more member is asked with them at a new frame and two of three must agree; with nobody left to ask,
      the joiners are refused. A world with a single member takes that member's state alone. A donor that drops, or has not sent
@@ -1072,6 +1076,18 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
     against `wotm::orbitturn::stickBytes`.
   - **Its presses:** a ring per face button or shoulder over the bottom of the game's frame, in a pad's layout, the moment it samples
     the press (`wotm_thin::drawEcho`).
+- **A slow link** (`--thin-pace`, off by default): the server hands a frame to a thin client on a WebSocket only while the frames
+  already on their way to it are not late by more than 80 ms past that connection's round trip on an empty line
+  (`ServerConfig::thinPaceLateMs`; `native/net/wotm_net_sendlag.hpp` `SendLag`, from a ping after each frame, whose pong comes back once
+  the other end has read the frame; such a ping leaves the round trip of the delay advice alone). That base is the fastest round trip of
+  the last 10 s, or the last one measured on an empty line when faster: on a link a little slower than the stream the line never empties
+  by itself, so when no pong came back within 5 ms of that round trip for 10 s, the next frame waits until the frames before it are read
+  and goes after a ping of its own. Without it, the server hands over the
+  newest frame whenever its own write buffer is empty, and the frames queue in its socket, any proxy and the slow link: at 5 Mbit/s a
+  frame is 1.3 to 1.9 s old when it opens, at 2 Mbit/s about 4 s. With it (30-monster frames, `wotm_net_test thinlink_table` with
+  `WOTM_THINLINK_FRAMES`): at 5 Mbit/s and 40 ms 21.8 frames a second, 209 ms old at the 95th percentile; at 3 Mbit/s 328 to 483 ms; at
+  2 Mbit/s 465 to 704 ms; with no limit the same frames a second as without it. The input delay at 5 Mbit/s stays at 4 to 5 frames: its
+  seals wait behind the frame on the wire. ENet clients are not paced. Between frames the page shows the last one (no blending online).
 - **Without the copy** it cannot play: when the copy leaves (it exits, or falls behind the room), each thin player is taken out ("the
   server's drawing of this fight stopped; join again"); when the copy does not start, so is each one seated at the fight's start ("the
   server could not draw this fight; join again"), and one that connects only afterwards is told it was taken out.
