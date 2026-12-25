@@ -37,6 +37,8 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --timeout S       give up on a visitor after S seconds (default 180)
   --out <dir>       logs, the visitors' page logs and results.json (default a temporary folder)
   --json            print results.json's content instead of the table
+  --count-nulls     also listen on the helper's channel of builds without ports ('wotlane-disc-sync') and count the asks that came
+                    as null: the page then gets a copy of every chunk a worker puts there, so leave it off in a timed visit
 A visitor opens the site's entry page in a fresh profile, presses Join global world as soon as it shows (its name typed at once), and
 is timed from the navigation: page usable, wasm downloaded, MATCH, runtime start, the game's "[boot] ready", the first
 stream frame and the promotion. The bytes over its line by each mark come from the throttling proxy (site and WebSockets apart).
@@ -145,7 +147,8 @@ async function visit(n) {
   const page = context.pages()[0] ?? await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await context.addInitScript(traceDiscHits);   // the game workers' disc cache hits and the lost disc messages (visitor<n>_disc_reads.json)
+  // the game workers' disc cache hits and the lost disc messages (visitor<n>_disc_reads.json)
+  await context.addInitScript(traceDiscHits, { sync: args.includes('--count-nulls') });
   const chunkReads = watchChunkRequests(context);   // every chunk-file request: page, helper or game worker, line or HTTP cache
   const before = proxy.stats().bytesDown;
   const bytesNow = () => proxy.stats().bytesDown - before;
@@ -242,7 +245,7 @@ else {
     const ms = (v) => (v === null ? 'n/a' : `${v} ms`);
     lines.push(`  worst frame gap: joiner on the stream ${ms(r.gaps.joinerStreamMs)}, on its own game ${ms(r.gaps.joinerOwnMs)}, keeper ${ms(r.gaps.keeperMs)}`);
   }
-  for (const [n, s] of discReads) lines.push(`visitor ${n} disc reads:`, ...discReadsLines(s).map((l) => `  ${l}`));
+  for (const [n, s] of discReads) lines.push(`visitor ${n} disc reads:`, ...discReadsLines(s, { browser: browserName }).map((l) => `  ${l}`));
   lines.push(`logs: ${out}`);
   console.log(lines.join('\n'));
 }

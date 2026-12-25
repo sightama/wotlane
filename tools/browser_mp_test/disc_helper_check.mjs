@@ -75,6 +75,7 @@ try {
       await page.goto(`http://127.0.0.1:${port}/p/page.html?worker=/w/worker.js&disc=data/game.iso&chunks=${chunks.join(',')}`);
       r = await Promise.race([page.evaluate(() => window.__check),
         new Promise((done) => { timer = setTimeout(() => done({ error: 'timed out after 60 s' }), 60000); })]);
+      r ??= { error: 'the page set no window.__check' };
     } catch (e) {
       r = { error: String(e?.message ?? e) };
     } finally {
