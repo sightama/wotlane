@@ -2,6 +2,7 @@
 // ABOUTME: Times a first visitor's join of the global world, from opening the site to the first frame of the copy's stream and to the
 // ABOUTME: promotion to its own game, with what came over a throttled line by then (page, wasm, disc chunks, stream), per step.
 import { spawn } from 'node:child_process';
+import { traceDiscHits, watchChunkRequests, discReadsSummary, discReadsLines } from './lib/disc_reads.mjs';
 import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -34,6 +35,8 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --env K=V         another WOTM_* switch on the visitor's address (repeatable; web/pageenv.js decides which reach the game)
   --page-arg K=V    another page address parameter (repeatable; e.g. WOTM_STREAMFIRST=0)
   --timeout S       give up on a visitor after S seconds (default 180)
+  --count-nulls     also listen on the helper's channel of builds without ports ('wotlane-disc-sync') and count the asks that came
+                    as null: the page then gets a copy of every chunk a worker puts there, so leave it off in a timed visit
   --out <dir>       logs, the visitors' page logs and results.json (default a temporary folder)
   --json            print results.json's content instead of the table
 A visitor opens the site's entry page in a fresh profile, presses Join global world as soon as it shows (its name typed at once), and
@@ -115,6 +118,7 @@ const insecureOk = browserName === 'firefox' ? { ignoreHTTPSErrors: true } : {};
 const host = await pw.chromium.launch(chromium());
 const log = (page) => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '');
 const rows = [];
+const discReads = new Map();   // visitor n -> discReadsSummary
 let keeperPage = null;   // the member that keeps the fight going (its frame gaps are the others' during each visit)
 const lines = [`visitor ${browserName}, line ${mbps ? mbps + ' Mbit/s' : 'no cap'}, ${delayMs * 2} ms round trip; load ${loadavg().map((x) => x.toFixed(1)).join(' ')}`];
 
@@ -143,6 +147,9 @@ async function visit(n) {
   const page = context.pages()[0] ?? await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // the game workers' disc cache hits and the lost disc messages (visitor<n>_disc_reads.json)
+  await context.addInitScript(traceDiscHits, { sync: args.includes('--count-nulls') });
+  const chunkReads = watchChunkRequests(context);   // every chunk-file request: page, helper or game worker, line or HTTP cache
   const before = proxy.stats().bytesDown;
   const bytesNow = () => proxy.stats().bytesDown - before;
   const seen = [];   // [probe ms since navigation, log line] as each line first shows
@@ -191,6 +198,10 @@ async function visit(n) {
     disc: window.__disc,
   })).catch(() => null);
   writeFileSync(join(out, `visitor${n}.log`), seen.map(([t, l]) => `${(t / 1000).toFixed(2).padStart(7)} ${l}`).join('\n') + '\n');
+  const discHits = await page.evaluate(() => window.__discHits ?? null).catch(() => null);
+  await chunkReads.settled();
+  discReads.set(n, discReadsSummary(chunkReads.requests, discHits));
+  writeFileSync(join(out, `visitor${n}_disc_reads.json`), JSON.stringify({ summary: discReads.get(n), requests: chunkReads.requests }, null, 1) + '\n');
   await context.close();
   rmSync(profile, { recursive: true, force: true });
   const marks = joinMarks({ seen, samples, at, perf, kind: (url) => chunkKind(url, { boot, match, index }) });
@@ -234,6 +245,7 @@ else {
     const ms = (v) => (v === null ? 'n/a' : `${v} ms`);
     lines.push(`  worst frame gap: joiner on the stream ${ms(r.gaps.joinerStreamMs)}, on its own game ${ms(r.gaps.joinerOwnMs)}, keeper ${ms(r.gaps.keeperMs)}`);
   }
+  for (const [n, s] of discReads) lines.push(`visitor ${n} disc reads:`, ...discReadsLines(s, { browser: browserName }).map((l) => `  ${l}`));
   lines.push(`logs: ${out}`);
   console.log(lines.join('\n'));
 }

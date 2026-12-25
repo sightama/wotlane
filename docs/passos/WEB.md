@@ -125,12 +125,16 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   once the disc is quiet; its cost is the SHA-256 and the store of each chunk on the page's thread, which `prefetch_probe.mjs
   --flow fps` measures (frames of the seconds with background downloads against those without). It never calls `navigator.storage.persist()`: Chrome and Brave answer false to
   a new visitor and Firefox would ask with a prompt; the quota (2 GiB in Brave, 10 GiB in Chrome and Firefox on a desktop) holds the
-  set. `node tools/browser_mp_test/prefetch_probe.mjs` measures it. In Firefox
-  the game's own reads from worker threads are synchronous XHR (below), which the Cache API can't serve, so the page starts a helper
+  set. `node tools/browser_mp_test/prefetch_probe.mjs` measures it. The
+  game's own reads from worker threads are synchronous XHR (below), which the Cache API can't serve, so the page starts a helper
   worker (`disc_cache.js` itself, named `wotlane-disc-cache`) that owns the cache for them: a game worker (its `XMLHttpRequest` is wrapped
-  by `data_retry.js`'s `importScripts` of `disc_cache.js`) asks it over a BroadcastChannel, blocks on a SharedArrayBuffer until it
-  answers, and after a read that went to the network hands it the bytes to keep. A helper that doesn't answer within 300 ms is left
-  alone for 2 s and the read goes to the network, as it did before the helper. The page also fetches `wotm.wasm` from its load on, into the HTTP cache (served with an
+  by `data_retry.js`'s `importScripts` of `disc_cache.js`) asks it over a MessagePort of its own, blocks on a SharedArrayBuffer until it
+  answers, and after a read that went to the network hands it the bytes to keep. The page wraps its `Worker` constructor (`givePorts`)
+  so that each worker Emscripten starts (named `em-pthread`) gets its port as its first message, which `disc_cache.js` takes in the
+  worker ahead of Emscripten's handler (`takePort`); terminating the worker drops the helper's end. A BroadcastChannel can't carry the
+  SharedArrayBuffer: Chromium delivers such a message as `null`. A worker without a port (a page of another build) reads from the
+  network at once; a helper that doesn't answer within 300 ms is left alone for 2 s and the read goes to the network.
+  `node tools/browser_mp_test/disc_helper_check.mjs` checks in the bundled Chromium, Firefox and WebKit that a worker's read is a hit. The page also fetches `wotm.wasm` from its load on, into the HTTP cache (served with an
   ETag and `no-cache`), so `wotm.js`'s own request only revalidates it. `web/wasm_cache.js` also keeps the wasm in the Cache API under its content hash (`version.json` `wasm`, checked against the downloaded bytes before it is kept; one copy, other hashes dropped), so a visit to a new build whose wasm is unchanged downloads nothing: a build's files have their own address, which the HTTP cache cannot match across builds. The prefetch compiles the wasm as it comes (`warmCopy`, `WebAssembly.compileStreaming`), while the page downloads the rest, and the game's load instantiates that module (`Module.instantiateWasm`, `boot.js`), so the compile is off the path to the game's start; a module that will not instantiate falls back to the cached copy, and a copy the browser will not run to the build's own wasm. `node tools/browser_mp_test/load_probe.mjs` times first, repeat and after-deploy visits to the title or a fight on a local copy of the site (the deploy owner's Caddyfile, brotli copies) behind a throttled line, in Chrome or Firefox (`--help`).
 - **Disc chunks:** a split site serves the disc as 1 MiB files, so that a CDN caches all of it (Cloudflare Free caches no object over
   512 MB, and the ISO is 1.2 GiB): `/data/index.json` (`{chunkBytes, files: {name: {digest, size}}}`, the digest being the first 16 hex
