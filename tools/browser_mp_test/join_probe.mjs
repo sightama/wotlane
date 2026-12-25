@@ -35,10 +35,10 @@ const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --env K=V         another WOTM_* switch on the visitor's address (repeatable; web/pageenv.js decides which reach the game)
   --page-arg K=V    another page address parameter (repeatable; e.g. WOTM_STREAMFIRST=0)
   --timeout S       give up on a visitor after S seconds (default 180)
-  --out <dir>       logs, the visitors' page logs and results.json (default a temporary folder)
-  --json            print results.json's content instead of the table
   --count-nulls     also listen on the helper's channel of builds without ports ('wotlane-disc-sync') and count the asks that came
                     as null: the page then gets a copy of every chunk a worker puts there, so leave it off in a timed visit
+  --out <dir>       logs, the visitors' page logs and results.json (default a temporary folder)
+  --json            print results.json's content instead of the table
 A visitor opens the site's entry page in a fresh profile, presses Join global world as soon as it shows (its name typed at once), and
 is timed from the navigation: page usable, wasm downloaded, MATCH, runtime start, the game's "[boot] ready", the first
 stream frame and the promotion. The bytes over its line by each mark come from the throttling proxy (site and WebSockets apart).
