@@ -22,7 +22,7 @@
 //                 is the shared game server, so a run against another server without it is refused)
 //   park-fill     a solo bots-off start on a server with --world-park-seats (the site's defaults, no bots, no M2): the fight seats
 //                 every place and parks the free ones (MATCH park=1), a browser joiner takes seat 2 with no restart, six joiners from
-//                 tools/net_lobby.py take seats 3 to 8, a seventh is refused (world-busy: every seat held), and M1 and the joiner play on. --lobby as
+//                 tools/net_lobby.py take seats 3 to 8, a seventh is refused (world-full: all 8 places are players), and M1 and the joiner play on. --lobby as
 //                 for seats-full. --late-copy: the copy VM was asleep at the start, so the copy must start in the fight in progress
 //   --url defaults to the live site, https://playwotm.com/: its scenarios then play in the public world, beside anyone in it.
 //   tools/browser_mp_test/dropin_live.mjs checks the other kind of mid-fight join: a donor member's state, then the bot's seat.
@@ -40,7 +40,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 import { envInit } from './lib/player.mjs';
-import { lobbyRefusal, PageLog, serverLogsRead, shotRefusal } from './lib/stream_live.mjs';
+import { lastJoinerRefused, lobbyRefusal, PageLog, serverLogsRead, shotRefusal } from './lib/stream_live.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (name, d) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : d);
@@ -296,10 +296,13 @@ try {
     timings.seat2UnparkedMs = unparked ? Date.now() - joinAt : null;
     const joiners = await lobbyJoiners(7);
     const seated = joiners.filter(isSeated);
-    // the lobby joiners only reserve their seats (no game takes them over), so the refusal is the held-seats one, not world-full
-    const full = joiners.filter((j) => /world-busy[^\n]*the seats a joiner can take are all held/.test(j.text) && j.exit === 1);
+    // the places this run's players hold: M1, the joiner in seat 2 and the seated lobby joiners (a lobby joiner's reserved seat holds a
+    // place); all 8 held makes the server's refusal world-full, fewer world-busy
+    const players = 1 + (/player 2 of 8/.test(started) ? 1 : 0) + seated.length;
+    const refused = joiners.filter((j) => j.exit === 1 && lastJoinerRefused({ refusal: refusalOf(j), players }));
     check('six lobby joiners took seats 3 to 8', seated.map(seatOf).sort().join() === '3,4,5,6,7,8', joinerSummary(joiners));
-    check('the seventh was refused at its JOIN (world-busy: every seat held, 8 of 8)', full.length === 1, full.map((j) => `${j.name}: ${refusalOf(j)}`).join(' | '));
+    check(`the seventh was refused at its JOIN (${players} of 8 places held by this run's players: ${players >= 8 ? 'world-full' : 'world-busy'})`,
+      refused.length === 1, joiners.filter((j) => !isSeated(j)).map((j) => `${j.name}: ${refusalOf(j) || `exit ${j.exit}`}`).join(' | '));
     endLobbyJoiners(joiners);
     await sleep(runAfter * 1000);
     const m1Text = await m1.log(), jText = await joiner.log();
