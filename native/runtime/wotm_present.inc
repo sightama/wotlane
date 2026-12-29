@@ -818,10 +818,19 @@ static bool wotmDrawNative(const uint8_t *rdram)
             // same deterministic fight (WOTM_FIXEDSTEP, WOTM_INTERP=0) can be compared pixel for pixel
             static wotm::FrameShots frameShots(std::getenv("WOTM_FRAMESHOTS"));
             if (frameShots.any()) {
-                const uint32_t frame = ram.u32(wotm::sym::g_frame);
+                const uint32_t live = ram.u32(wotm::sym::g_frame);
+                const uint32_t frame = wotm::FrameShots::shownFrame(S.snap.valid, S.snap.g, live);
                 const uint32_t want = frameShots.take(frame);
                 if (want != wotm::FrameShots::kNone)
-                    std::fprintf(stderr, "[frameshot] %u at g_frame %u: %s\n", want, frame, wotm_live::frameShot(want, frame) ? "taken" : "failed");
+                {   // the drawn view's camera too (WOTM_LOCALPLAYER's: a chase seat's or a split view's), so two runs' pictures can be
+                    // checked for the same view
+                    const int lv = wotm_live::localView();
+                    const wotm::Snapshot *v = lv >= 4 ? S.snap.chase.get() : lv > 0 && lv < 4 ? S.snap.views[lv - 1].get() : nullptr;
+                    const wotm::GameCamera &c = v && v->valid ? v->cam : S.snap.cam;
+                    std::fprintf(stderr, "[frameshot] %u at drawn frame %u (live g_frame %u), camera %.9g %.9g %.9g fwd %.9g %.9g %.9g: %s\n",
+                                 want, frame, live, c.pos[0], c.pos[1], c.pos[2], c.fwd[0], c.fwd[1], c.fwd[2],
+                                 wotm_live::frameShot(want, frame) ? "taken" : "failed");
+                }
             }
         }
     }
