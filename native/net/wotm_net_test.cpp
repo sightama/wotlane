@@ -15069,14 +15069,16 @@ namespace
 
     // --thin-pace: a thin player behind a 5 Mbit/s link with a 40 ms round trip keeps most of its frames, none older than 250 ms at the
     // 95th percentile (without it: 1.5 s); its input delay stays at 8 frames or less (the link is busy most of the time with frames,
-    // and its seals wait behind the one on the wire: 3 frames is not reached); the other seat is untouched
+    // and its seals wait behind the one on the wire: 3 frames is not reached); the other seat is untouched. Most of its frames: at least
+    // 0.55 of the frames a second the other seat got in the same run, since the machine's speed moves both (0.62 to 0.78 measured on a
+    // Mac, on Linux and on Linux emulated on a Mac; a pacer that sends a slow link every second frame gets 0.48 to 0.53)
     TEST(thinlink_paced_thin_player_behind_a_5_mbit_link_gets_fresh_frames)
     {
         const RecordedFrames rec = RecordedFrames::synthetic(120, 24 * 1024);
         const LinkRow r = thinThroughLink(rec, 5000, 40, 8, true);
         std::fprintf(stderr, "  5 Mbit/s, 40 ms, paced: %.1f fps, age %.0f / %.0f ms, delay %u; other %.1f fps, age p95 %.0f ms\n", r.fps, r.ageMed,
                      r.ageP95, r.delay, r.otherFps, r.otherAgeP95);
-        CHECK(r.fps >= 18.0 && r.ageP95 < 250.0 && r.delay <= 8u);   // (frames a little over the link: the table, on real frames, gives 21.7 fps and 5)
+        CHECK(r.fps >= 0.55 * r.otherFps && r.ageP95 < 250.0 && r.delay <= 8u);   // (frames a little over the link: the table, on real frames, gives 21.7 fps and 5)
         CHECK(r.otherFps >= 25.0 && r.otherAgeP95 < 50.0);
     }
     // ...and with no limit but a 150 ms round trip, pacing takes no frames away (it waits only for a queue, not for the round trip)
@@ -18981,6 +18983,50 @@ namespace
         const auto m3d = worldMatch(d);
         const auto m3a = worldMatch(a3);
         CHECK(m3c.at("players") == "3" && m3d.at("players") == "3" && m3a.at("players") == "3" && !m3c.count("bots"));
+    }
+
+    // a joiner queued in the restart cooldown whose countdown starts because everyone in the fight left (finishMatchIfEveryoneGone) gets
+    // the restart's lock: bots stay off, its WORLD lines say locked=1, and the server refuses it a bots toggle
+    TEST(world_bots_off_queued_joiner_promoted_by_an_empty_fight_is_locked)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 2000;
+        // a grace far past the test's run (Ana comes back within it, so it holds nothing up) and a cooldown nothing in it reaches: Cy
+        // stays queued until the fight empties, and a restart for Cy (restartWorldForJoin) would show the grace's countdown, not 2 s
+        cfg.worldRestartGraceMs = 30000;
+        cfg.worldRotateMs = 120000;
+        cfg.worldRestartCooldownMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        a.sendLine("SET start=1");
+        readUntil(a, "MATCH");
+        LineSocket b;   // restart #1: Bia joins, Ana returns; the restarted fight has both
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto mb1 = worldMatch(b);
+        const auto ma1 = worldMatch(a2);
+        Member anaM, biaM;
+        anaM.match = ma1, biaM.match = mb1;
+        MatchClient mcA, mcB;
+        std::string err;
+        CHECK(mcA.start(clientFor(cfg.port, anaM), err) && mcB.start(clientFor(cfg.port, biaM), err));
+        CHECK(waitStartedRunning(mcA, 5000) && waitStartedRunning(mcB, 5000));
+        LineSocket c;   // Cy arrives in the cooldown: queued
+        CHECK(joinWorld(c, cfg.port, "Cy", 1) == "JOINED WRLD");
+        CHECK(readUntil(c, "WORLD ").find("restart_in=") != std::string::npos);
+        mcA.stop(), mcB.stop();   // everyone in the fight leaves before the cooldown ends
+        a2.close(), b.close();
+        const auto w = p::keyValues(p::words(readUntil(c, "WORLD WRLD waiting", 5000)));
+        // the empty fight's countdown (worldStartWaitMs), not a restart's held for its returning fighters (the grace)
+        CHECK(w.count("start_in") && std::atoi(w.at("start_in").c_str()) <= 2);
+        CHECK(w.count("bots") && w.at("bots") == "0" && w.count("locked") && w.at("locked") == "1");
+        c.sendLine("SET bots=1");
+        CHECK(readUntil(c, "ERROR").find("only the player who started the countdown") != std::string::npos);
     }
 
     // Minor #6: a bots-off restart preserves the city's rotation timer and returning fighters' votes

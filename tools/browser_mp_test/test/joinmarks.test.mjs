@@ -2,7 +2,7 @@
 // ABOUTME: resource timings and the bytes sampled over its line. Run with `node --test tools/browser_mp_test/test/`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chunkKind, joinMarks, visitEnd, phaseGaps, windowGap, sampleFrameGaps } from '../lib/joinmarks.mjs';
+import { chunkKind, joinMarks, visitEnd, phaseGaps, windowGap, sampleFrameGaps, pageLogReader } from '../lib/joinmarks.mjs';
 
 const lists = {
   boot: { 'game.iso': [0, 1], 'SCUS_971.97': [0] },
@@ -166,4 +166,37 @@ test('windowGap and phaseGaps: a wait that began before the window counts only f
 test('windowGap: a wait that runs past the window\'s end counts up to that end', () => {
   assert.equal(windowGap(record([[2000, 5500]], 5990, 6000), 1000, 5000), 3000);
   assert.equal(windowGap(record([[500, 5500]], 5990, 6000), 1000, 5000), 4000);   // past both ends: the window, whole
+});
+
+test('pageLogReader: each poll gives only the lines not read yet, and a page that loaded again (a new timeOrigin) is read from its first line', () => {
+  const read = pageLogReader();
+  assert.deepEqual(read({ origin: 100, lines: ['a', 'b'] }), [['a', 0], ['b', 0]]);
+  assert.deepEqual(read({ origin: 100, lines: ['a', 'b', 'c'] }), [['c', 0]]);
+  // the page loaded again: its log starts over, shorter than what was read of the first
+  assert.deepEqual(read({ origin: 90500, lines: ['x'] }), [['x', 1]]);
+  assert.deepEqual(read({ origin: 90500, lines: ['x', 'y', 'z', 'w'] }), [['y', 1], ['z', 1], ['w', 1]]);
+});
+
+test('joinMarks: a page that loaded again has its own log clock; its tries are its joins, and promotedTry names the one promoted', () => {
+  // first page: its clock starts 300 ms after the navigation; it joins, is taken out and the page loads again at 82.0 s, whose clock
+  // starts there (a line at 15.00 s of the second page is at 97.0 s)
+  const seen = [[1350, '1.00s [web] page'], [45300, '45.00s [dropin] on: joining on the stream first (bots 1,2)'],
+    [60300, '60.00s [thin] stream-first: first frame 2300 drawn'], [80300, '80.00s [net] stopped: rejected by the server: taken out', 0],
+    [82100, '0.10s [web] page', 1], [88000, '6.00s [dropin] on: joining on the stream first (bots 1,2)', 1],
+    [92000, '10.00s [thin] stream-first: first frame 8800 drawn', 1], [97000, '15.00s [dropin] stream-first: promoted at frame 9000', 1]];
+  const r = joinMarks({ seen, samples: [[0, 0], [60000, 30], [97000, 60]], at: {}, perf: null, kind: () => 'page' });
+  assert.equal(r.marks.firstFrame.t, 60300);   // the first try's
+  assert.equal(r.marks.promoted.t, 97000);     // on the second page's own clock
+  assert.equal(r.tries, 2);
+  assert.equal(r.promotedTry, 2);
+});
+
+test('joinMarks: one join promoted is try 1 of 1; no join at all is 0 tries and no promoted try', () => {
+  const one = joinMarks({ seen: [[500, '0.40s [dropin] on: joining on the stream first (bots 1)'], [9000, '8.90s [dropin] stream-first: promoted at frame 10']],
+    samples: [[0, 0]], at: {}, perf: null, kind: () => 'page' });
+  assert.equal(one.tries, 1);
+  assert.equal(one.promotedTry, 1);
+  const none = joinMarks({ seen: [[500, '0.40s [web] page']], samples: [[0, 0]], at: {}, perf: null, kind: () => 'page' });
+  assert.equal(none.tries, 0);
+  assert.equal(none.promotedTry, null);
 });
