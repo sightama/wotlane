@@ -41,7 +41,8 @@ async function join(name, monster) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(`page error: ${e.stack || e.message}`));
-  pages.push({ name, page, errors });   // listed at once: a page that fails to join still has its log saved
+  const entry = { name, page, errors, loadsAtJoin: -1 };
+  pages.push(entry);   // listed at once: a page that fails to join still has its log saved
   await page.goto(site.href);
   const renderer = await webglRenderer(page);
   console.log(`${name}: ${browserName}, WebGL renderer ${renderer || '(none)'}`);
@@ -50,6 +51,9 @@ async function join(name, monster) {
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
   await page.click('#joinWorld');
+  // the loads so far, the live entry page's move to b/<page id>/ among them: a reload from here on, before or after its fight starts,
+  // means the page did not stay in the fight
+  entry.loadsAtJoin = await loadsOf(page);
   return page;
 }
 let ok = false;
@@ -69,7 +73,7 @@ try {
   console.log(`members in the fight: ${pages.map((p) => p.name).join(', ')}; the joiner comes in ${joinAfter} s later`);
   await sleep(joinAfter * 1000);
   const joiner = await join(`J${tag}`, '1');
-  const loadsAtJoin = await loadsOf(joiner);   // a reload from here on, before or after its takeover, means it did not keep its seat
+  const { loadsAtJoin } = pages.find((p) => p.page === joiner);   // a reload from here on, before or after its takeover, means it did not keep its seat
   const until = Date.now() + 240000;
   let text = '';
   while (Date.now() < until && !/\[net\] start/.test(text = await logOf(joiner))) await sleep(1000);
@@ -98,7 +102,7 @@ try {
   console.log(`J${tag} ${verdict.why}`);
   // the members stayed in the fight too: the server takes out a member whose game does not start the fight in time or falls behind
   const members = membersStayed(await Promise.all(pages.filter((p) => p.page !== joiner)
-    .map(async (p) => ({ name: p.name, log: await logOf(p.page), loads: await loadsOf(p.page) }))));
+    .map(async (p) => ({ name: p.name, log: await logOf(p.page), loadsAtJoin: p.loadsAtJoin, loadsNow: await loadsOf(p.page) }))));
   for (const line of members.lines) console.log(line);
   ok = joined && !!restored && !!seat && checked && !desync && verdict.kept && members.ok;
   console.log(`names: M1-${tag} M2-${tag} J${tag} (the server's journal shows the same takeover as "J${tag} takes seat N over")`);
