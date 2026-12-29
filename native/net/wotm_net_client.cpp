@@ -3,6 +3,8 @@
 #include "wotm_net_client.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 
 namespace wotm_net
 {
@@ -37,9 +39,10 @@ namespace wotm_net
             snapshotAsked_ = snapshotFrame_ = takeover_ = kNoFrame;
             snapshotTotal_ = 0;
             snapshotRecvBytes_ = 0;
-            snapshot_.clear();
-            snapshotDone_ = false;
+            resetSnapshot();
+            snapshotRefusal_.clear();
         }
+        unpackingActive_ = false, unpacking_.clear();
         stop_ = false;
         thread_ = std::thread([this] { run(); });
         return true;
@@ -82,7 +85,7 @@ namespace wotm_net
                 continue;
             }
             TransportEvent ev;
-            int wait = 1;
+            int wait = unpackingActive_ ? 0 : 1;   // a state being unpacked goes on at once
             while (net_->poll(ev, wait))
             {
                 wait = 0;
@@ -110,7 +113,70 @@ namespace wotm_net
                 rtt_ = haveServerRtt_ ? serverRtt_.load() : net_->rttMs();
                 sendInput(Clock::now());
             }
+            stepUnpack();
         }
+    }
+
+    // On the network thread, between its polls: the state whose parts are all in is unpacked a step (kUnpackStepBytes) at a time, outside
+    // mu_, so neither the game's calls nor the network loop wait on it long. A stream statezip refuses is delivered empty, which the
+    // game's decode refuses as it does a bad raw state (the reason in snapshotRefusal)
+    void MatchClient::stepUnpack()
+    {
+        if (!unpackingActive_)
+        {
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (!snapshotPackedReady_)
+                    return;
+                unpacking_ = std::move(snapshotPacked_);
+                snapshotPacked_.clear(), snapshotPackedReady_ = false;
+                unpackingGen_ = snapshotGen_;
+            }
+            unpackingActive_ = true;
+            std::string why;
+            if (!unpacker_.start(unpacking_.data(), unpacking_.size(), proto::kMaxSnapshot, why))
+                return finishUnpack({}, why);
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (unpackingGen_ != snapshotGen_)   // started over meanwhile (another donor, a repair): no use finishing this one
+            {
+                unpackingActive_ = false;
+                unpacking_.clear(), unpacking_.shrink_to_fit();
+                return;
+            }
+        }
+        switch (unpacker_.step(kUnpackStepBytes))
+        {
+        case statezip::Unpacker::Step::More:
+            return;
+        case statezip::Unpacker::Step::Done:
+            return finishUnpack(unpacker_.take(), {});
+        case statezip::Unpacker::Step::Failed:
+            return finishUnpack({}, unpacker_.why());
+        }
+    }
+
+    void MatchClient::finishUnpack(std::vector<uint8_t> raw, const std::string &why)
+    {
+        unpackingActive_ = false;
+        unpacking_.clear(), unpacking_.shrink_to_fit();
+        std::lock_guard<std::mutex> lk(mu_);
+        if (unpackingGen_ != snapshotGen_)   // the state started over meanwhile (another donor, a repair): this one is dropped
+            return;
+        snapshot_ = std::move(raw);
+        snapshotRefusal_ = why;
+        snapshotDone_ = true;
+        cv_.notify_all();
+    }
+
+    void MatchClient::resetSnapshot()
+    {
+        snapshot_.clear();
+        snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;
+        snapshotDone_ = false;
+        snapshotPacked_.clear(), snapshotPackedReady_ = false;
+        ++snapshotGen_;
     }
 
     void MatchClient::handle(const std::vector<uint8_t> &data)
@@ -239,17 +305,18 @@ namespace wotm_net
                 break;
             if (p.offset == 0 || p.frame != snapshotFrame_)   // a new transfer (another donor): start over
             {
-                snapshot_.clear();
+                resetSnapshot();
                 snapshotFrame_ = p.frame, snapshotTotal_ = p.total;
             }
             if (p.offset != snapshot_.size() || p.total != snapshotTotal_)
                 break;
             snapshot_.insert(snapshot_.end(), p.data.begin(), p.data.end());
             snapshotRecvBytes_ += p.data.size();
-            if (snapshot_.size() == snapshotTotal_)
+            if (snapshot_.size() == snapshotTotal_)   // all in: packed (statezip), the network thread unpacks it (stepUnpack)
             {
-                snapshotDone_ = true;
-                cv_.notify_all();
+                snapshotPacked_ = std::move(snapshot_);
+                snapshot_.clear();
+                snapshotPackedReady_ = true;
             }
             break;
         }
@@ -260,9 +327,7 @@ namespace wotm_net
             {
                 repair_ = r.frame;
                 repairPending_ = true;
-                snapshot_.clear();
-                snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;
-                snapshotDone_ = false;
+                resetSnapshot();
                 cv_.notify_all();
             }
             break;
@@ -723,8 +788,15 @@ namespace wotm_net
         return snapshotAsked_;
     }
 
-    void MatchClient::sendSnapshot(uint32_t frame, const std::vector<uint8_t> &state)
+    // packed here (statezip), on the caller's thread (the game's encoder thread, never its game thread), before mu_ is taken
+    void MatchClient::sendSnapshot(uint32_t frame, const std::vector<uint8_t> &raw)
     {
+        // WOTM_NET_SAVESTATE=<folder>: each state sent, as the game gave it, to <folder>/state_<frame>.raw (measuring the drop-in state)
+        static const char *const saveTo = std::getenv("WOTM_NET_SAVESTATE");
+        if (saveTo && *saveTo)
+            if (FILE *f = std::fopen((std::string(saveTo) + "/state_" + std::to_string(frame) + ".raw").c_str(), "wb"))
+                std::fwrite(raw.data(), 1, raw.size(), f), std::fclose(f);
+        const std::vector<uint8_t> state = statezip::pack(raw);
         std::lock_guard<std::mutex> lk(mu_);
         snapshotAsked_ = kNoFrame;
         const uint32_t total = static_cast<uint32_t>(std::min<size_t>(state.size(), proto::kMaxSnapshot));
@@ -747,6 +819,12 @@ namespace wotm_net
         state = snapshot_;
         frame = snapshotFrame_;
         return true;
+    }
+
+    std::string MatchClient::snapshotRefusal() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return snapshotRefusal_;
     }
 
     uint64_t MatchClient::snapshotBytesReceived() const
@@ -799,9 +877,7 @@ namespace wotm_net
     void MatchClient::requestPromoteState()
     {
         std::lock_guard<std::mutex> lk(mu_);
-        snapshot_.clear();
-        snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;
-        snapshotDone_ = false;
+        resetSnapshot();
         promoteStatePending_ = true;
         controlQueue_.push_back(proto::encode(proto::Promote{kNoFrame}));
     }

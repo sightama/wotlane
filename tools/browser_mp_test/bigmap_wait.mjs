@@ -65,7 +65,7 @@ const world = await startBigMapWorld({ mods: o.mods, site: o.site, server: o.ser
     console.error(e.message);
     process.exit(e.exitCode ?? 1);
   });
-const { local } = world;
+const { local, siteRefusals } = world;
 const copyLog = () => (existsSync(join(out, 'copy-WRLD.log')) ? readFileSync(join(out, 'copy-WRLD.log'), 'utf8') : '');
 const gameFrames = (text) => (text.match(/^[\d.]+s \[native\] frame \d+ redraws=/gm) ?? []).length;
 async function until(what, cond, ms) {
@@ -107,7 +107,7 @@ try {
 
   // 1. the wait: on the list, the card, no seat and no game
   const card = async () => (await pageText()).split('\n').find((l) => /You'll join the next fight\./.test(l)) ?? null;
-  await until('the waiting card', async () => (await card()) !== null || bigMapRefusal(await pageText()) !== null, 90000);
+  await until('the waiting card', async () => (await card()) !== null || bigMapRefusal(await pageText(), siteRefusals) !== null, 90000);
   await sleep(10000);   // the card holds and the page stays out of the fight
   const waitEnd = local.serverLog();
   Object.assign(result.wait, {
@@ -115,7 +115,7 @@ try {
     seated: /P1 joins the fight in seat/.test(waitEnd),
     card: await card(),
     worldWait: lines.some((l) => /^WORLD /.test(l) && /\bwait=bigmap\b/.test(l)),
-    refusal: bigMapRefusal(await pageText()),
+    refusal: bigMapRefusal(await pageText(), siteRefusals),
     gameFrames: gameFrames(await log()),
   });
   if (result.wait.refusal || !result.wait.logged) throw new Error('no wait');

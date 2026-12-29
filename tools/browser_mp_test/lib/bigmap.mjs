@@ -1,10 +1,11 @@
 // ABOUTME: Reads a wotm_server log for big-map world events (whether the world left its big-map city because no fighter there could play
-// ABOUTME: it, not by its ordinary rotation), the page's big-map refusal, a phone view's and a waiting page's verdicts, the copy's CPU per thread; starts that world locally.
+// ABOUTME: it, not by its ordinary rotation), the page's big-map refusal, the phone views and their verdict, a waiting page's verdict, the copy's CPU per thread; starts that world locally.
 import { cpSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { REPO, startLocal } from './infra.mjs';
+import { fileURLToPath } from 'node:url';
+import { REPO, drawsAsAsked, startLocal } from './infra.mjs';
 import { sleep } from './player.mjs';
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -18,11 +19,13 @@ export function movedOffBigMap(log, from, to) {
   return leftAlone.test(log) || atAdmission.test(log);
 }
 
-// The sentences the page shows refusing a big-map world: web/messages.js's own, for the server's two refusals (no 128 MB game; a 30 Hz
-// device the stream can't carry: native/net/wotm_world_stages.hpp bigMapRefusal) worded by each reason the page has (web/lobby.js
-// bigMapWording), so the check follows any change of wording
-const WORLD_REFUSALS = (() => {
-  const { friendlyError } = createRequire(import.meta.url)('../../../web/messages.js');
+// The sentences the page shows refusing a big-map world: a messages.js's own (this checkout's web/messages.js, or the site's under test,
+// which can be another build), for the server's two refusals (no 128 MB game; a 30 Hz device the stream can't carry:
+// native/net/wotm_world_stages.hpp bigMapRefusal) worded by each reason the page has (web/lobby.js bigMapWording), so the check follows
+// any change of wording
+const OWN_MESSAGES = fileURLToPath(new URL('../../../web/messages.js', import.meta.url));
+export function worldRefusals(messagesPath = OWN_MESSAGES) {
+  const { friendlyError } = createRequire(import.meta.url)(messagesPath);
   const tail = '; the world moves to another city when nobody can play it: try again later';
   const server = [`bigmap-ram this world's city, stage 1, is a big map, which only a game with 128 MB of RAM can load (this one has 64)${tail}`,
     `bigmap-ram this world's city, stage 1, is a big map, which a 30 Hz device plays only on the server's stream, which can't carry this one there now${tail}`];
@@ -36,18 +39,34 @@ const WORLD_REFUSALS = (() => {
     if (had === undefined) delete globalThis.wotmBigMapBlock; else globalThis.wotmBigMapBlock = had;
   }
   return [...out];
-})();
-
-// the page's line refusing it a big-map world (WORLD_REFUSALS), or null
-export function bigMapRefusal(pageText) {
-  return pageText.split('\n').find((line) => WORLD_REFUSALS.some((r) => line.includes(r))) ?? null;
 }
+
+// the page's line refusing it a big-map world (one of `refusals`, worldRefusals), or null
+export function bigMapRefusal(pageText, refusals = worldRefusals()) {
+  return pageText.split('\n').find((line) => refusals.some((r) => line.includes(r))) ?? null;
+}
+
+// The phone release check's views (bigmap_phones.mjs): an iPhone in WebKit, an Android phone in Playwright's Chromium on the graphics card
+// (chromium-gpu: software drawing is refused big maps for its own reason, and the installed Chrome can take Lane's focus), and each phone's
+// screen without phone signals
+export const PHONE_VIEWS = [
+  { name: 'iphone', args: ['--browser', 'webkit', '--phone'], expect: 'refused', reason: 'phone', what: 'iPhone 13 sideways, WebKit' },
+  { name: 'android', args: ['--browser', 'chromium-gpu', '--phone'], expect: 'refused', reason: 'phone', what: 'Android phone, Chromium mobile emulation on the GPU' },
+  { name: 'iphone-size', args: ['--browser', 'webkit', '--phone-size'], expect: 'joined', what: "an iPhone's screen, no phone signals, WebKit" },
+  { name: 'android-size', args: ['--browser', 'chromium-gpu', '--phone-size'], expect: 'joined', what: "an Android phone's screen, no phone signals, Chromium on the GPU" },
+  { name: 'iphone-flag', args: ['--browser', 'webkit', '--phone', '--bigmap-phone'], expect: 'joined', what: 'iPhone 13 sideways, WebKit, WOTM_BIGMAP_PHONE=1' },
+  { name: 'android-flag', args: ['--browser', 'chromium-gpu', '--phone', '--bigmap-phone'], expect: 'joined', what: 'Android phone, Chromium mobile emulation on the GPU, WOTM_BIGMAP_PHONE=1' },
+];
 
 // A bigmap_join.mjs result against what the view expects: 'refused' (the page's gate keeps it off the big map) or 'joined' (it draws the
 // copy's stream). {ok, why}: a join needs a first frame, a thin frame rate, no unexpected console error, and it stays on the stream (no
 // promotion or game frame rate, no desync, not taken out)
 export function judgeJoin(expect, r, reason = '') {
   const errors = r.consoleErrors?.count ? `; ${r.consoleErrors.count} console error(s), first: ${r.consoleErrors.first[0]}` : '';
+  // a chromium-gpu view must draw on the graphics card (r.renderer, the page's WebGL renderer): otherwise its verdict says nothing
+  // (a run that failed before the renderer was read, r.renderer undefined, says why instead)
+  if (r.renderer === undefined && r.error) return { ok: false, why: `${r.error}${errors}` };
+  if (!drawsAsAsked(r.browser, r.renderer)) return { ok: false, why: `chromium-gpu drew in software (${r.renderer || 'no renderer named'})` };
   // `reason`: the page's own reason the view must be refused for (window.wotmBigMapBlock: 'phone', 'gl', 'memory'), so a phone view
   // refused for drawing in software does not pass as refused for being a phone
   if (r.refused && reason && r.refusedBy !== reason)
@@ -133,9 +152,13 @@ export function judgeWait(r, { stage }) {
 // Throws an Error with exitCode 2 when a part is missing
 export async function startBigMapWorld({ mods: modsIn, site: siteIn = '', server = '', out, worldArgs = ['--world-stages', '1,4'] }) {
   const missing = (message) => Object.assign(new Error(message), { exitCode: 2 });
+  if (!existsSync(modsIn)) throw missing(`no mods folder at ${modsIn}`);
   const rt = join(REPO, 'runtime');
   const site0 = siteIn || join(rt, 'web_dist');
   if (!existsSync(join(site0, 'big', 'wotm.wasm'))) throw missing(`no big/wotm.wasm in ${site0}: sh tools/build_web.sh --big`);
+  if (!existsSync(join(site0, 'messages.js'))) throw missing(`no messages.js in ${site0}: not a web_dist (tools/build_web.sh)`);
+  // the big-map refusal as the site under test words it (its own messages.js: the site can be another build than this checkout)
+  const siteRefusals = worldRefusals(join(site0, 'messages.js'));
   const exe = join(rt, 'build_server', 'ps2xRuntime', 'wotm');
   if (!existsSync(exe)) throw missing(`no ${exe}: sh tools/setup_server_build.sh`);
   const mods = join(out, 'mods');
@@ -182,5 +205,5 @@ export async function startBigMapWorld({ mods: modsIn, site: siteIn = '', server
     caffeinate.kill('SIGTERM');
     await local.stop();
   };
-  return { local, n1, startNative, stopNative, stop };
+  return { local, siteRefusals, n1, startNative, stopNative, stop };
 }

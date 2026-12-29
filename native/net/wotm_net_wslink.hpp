@@ -2,6 +2,7 @@
 // ABOUTME: client side (native tests and tools). Text messages are lobby lines (LineLink); binary messages are match packets.
 #pragma once
 
+#include "wotm_net_sendlag.hpp"
 #include "wotm_net_socket.hpp"
 #include "wotm_net_ws.hpp"
 
@@ -161,13 +162,18 @@ namespace wotm_net
                         for (uint8_t b : f.payload)
                             sent = sent << 8 | b;
                         const uint64_t now = micros();
-                        if (now >= sent)
+                        // a pace ping (right after a frame) measures that frame on the wire, not the link: it times only the lag
+                        const auto pace = std::find(pacePings_.begin(), pacePings_.end(), sent);
+                        if (pace != pacePings_.end())
+                            pacePings_.erase(pacePings_.begin(), pace + 1);
+                        else if (now >= sent)
                         {
                             rttMs_ = static_cast<uint32_t>((now - sent + 500) / 1000);
                             measured_ = true;
                             ++pongs_;
                             lastPongSentUs_ = sent;
                         }
+                        lag_.pongBack(sent, now);
                     }
                     break;
                 case ws::kClose:
@@ -215,15 +221,22 @@ namespace wotm_net
         size_t queued() const { return sock_.queued(); }
 
         // a ping carrying the send time; the pong gives rttMs() (the server measures each browser this way, for the input delay)
-        void ping() override
+        void ping() override { sendPing(SendLag::Mark::Plain); }
+        // a ping right after a frame: its pong says when the other end has read the frame (lateUs), and leaves rttMs alone; `clean`: one
+        // before a frame, with nothing of ours on the way (SendLag::Next::PingFirst)
+        void pacePing(bool clean = false)
         {
-            const uint64_t now = micros();
-            uint8_t b[8];
-            for (int i = 0; i < 8; ++i)
-                b[i] = static_cast<uint8_t>(now >> ((7 - i) * 8));
-            sendFrame(ws::kPing, b, sizeof b);
+            sendPing(clean ? SendLag::Mark::Clean : SendLag::Mark::AfterData);
+            pacePings_.push_back(lag_.lastSentUs());
+            if (pacePings_.size() > SendLag::kMaxOut)
+                pacePings_.pop_front();
         }
         uint32_t rttMs() const { return rttMs_; }
+        // how late what this connection already carries is, past its base round trip (from its pings: SendLag)
+        uint64_t lateUs() const { return lag_.lateUs(micros()); }
+        uint64_t lagBaseUs() const { return lag_.baseUs(); }   // the base round trip lateUs counts from
+        // whether a new frame may go now, by how late what it carries may be (SendLag::next)
+        SendLag::Next nextFrame(uint64_t lateBudgetUs) const { return lag_.next(micros(), lateBudgetUs); }
         // the pongs that came back, and when the last one's ping was sent (micros())
         uint64_t pongs() const { return pongs_; }
         uint64_t lastPongSentUs() const { return lastPongSentUs_; }
@@ -298,6 +311,20 @@ namespace wotm_net
         std::chrono::steady_clock::time_point acceptedAt_{};
         std::string closeWhy_;
         uint32_t rttMs_ = 0;
+        SendLag lag_;   // its pings and pongs: how late what it carries is
+        std::deque<uint64_t> pacePings_;   // the send times of the pace pings not answered yet
+        uint64_t lastPingUs_ = 0;   // the last ping's send time (each next one is later)
+
+        void sendPing(SendLag::Mark mark)
+        {
+            const uint64_t now = std::max(micros(), lastPingUs_ + 1);   // always rising: each ping's pong names it alone (SendLag)
+            lastPingUs_ = now;
+            uint8_t b[8];
+            for (int i = 0; i < 8; ++i)
+                b[i] = static_cast<uint8_t>(now >> ((7 - i) * 8));
+            sendFrame(ws::kPing, b, sizeof b);
+            lag_.pingSent(now, mark);
+        }
         uint64_t pongs_ = 0, lastPongSentUs_ = 0;
         bool measured_ = false;
     };

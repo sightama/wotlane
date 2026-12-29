@@ -45,6 +45,10 @@ target_link_libraries(wotm_server PRIVATE wotm_net)
 add_executable(wotm_net_probe wotm_net_probe.cpp)
 target_link_libraries(wotm_net_probe PRIVATE wotm_net)
 
+# times the drop-in state's packing on saved states (WOTM_NET_SAVESTATE): pack, and unpack in MatchClient's steps
+add_executable(wotm_statezip_bench wotm_statezip_bench.cpp)
+target_link_libraries(wotm_statezip_bench PRIVATE wotm_net)
+
 add_executable(wotm_net_load wotm_net_load.cpp)
 target_link_libraries(wotm_net_load PRIVATE wotm_net)
 

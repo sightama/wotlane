@@ -5,6 +5,7 @@
 #include "wotm_lockstep.hpp"
 #include "wotm_net_proto.hpp"
 #include "wotm_net_scenezip.hpp"
+#include "wotm_net_statezip.hpp"
 #include "wotm_net_transport.hpp"
 
 #include <atomic>
@@ -147,8 +148,11 @@ namespace wotm_net
         // up to about the room's frame; takeoverFrame() is the frame its seat becomes its own (kNoFrame until the server says), and
         // from it on pushSample fills its seat
         bool snapshot(std::vector<uint8_t> &state, uint32_t &frame) const;
-        // total snapshot bytes received across transfers (monotonic: lets callers detect download progress vs stall)
+        // total snapshot bytes received across transfers, as they came over the line (packed: statezip) (monotonic: lets callers detect
+        // download progress vs stall)
         uint64_t snapshotBytesReceived() const;
+        // why the last state was refused when it came (packed: statezip; snapshot() then gives it empty), or empty
+        std::string snapshotRefusal() const;
         void restored(uint32_t frame);
         void ready(uint32_t frame);
         uint32_t takeoverFrame() const;
@@ -236,6 +240,21 @@ namespace wotm_net
         uint64_t snapshotRecvBytes_ = 0;
         std::vector<uint8_t> snapshot_;
         bool snapshotDone_ = false;
+        // all of the arriving state's parts are in (snapshotPacked_): the network thread unpacks it between its polls (stepUnpack), and
+        // only then is it done. snapshotGen_ counts the times the arriving state started over, so an unpacking of an older one is dropped
+        std::vector<uint8_t> snapshotPacked_;
+        bool snapshotPackedReady_ = false;
+        uint64_t snapshotGen_ = 0;
+        std::string snapshotRefusal_;   // why the last state was refused (statezip), or empty
+        void resetSnapshot();           // the arriving state starts over (mu_ held)
+        // the network thread's own: the state it unpacks, of which generation
+        statezip::Unpacker unpacker_;
+        std::vector<uint8_t> unpacking_;
+        uint64_t unpackingGen_ = 0;
+        bool unpackingActive_ = false;
+        static constexpr size_t kUnpackStepBytes = 512u * 1024u;   // the most one step makes: a step holds the network loop only briefly
+        void stepUnpack();
+        void finishUnpack(std::vector<uint8_t> raw, const std::string &why);
         uint32_t takeover_ = kNoFrame;
         uint32_t demoted_ = kNoFrame;   // the frame its seat last went to the stream from (proto::Demote)
         bool demotedForGood_ = false;

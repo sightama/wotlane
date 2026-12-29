@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { chromiumOptions, firefoxOptions, freePort, loadPlaywright, REPO } from './lib/infra.mjs';
 import { startThrottleProxy } from './lib/throttle_proxy.mjs';
 import { startProdSite, ensureChunks, ensureBrotli } from './lib/prod_site.mjs';
-import { joinMarks, chunkKind, visitEnd, phaseGaps, windowGap, kGapMs, sampleFrameGaps } from './lib/joinmarks.mjs';
+import { joinMarks, chunkKind, visitEnd, phaseGaps, windowGap, kGapMs, sampleFrameGaps, pageLogReader } from './lib/joinmarks.mjs';
 
 const HELP = `Usage: node tools/browser_mp_test/join_probe.mjs [options]
   --dist <dir>      the web dist (default <repo>/runtime/web_dist); the server and its copy must be of the same build
@@ -155,17 +155,18 @@ async function visit(n) {
   const keeperFrom = keeperPage ? (await frameRecord(keeperPage))?.now ?? null : null;
   const t0 = Date.now();
   const nav = page.goto(`https://localhost:${proxy.port}/?${query}`, { timeout: timeoutSecs * 1000 });
-  let clicked = false, pressed = false, count = 0, endAt = Infinity;
+  let clicked = false, pressed = false, endAt = Infinity;
+  const readLog = pageLogReader();   // a page that loads again (its game retries after a take-out) is read from its first line
   while (Date.now() - t0 < timeoutSecs * 1000 && Date.now() < endAt) {
     const s = await page.evaluate(() => {
       const b = document.getElementById('joinWorld'), now = document.getElementById('worldStartNow');
-      return { lines: window.wotmLog || [], front: !!document.getElementById('monster')?.options.length,
+      return { origin: performance.timeOrigin, lines: window.wotmLog || [], front: !!document.getElementById('monster')?.options.length,
         button: !!b && !b.hidden && b.offsetParent !== null, startNow: !!now && !now.hidden && now.offsetParent !== null, started: !!window.Module };
     }).catch(() => null);
     const t = Date.now() - t0;
     samples.push([t, bytesNow()]);
     if (s) {
-      for (; count < s.lines.length; ++count) seen.push([t, s.lines[count]]);
+      for (const [line, pageN] of readLog(s)) seen.push([t, line, pageN]);
       if (s.front) mark('front', t);
       if (s.started) mark('match', t);
       if (s.button) mark('button', t);
@@ -227,6 +228,7 @@ else {
     lines.push(`visitor ${r.n}:`);
     for (const k of ['html', 'front', 'button', 'click', 'startNow', 'wasm', 'bootChunks', 'match', 'runtime', 'bootReady', 'firstFrame', 'promoted', 'ownStart'])
       lines.push(`  ${k.padEnd(11)} ${f(r.marks[k])}`);
+    lines.push(`  joins ${r.tries}, promoted on join ${r.promotedTry ?? 'none'} (a later join is the page's retry after a take-out)`);
     lines.push(`  bytes by kind (MiB over the line): ${Object.entries(r.byKind).map(([k, b]) => `${k} ${MiB(b)}`).join(', ')}`);
     lines.push(`  total ${MiB(r.total)} MiB over the line${r.errors.length ? `; page errors: ${r.errors.slice(0, 3).join(' | ')}` : ''}`);
     const ms = (v) => (v === null ? 'n/a' : `${v} ms`);
