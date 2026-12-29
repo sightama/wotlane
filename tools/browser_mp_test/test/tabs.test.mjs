@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browsersToLaunch, tabBrowsers } from '../lib/tabs.mjs';
+import { browsersToLaunch, tabBrowsers, tabDrawsAsAsked } from '../lib/tabs.mjs';
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));   // tools/browser_mp_test
 
@@ -14,6 +14,16 @@ test('the last tabs are Firefox, the ones before them software-GL Chromium, the 
   assert.deepEqual(tabBrowsers({ players: 3, firefox: 1 }), ['main', 'main', 'firefox']);
   assert.deepEqual(tabBrowsers({ players: 2, softwareGl: 1 }), ['main', 'software-gl']);
   assert.deepEqual(tabBrowsers({ players: 4, firefox: 1, softwareGl: 2 }), ['main', 'software-gl', 'software-gl', 'firefox']);
+});
+
+test('a main tab of --browser chromium-gpu must draw on the graphics card; the software-GL and Firefox tabs draw as they do', () => {
+  const card = 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max)', soft = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))';
+  assert.equal(tabDrawsAsAsked('main', 'chromium-gpu', card), true);
+  assert.equal(tabDrawsAsAsked('main', 'chromium-gpu', soft), false);
+  assert.equal(tabDrawsAsAsked('main', 'chromium-gpu', ''), false);   // no renderer named: not proven on the card
+  assert.equal(tabDrawsAsAsked('software-gl', 'chromium-gpu', soft), true);
+  assert.equal(tabDrawsAsAsked('firefox', 'chromium-gpu', ''), true);
+  assert.equal(tabDrawsAsAsked('main', 'chromium', soft), true);
 });
 
 test('more special tabs than players, or a count that is no whole number, is refused', () => {
