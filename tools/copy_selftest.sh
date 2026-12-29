@@ -8,7 +8,7 @@ usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
                               [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--stay-thin]
-                              [--drop-promote] [--host-after <s>] [--kill-copy-at <s>] [--lag-member <frame>] [--park] [--world-mods <list>]
+                              [--drop-promote] [--host-after <s>] [--kill-copy-at <s>] [--lag-member <frame>] [--lag-joiner <frame>] [--park] [--world-mods <list>]
                               [--member-env NAME=value]...
                               [--joiner-env NAME=value]... [--copy-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
@@ -38,6 +38,9 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
   --lag-member  with 2 members (implied): Bia joins able to be demoted (--stream-first: promote=1 demote=1) and her game burns 60 ms
                 a frame for 180 fight frames from this one (WOTM_FRAMESPIN), so she falls behind the clock; checks that she was
                 demoted to the copy's stream of her seat instead of taken out (implies --thin and --clock)
+  --lag-joiner  with --stream-first: Cy's game burns 60 ms a frame for 180 fight frames from this one (pick one after its
+                promotion), so the server demotes it; checks that it was demoted, not taken out, and that its held music loaded
+                once only (a demotion keeps the music it has)
   --thin        the server sends thin streams (wotm_server --thin-stream): the copy records its drawing on its recording thread with
                 its match connection up; the server ends the copy with the fight (SIGTERM)
   --thin-exit   with --thin: at this frame of its own the copy ends as it does when its match stops (WOTM_THIN_EXITAT: netFail's
@@ -68,10 +71,10 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= drop_promote= repair= world_mods= member_env= joiner_env= copy_env= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= drop_promote= repair= world_mods= member_env= joiner_env= copy_env= lag_joiner= out=
 host_after= lag_member= park= kill_copy_at=
 while [ $# -gt 0 ]; do
-    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--copy-env|--world-mods|--thin-exit|--host-after|--kill-copy-at|--lag-member|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--copy-env|--world-mods|--thin-exit|--host-after|--kill-copy-at|--lag-member|--lag-joiner|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --members) members=$2; shift 2 ;;
@@ -93,6 +96,7 @@ while [ $# -gt 0 ]; do
         --host-after) host_after=$2 copy_host=1 clock=1; shift 2 ;;
         --kill-copy-at) kill_copy_at=$2 clock=1; shift 2 ;;
         --lag-member) lag_member=$2 members=2 thin=1 clock=1; shift 2 ;;
+        --lag-joiner) lag_joiner=$2; shift 2 ;;
         --park) park=1 clock=1; shift ;;
         --world-mods) world_mods=$2; shift 2 ;;
         --member-env)
@@ -121,6 +125,8 @@ case ${kill_copy_at:-0} in *[!0-9]*) fail "--kill-copy-at takes whole seconds" ;
 [ -z "$kill_copy_at" ] || copy_hash=   # the copy that starts again would write the same hash file over the first one's
 case ${lag_member:-0} in *[!0-9]*) fail "--lag-member takes a fight frame" ;; esac
 [ -z "$lag_member" ] || [ "$members" -eq 2 ] || fail "--lag-member needs 2 members (it lags Bia)"
+case ${lag_joiner:-0} in *[!0-9]*) fail "--lag-joiner takes a fight frame" ;; esac
+[ -z "$lag_joiner" ] || { [ -n "$stream_first" ] && [ -z "$stay_thin" ]; } || fail "--lag-joiner needs --stream-first (and Cy promoted: not --stay-thin)"
 [ -z "$desync_at" ] || [ "$members" -eq 2 ] || fail "--desync-at needs --members 2"
 rt=$(runtime_dir)
 exe=$rt/$build/ps2xRuntime/wotm
@@ -274,7 +280,9 @@ if [ "$join_after" -gt 0 ]; then
         has '^WOTM_STREAMFIRST=1' "$out/Cy.env" || fail "Cy's MATCH line has no promote=1"
     fi
     # shellcheck disable=SC2086
-    cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash" $member_env $joiner_env)
+    cy_spin=
+    [ -z "$lag_joiner" ] || cy_spin="WOTM_FRAMESPIN=60@$lag_joiner-$((lag_joiner + 179))"   # as Bia's with --lag-member
+    cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash" ${cy_spin:+"$cy_spin"} $member_env $joiner_env)
     pids="$pids $cy_pid"
 fi
 if [ -n "$kill_copy_at" ]; then
@@ -366,11 +374,13 @@ if [ "$join_after" -gt 0 ]; then
             if [ -n "$drop_promote" ]; then
                 check "Cy retried Promote 3 times when dropped" "$(yes_if '^\[dropin\] stream-first: stream still arriving after promote; resending promote at frame [0-9]+ \(retry 3\)' "$out/Cy.err.log")"
                 check "Cy fell back to stream after PromoteRetry exhausted" "$(yes_if '^\[dropin\] stream-first: the server kept this seat on the stream after promote retries; staying on the stream$' "$out/Cy.err.log")"
+                # Cy promoted on its side before the server's refusal, so its music loaded then and stays loaded on the stream
+                check "Cy's held music loaded at its own promotion" "$(yes_if "^\\[dropin\\] stream-first: the stage's music loads now \\(promoted, [1-9][0-9]* held load\\(s\\)\\)$" "$out/Cy.err.log")"
             else
                 check "Cy fell back to staying on the stream" "$(yes_if '^\[dropin\] stream-first: .*; staying on the stream$' "$out/Cy.err.log")"
+                check "Cy's held music loaded once it stayed on the stream" "$(yes_if "^\\[dropin\\] stream-first: the stage's music loads now \\(stays on the stream, [1-9][0-9]* held load\\(s\\)\\)$" "$out/Cy.err.log")"
             fi
             check "Cy stayed seated without promoting" "$(no_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
-            check "Cy's held music loaded once it stayed on the stream" "$(yes_if "^\\[dropin\\] stream-first: the stage's music loads now \\(stays on the stream, [1-9][0-9]* held load\\(s\\)\\)$" "$out/Cy.err.log")"
             check "Cy's fight did not stop on fallback" "$(no_if '^\[net\] stopped' "$out/Cy.err.log")"
         else
             check "Cy promoted to the game" "$(yes_if '^\[dropin\] stream-first: promoted at frame [0-9]+' "$out/Cy.err.log")"
@@ -383,6 +393,12 @@ if [ "$join_after" -gt 0 ]; then
             check "diag recorded Cy's promotion" "$(yes_if 'event=promoted player=Cy ' "$out"/diag/*)"
             check "Cy finished presentation switch" "$(yes_if '^\[thin\] stream-first: presentation (speed-up done \(.*, null_fx=0\)|already at live)' "$out/Cy.err.log")"
             check "no null particle shadow frames during stream-first" "$(yes_if '^\[thin\] stream-first: switching to the game .*null_fx=0\)' "$out/Cy.err.log")"
+            if [ -n "$lag_joiner" ]; then
+                check "Cy (slowed from frame $lag_joiner) was demoted to its seat's stream" "$(yes_if 'event=demoted player=Cy' "$out"/diag/*)"
+                check "Cy was not taken out" "$(no_if 'event=dropped player=Cy' "$out"/diag/*)"
+                check "Cy's music loaded once only, its demotion kept it" "$([ "$(grep -c "^\[dropin\] stream-first: the stage's music loads now" "$out/Cy.err.log")" -eq 1 ] && echo 0 || echo 1)"
+                grep -E '^\[dropin\] demotion:' "$out/Cy.err.log" | head -4 || true
+            fi
         fi
         grep -E '^\[thin\] stream-first:|^\[dropin\] stream-first:' "$out/Cy.err.log" || true
     fi
