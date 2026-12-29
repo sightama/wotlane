@@ -196,18 +196,27 @@ test('seatKept: a joiner whose page loaded again at any time after its join did 
 test('membersStayed: a member that never started, was taken out, went back to the stream or whose page loaded again fails the run and says so', () => {
   const start = (n) => `24.07s [net] start: player ${n} of 8, delay 2 frames, ping 57 ms`;
   const out = '38.08s [net] stopped: rejected by the server: you were taken out of the match: your game did not start the fight in time (the others play on)';
-  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loads: 1 }, { name: 'M2', log: `${start(2)}\n${out}`, loads: 1 }]), {
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: 1, loadsNow: 1 }, { name: 'M2', log: `${start(2)}\n${out}`, loadsAtJoin: 1, loadsNow: 1 }]), {
     ok: false,
     lines: ['M1 stayed in the fight', 'M2 left the fight: [net] stopped: rejected by the server: you were taken out of the match: your game did not start the fight in time (the others play on)'],
   });
   // an empty stop reason still left the fight; so did a seat the server sent back to the copy's stream
-  assert.deepEqual(membersStayed([{ name: 'M1', log: `${start(1)}\n40.00s [net] stopped: `, loads: 1 }]), { ok: false, lines: ['M1 left the fight: [net] stopped: '] });
-  assert.deepEqual(membersStayed([{ name: 'M1', log: `${start(1)}\n41.00s [dropin] demotion: server demoted seat 1`, loads: 1 }]),
+  assert.deepEqual(membersStayed([{ name: 'M1', log: `${start(1)}\n40.00s [net] stopped: `, loadsAtJoin: 1, loadsNow: 1 }]), { ok: false, lines: ['M1 left the fight: [net] stopped: '] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: `${start(1)}\n41.00s [dropin] demotion: server demoted seat 1`, loadsAtJoin: 1, loadsNow: 1 }]),
     { ok: false, lines: ['M1 left the fight: [dropin] demotion: server demoted seat 1'] });
   // no "[net] start" (the wait for it gives up after 120 s without failing; an unreadable log is '')
-  assert.deepEqual(membersStayed([{ name: 'M2', log: '', loads: 1 }]), { ok: false, lines: ['M2 never started the fight'] });
-  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loads: 2 }]), { ok: false, lines: ['M1\'s page loaded again during the fight'] });
-  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loads: -1 }]), { ok: false, lines: ['M1\'s page loads could not be read'] });
-  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loads: 1 }, { name: 'M2', log: start(2), loads: 1 }]),
+  assert.deepEqual(membersStayed([{ name: 'M2', log: '', loadsAtJoin: 1, loadsNow: 1 }]), { ok: false, lines: ['M2 never started the fight'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: 1, loadsNow: 2 }]), { ok: false, lines: ['M1\'s page loaded again after its join'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: 1, loadsNow: -1 }]), { ok: false, lines: ['M1\'s page loads could not be read'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: 1, loadsNow: 1 }, { name: 'M2', log: start(2), loadsAtJoin: 1, loadsNow: 1 }]),
     { ok: true, lines: ['M1 stayed in the fight', 'M2 stayed in the fight'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: -1, loadsNow: 2 }]), { ok: false, lines: ['M1\'s page loads could not be read'] });
+});
+
+// the live site's entry page moves to b/<page id>/ with location.replace (tools/build_web.sh), so a member's tab has loaded twice by
+// its join: only a load after the join is one during the fight (2026-12-26: both members of a passing drop-in counted 2 loads)
+test('membersStayed: the loads before a member\'s join (the entry page moving to b/<page id>/) are not a reload', () => {
+  const start = (n) => `24.07s [net] start: player ${n} of 8, delay 2 frames, ping 57 ms`;
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: 2, loadsNow: 2 }]), { ok: true, lines: ['M1 stayed in the fight'] });
+  assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: 2, loadsNow: 3 }]), { ok: false, lines: ['M1\'s page loaded again after its join'] });
 });
