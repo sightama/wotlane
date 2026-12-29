@@ -26,13 +26,37 @@ const LOG_MARKS = {
   ownStart: /\[net\] start: player/,   // a member's own game starts the fight (no stream: a cold world's first fight)
 };
 
-// `seen`: [ms since navigation, page log line] as the probe first read each line ("<s>s text", on the page's own clock, which starts
-// a little after the navigation: the earliest sighting fixes the difference). `samples`: [ms, bytes over the line] over the
-// visit. `at`: marks the probe took itself ({ t, bytes }). `perf`: the page's navigation and resource timings. `kind`: chunkKind
-// for one address. Returns { marks: { name: { t, bytes } }, byKind: { kind: bytes } }.
+const JOIN = /\[dropin\] on: joining on the stream first/;   // the page's game joins (again, after a page that loaded again)
+
+// A reader of a page's log as the probe polls it: each call takes the page's `performance.timeOrigin` and its whole log so far
+// (window.wotmLog) and returns the lines not read yet, each as [line, page]: `page` counts the page's loads from 0. A page that loaded
+// again (it starts the game again after being taken out) has a new timeOrigin and a log that starts over, read from its first line.
+export function pageLogReader() {
+  let origin = null, read = 0, page = -1;
+  return ({ origin: now, lines }) => {
+    if (now !== origin) origin = now, read = 0, ++page;
+    const fresh = lines.slice(read).map((line) => [line, page]);
+    read = lines.length;
+    return fresh;
+  };
+}
+
+// `seen`: [ms since navigation, page log line, page] as the probe first read each line ("<s>s text", on the page's own clock, which
+// starts a little after that page's load: each page's earliest sighting fixes its difference; `page` is pageLogReader's, 0 when left
+// out). `samples`: [ms, bytes over the line] over the visit. `at`: marks the probe took itself ({ t, bytes }). `perf`: the page's
+// navigation and resource timings. `kind`: chunkKind for one address. Returns { marks: { name: { t, bytes } }, byKind: { kind: bytes },
+// tries, promotedTry }: the marks are each one's first, `tries` the game's joins (a page that loaded again joins again), `promotedTry`
+// the join (from 1) that was promoted, null for none.
 export function joinMarks({ seen, samples, at, perf, kind }) {
-  const logged = seen.map(([t, line]) => ({ t, line, s: Number(/^([\d.]+)s /.exec(line)?.[1]) })).filter((x) => Number.isFinite(x.s));
-  const offset = Math.min(...logged.map((x) => x.t - x.s * 1000));
+  const logged = seen.map(([t, line, page = 0]) => ({ t, line, page, s: Number(/^([\d.]+)s /.exec(line)?.[1]) })).filter((x) => Number.isFinite(x.s));
+  const offsets = new Map();
+  for (const x of logged) offsets.set(x.page, Math.min(offsets.get(x.page) ?? Infinity, x.t - x.s * 1000));
+  const navMs = (x) => Math.round(x.s * 1000 + offsets.get(x.page));
+  let tries = 0, promotedTry = null;
+  for (const x of logged) {
+    if (JOIN.test(x.line)) ++tries;
+    else if (promotedTry === null && LOG_MARKS.promoted.test(x.line)) promotedTry = tries;
+  }
   const bytesAt = (t) => {
     let last = samples[0] ?? [0, 0];
     for (const s of samples) if (s[0] <= t) last = s;
@@ -42,7 +66,7 @@ export function joinMarks({ seen, samples, at, perf, kind }) {
   const marks = { ...at };
   for (const [name, re] of Object.entries(LOG_MARKS)) {
     const hit = logged.find((x) => re.test(x.line));
-    if (hit) marks[name] = place(Math.round(hit.s * 1000 + offset));
+    if (hit) marks[name] = place(navMs(hit));
   }
   const byKind = {};
   if (perf) {
@@ -54,7 +78,7 @@ export function joinMarks({ seen, samples, at, perf, kind }) {
     if (boot.length) marks.bootChunks = place(Math.round(Math.max(...boot.map((e) => e.end))));
     for (const e of entries) byKind[e.kind] = (byKind[e.kind] ?? 0) + (e.transfer ?? e.size);
   }
-  return { marks, byKind };
+  return { marks, byKind, tries, promotedTry };
 }
 
 // Why a visit whose page log so far is `text` ends: 'promoted' (its own game took over from the copy's stream), 'ownStart' (`cold`: its

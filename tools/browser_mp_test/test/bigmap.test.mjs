@@ -124,3 +124,49 @@ test('--fill: the load bots leave places for N1, C1 and F1, start the fight in t
   for (const bad of [-5, 2.5, Number.NaN])
     assert.match(plan(bad, { bigSeats: 20 }).error, /whole number/);
 });
+
+test('judgeJoin: a chromium-gpu view that draws in software (or names no renderer) fails, whatever happened next', async () => {
+  const { judgeJoin } = await import('../lib/bigmap.mjs');
+  const text = 'The world is on a big map that this game can\'t load yet (it needs the 128 MB version).';
+  const swift = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver)';
+  const phone = { browser: 'chromium-gpu', refused: text, refusedBy: 'phone', consoleErrors: { count: 0, first: [] } };
+  assert.deepEqual(judgeJoin('refused', { ...phone, renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max)' }, 'phone'), { ok: true, why: `refused (phone): ${text}` });
+  assert.deepEqual(judgeJoin('refused', { ...phone, renderer: swift }, 'phone'), { ok: false, why: `chromium-gpu drew in software (${swift})` });
+  assert.deepEqual(judgeJoin('refused', { ...phone, renderer: '' }, 'phone'), { ok: false, why: 'chromium-gpu drew in software (no renderer named)' });
+  assert.equal(judgeJoin('refused', { ...phone, browser: 'webkit', renderer: '' }, 'phone').ok, true);
+  // a run that failed before the page's renderer was read (server start, N1, the browser's launch) says why, not "software"
+  const early = { browser: 'chromium-gpu', error: 'N1 got no big-map fight', consoleErrors: { count: 0, first: [] } };
+  assert.deepEqual(judgeJoin('joined', early), { ok: false, why: 'N1 got no big-map fight' });
+});
+
+test('the phone views: Android runs in Playwright\'s Chromium on the graphics card (never the installed Chrome), and "android" must be refused for being a phone', async () => {
+  const { PHONE_VIEWS } = await import('../lib/bigmap.mjs');
+  const browserOf = (v) => v.args[v.args.indexOf('--browser') + 1];
+  const android = PHONE_VIEWS.filter((v) => v.name.startsWith('android'));
+  assert.deepEqual(android.map((v) => v.name), ['android', 'android-size', 'android-flag']);
+  for (const v of android) assert.equal(browserOf(v), 'chromium-gpu', v.name);
+  assert.ok(PHONE_VIEWS.every((v) => browserOf(v) !== 'chrome'));
+  const a = PHONE_VIEWS.find((v) => v.name === 'android');
+  assert.equal(a.expect, 'refused');
+  assert.equal(a.reason, 'phone');
+});
+
+// bigmap_join.mjs --site can serve another build than this checkout: the refusal it waits for must be worded by that site's own
+// messages.js (2026-12-24: a site whose wording differed made a refused phone view wait 300 s and fail as "drew no frame")
+test('worldRefusals reads the sentences from the messages.js it is given, so bigMapRefusal follows the site under test', async (t) => {
+  const { bigMapRefusal, worldRefusals } = await import('../lib/bigmap.mjs');
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'bigmap-msgs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ours = readFileSync(new URL('../../../web/messages.js', import.meta.url), 'utf8');
+  const theirs = ours.replaceAll('Big maps', 'Large maps').replaceAll('big map', 'large map');
+  assert.notEqual(theirs, ours);
+  writeFileSync(join(dir, 'messages.js'), theirs);
+  const other = worldRefusals(join(dir, 'messages.js'));
+  assert.ok(other.length > 0 && other.every((s) => !worldRefusals().includes(s)), 'the other wording gives other sentences');
+  const shown = `Global world\n${other[0]}\nName`;
+  assert.equal(bigMapRefusal(shown), null);
+  assert.equal(bigMapRefusal(shown, other), other[0]);
+});

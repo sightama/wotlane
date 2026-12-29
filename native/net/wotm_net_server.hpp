@@ -199,6 +199,11 @@ namespace wotm_net
         // HELLO thin=1 gets the copy's drawing (proto::ScenePart, the newest frame its connection can take) instead of the inputs, and
         // runs no game during the fight; the copy records it (WOTM_THIN_STREAM=1)
         bool thinStream = false;
+        // with thinStream: a thin client on a WebSocket gets a frame only while what its connection already carries is not late by more
+        // than thinPaceLateMs past that connection's base round trip (wotm_net_sendlag.hpp, from the pings after each frame): a slow link
+        // gets fewer frames instead of older ones, and its seals do not wait behind seconds of frames. ENet clients as before
+        bool thinPace = false;
+        int thinPaceLateMs = 80;
         int thinSpectators = 2;   // at most this many thin spectators per fight (each costs the server a frame of drawing a frame)
         // the server clock (docs/investigacoes/2026-12-06/server-clock): world fights with the server's copy run on the server's frames,
         // sealed at their deadlines with the inputs that came (wotm_net_clock.hpp); nobody waits for anybody. Members below

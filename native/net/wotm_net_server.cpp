@@ -3411,8 +3411,12 @@ namespace wotm_net
                     clockStats += c;
                 }
             }
+            std::string paceStats;   // --thin-pace: the base round trip its frames are judged against, and how late they are now
+            if (cfg_.thinPace && s.thin && s.peer.ws)
+                paceStats = " pace_base_ms=" + std::to_string(s.peer.ws->link->lagBaseUs() / 1000u) + " pace_late_ms=" +
+                            std::to_string(s.peer.ws->link->lateUs() / 1000u);
             diagEvent(l, "player=" + s.name + " slot=" + std::to_string(i) + " transport=" + (s.peer.ws ? "ws" : "enet") + " hz=" +
-                             std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats + clockStats);
+                             std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats + clockStats + paceStats);
         }
         if (Slot *copy = refereeOf(m); copy && copy->peer)   // how the copy keeps up (on another machine: its hop)
         {
@@ -4310,8 +4314,15 @@ namespace wotm_net
         const bool fresh = m.scene[w.sceneSeat] && (m.sceneFrame[0] == kNoFrame || m.sceneFrame[w.sceneSeat] + kSceneStale >= m.sceneFrame[0]);
         const uint8_t seat = fresh ? w.sceneSeat : 0;
         const uint32_t newest = m.sceneFrame[seat];
-        if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame))
+        // --thin-pace: only while the frames already on their way to it are not late (a slow link gets fewer frames, not older ones), and
+        // now and then only once they are all read, with a ping before the next (its base round trip, on an empty line: SendLag::next)
+        const bool paced = cfg_.thinPace && w.peer.ws;
+        const SendLag::Next next = paced ? w.peer.ws->link->nextFrame(static_cast<uint64_t>(cfg_.thinPaceLateMs) * 1000u) : SendLag::Next::Send;
+        if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame) &&
+            next != SendLag::Next::Hold)
         {
+            if (next == SendLag::Next::PingFirst)
+                w.peer.ws->link->pacePing(true);
             if (!w.scenePack || w.packSeat != seat)
                 w.scenePack = std::make_shared<scenezip::Packer>(), w.packSeat = seat;
             std::vector<uint8_t> packed;
@@ -4323,7 +4334,11 @@ namespace wotm_net
         // a part only once the connection took the one before: a WebSocket may hold LineSocket::kMaxQueued at most, and a frame can be
         // bigger
         while (w.scenePart < w.sceneOut.size() && caughtUp(w.peer))
+        {
             send(w.peer, proto::kControl, w.sceneOut[w.scenePart++], true);
+            if (paced && w.scenePart == w.sceneOut.size())   // its pong comes back once the other end has read the frame
+                w.peer.ws->link->pacePing();
+        }
     }
 
     Server::Slot *Server::refereeOf(Match &m) { return const_cast<Slot *>(std::as_const(*this).refereeOf(std::as_const(m))); }
