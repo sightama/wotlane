@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO, chromiumOptions, launchBrowsers, launchFirefox, loadPlaywright, startLagProxy, startLocal } from './lib/infra.mjs';
-import { browsersToLaunch, tabBrowsers } from './lib/tabs.mjs';
+import { REPO, chromiumOptions, launchBrowsers, launchFirefox, loadPlaywright, startLagProxy, startLocal, webglRenderer } from './lib/infra.mjs';
+import { browsersToLaunch, tabBrowsers, tabDrawsAsAsked } from './lib/tabs.mjs';
 import { Player, sleep } from './lib/player.mjs';
 import { formLobby, startMatch, waitAll, hasStart, stopped, MONSTER_IDS } from './lib/session.mjs';
 import { latencySummary } from './lib/latency.mjs';
@@ -21,7 +21,7 @@ const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
   --join-after S           with --world: the last tab joins S seconds after the fight starts (a drop-in joiner)
   --secs 90                seconds of play once every tab has started
   --press-ms 700           mean time between one tab's presses (each a 120 ms tap of Space, the cross button)
-  --browser chromium|chrome|brave  --firefox K (the last K tabs use Playwright's Firefox)  --headed  --unlock-frames
+  --browser chromium|chromium-gpu|chrome|brave  --firefox K (the last K tabs use Playwright's Firefox)  --headed  --unlock-frames
   --software-gl K          the K tabs before the Firefox ones open in a headless Playwright Chromium drawing with software GL (SwiftShader):
                            a slow device, well under 60 frames a second (local only)
   --site <dir>  --data <dir>  --server <file>   as in run.mjs (defaults: <repo>/runtime/web_dist, <repo>/runtime/web_data,
@@ -139,6 +139,7 @@ async function main() {
   const urlOf = [];   // each tab's page
   let far = [];      // live: the players behind a proxy link
   const players = [];
+  const renderers = {};   // each tab's WebGL renderer, as its page names it (summary.json)
   try {   // from the first proxy or browser on: whatever started is stopped in the finally, an error or not
     if (o.url) {
       // live: the site's world as deployed. A far player (--rtt above 0) reaches the site through its own proxy links, one to the direct
@@ -191,6 +192,12 @@ async function main() {
       const browser = farBrowsers[i] ?? { main: chromium, firefox, 'software-gl': softwareGl }[o.tabs[i]];
       players.push(await Player.open(browser, { name: o.url ? `P${i + 1}-${tag}` : `P${i + 1}`, index: i, monster: MONSTER_IDS[i], url: urlOf[i], env: { ...o.env, ...(o.playerEnv[i] ?? {}) },
         viewport: { width: 640, height: 900 }, gameViewport: { width: 640, height: 400 } }));
+      const p = players[players.length - 1];
+      renderers[p.name] = await webglRenderer(p.page);
+      console.log(`${p.name} (${o.tabs[i] === 'main' ? o.browser : o.tabs[i]}) draws with ${renderers[p.name] || 'no renderer named'}`);
+      // a chromium-gpu tab drawing in software would be a slow device and void what the run measures
+      if (!tabDrawsAsAsked(o.tabs[i], o.browser, renderers[p.name]))
+        throw new Error(`${p.name} (chromium-gpu) draws in software, not on the graphics card: ${renderers[p.name] || 'no renderer named'}`);
     }
     if (o.httpMbps > 0) await Promise.all(players.filter((p, i) => i < o.players - o.firefox).map((p) => throttle(p.page, o.httpMbps)));
     let code = 'WRLD';
@@ -265,7 +272,7 @@ async function main() {
   }
   const files = readdirSync(diagDir, { recursive: true }).map(String).filter((f) => f.endsWith('-match.log'));
   const text = files.map((f) => readFileSync(join(diagDir, f), 'utf8')).join('\n');
-  const summary = { options: o, ...latencySummary(text) };
+  const summary = { options: o, renderers, ...latencySummary(text) };
   // live, the world fight's file can name players of other runs (a fight goes on while they come and go): only this run's
   if (o.url) summary.players = Object.fromEntries(Object.entries(summary.players).filter(([name]) => name.endsWith(`-${tag}`)));
   writeFileSync(join(o.out, 'summary.json'), JSON.stringify(summary, null, 2));
