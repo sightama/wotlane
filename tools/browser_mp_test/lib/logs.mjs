@@ -91,16 +91,17 @@ export function seatKept({ lost, loadsAtJoin, loadsNow }) {
   return { kept: true, why: 'kept its seat' };
 }
 
-// whether the members of a drop-in run stayed in the fight to the end: [{name, log, loads}], `loads` the times the member's page loaded
-// (1: never again; -1: not read). {ok, lines}: one line per member; a member that left names the line of its log that says why (a stop,
-// or its seat sent back to the copy's stream, as dropInLost reads for the joiner)
+// whether the members of a drop-in run stayed in the fight to the end: [{name, log, loadsAtJoin, loadsNow}], the times the member's page
+// had loaded when it joined and at the end (-1: not read), counted from its join as seatKept does for the joiner: the live site's entry
+// page moves to b/<page id>/ before the join, which is a load too. {ok, lines}: one line per member; a member that left names the line
+// of its log that says why (a stop, or its seat sent back to the copy's stream, as dropInLost reads for the joiner)
 export function membersStayed(members) {
-  const verdicts = members.map(({ name, log, loads }) => {
+  const verdicts = members.map(({ name, log, loadsAtJoin, loadsNow }) => {
     if (!netStart(log)) return { ok: false, line: `${name} never started the fight` };
     const lost = dropInLost(log);
     if (lost !== null) return { ok: false, line: `${name} left the fight: ${lost}` };
-    if (loads < 0) return { ok: false, line: `${name}'s page loads could not be read` };
-    if (loads !== 1) return { ok: false, line: `${name}'s page loaded again during the fight` };
+    const { kept, why } = seatKept({ lost: null, loadsAtJoin, loadsNow });
+    if (!kept) return { ok: false, line: `${name}'s ${why.replace(/^its /, '')}` };
     return { ok: true, line: `${name} stayed in the fight` };
   });
   return { ok: verdicts.every((v) => v.ok), lines: verdicts.map((v) => v.line) };
