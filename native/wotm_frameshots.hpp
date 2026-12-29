@@ -23,9 +23,6 @@ public:
         }
     }
     bool any() const { return !frames_.empty(); }
-    // The fight frame a picture shows: the drawn scene's (its snapshot's g_frame, which can lag the game's live counter `live`), or the
-    // live counter while no scene is drawn
-    static uint32_t shownFrame(bool drawn, uint32_t drawnFrame, uint32_t live) { return drawn ? drawnFrame : live; }
     // The listed frame to capture now that the presented frame is `frame`: the next one not taken yet, once `frame` has reached it
     // (a frame the presentation skipped is taken at the next one it presents); kNone otherwise
     uint32_t take(uint32_t frame) {

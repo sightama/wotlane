@@ -5456,14 +5456,6 @@ TEST(frameshots_take_each_listed_frame_once)
     CHECK(twoLate.take(26) == 20);
 }
 
-// A picture is named by the fight frame of the scene the window drew, which can lag the game's live counter (the EE thread runs ahead
-// of the present); with no scene drawn yet, by the live counter
-TEST(frameshots_name_a_picture_by_the_frame_drawn)
-{
-    CHECK(wotm::FrameShots::shownFrame(true, 658, 660) == 658);
-    CHECK(wotm::FrameShots::shownFrame(false, 0, 660) == 660);
-}
-
 // A run of GPU mesh draws binds only what changes from one draw to the next: the program, vertex array and texture once, the MVP and
 // the palette when their values change (GL keeps a program's uniforms), the culling at the edges of the runs. After another GL user
 // (fresh) the bindings are made again, the uniforms are not.
