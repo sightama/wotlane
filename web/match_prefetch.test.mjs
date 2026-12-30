@@ -29,6 +29,11 @@ test('a match needs its stage, each monster\'s shared files and each member\'s c
   assert.deepEqual(matchChunkList(TABLE, '4', [{ monster: 99, skin: '' }]), [12, 13]);   // a monster the table lacks: nothing for it
 });
 
+test('a match\'s chunks come in the order its fight load first reads them (table.at), the ones never timed last', () => {
+  const timed = { ...TABLE, at: { 21: 5, 11: 10, 20: 120, 10: 1500 } };
+  assert.deepEqual(matchChunkList(timed, '1', [{ monster: 1, skin: '' }, { monster: 1, skin: '3' }]), [21, 11, 20, 10, 24]);
+});
+
 test('a match environment\'s WOTM_MATCH names the members and the stage', () => {
   assert.deepEqual(matchOfEnv('3:1,1,5,9'), { stage: '9', members: [{ monster: 3, skin: '1' }, { monster: 1, skin: '' }, { monster: 5, skin: '' }] });
   assert.equal(matchOfEnv(''), null);

@@ -76,6 +76,18 @@ class MatchChunksTest(unittest.TestCase):
         self.assertEqual(t['music'], {'1': [music, music + 1, music + 2]})
         self.assertEqual(t['stages']['1'], [CHUNK['LVL/CENTRAL.NGP'], music, music + 1, music + 2])   # the stage keeps its music too
 
+    def test_the_table_has_each_chunk_s_first_read_after_the_match_line(self):
+        def at(t, line):
+            return line.replace('5.00s', f'{t:.2f}s', 1)
+        monkey = fight(1, [1, 1], [])
+        monkey[2:2] = [at(4.0, read('MON/MONKEY0.NGP')), at(4.5, read('LVL/CENTRAL.NGP')), at(6.0, read('MON/MONKEY0.NGP'))]
+        lizard = fight(1, [3, 3], [])
+        lizard[2:2] = [at(3.98, read('LVL/CENTRAL.NGP')), at(5.0, read('MON/LIZARD0.NGP'))]
+        t = wmc.table([monkey, lizard], [monkey], FILES, GAME)
+        # ms after each log's "[match] 1:" line (3.88 s), the earliest of all logs; a read before that line or after the stage is on
+        # screen gives no time (METRO before it)
+        self.assertEqual(t['at'], {str(CHUNK['LVL/CENTRAL.NGP']): 100, str(CHUNK['MON/MONKEY0.NGP']): 120, str(CHUNK['MON/LIZARD0.NGP']): 1120})
+
     def test_the_table_lists_the_low_resolution_banks_of_fights_of_three_and_more(self):
         files = FILES + [(31 * SECTORS_PER_MIB - 1, 8192, 'SND/MANTS_LS.BNK'), (40 * SECTORS_PER_MIB, 4096, 'SND/APE_S.BNK'),
                          (45 * SECTORS_PER_MIB, 4096, 'SND/3MILE_LS.BNK')]

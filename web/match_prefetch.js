@@ -16,7 +16,8 @@ function costumesFor(members) {
   return members.map((m, i) => (asked[i] < 0 && m.skin ? null : given[i]));
 }
 
-// The chunks of game.iso a match on `stage` (a stage number, or a map id: no stage list) with `members` ({monster, skin}) loads, sorted.
+// The chunks of game.iso a match on `stage` (a stage number, or a map id: no stage list) with `members` ({monster, skin}) loads, in the
+// order the fight's load first reads them (table.at, ms after the match starts), then the ones it has no time for by number.
 // `music: false` leaves out the stage chunks only its music covers (table.music), which the game reads once the stage is on screen
 // A fight of 3 fighters or more loads the low resolution sound banks (table.many) in place of the 2-fighter ones (of exactly 3, but the
 // first fighter's: SoundManager::loadRTSoundBanks): a monster's chunks that only its 2-fighter bank covers (its `few`) are left out
@@ -34,7 +35,8 @@ function matchChunkList(table, stage, members, { music = true } = {}) {
     for (const c of m.all) if (!few.has(c)) out.add(c);
     for (const c of (costume === null ? [] : m.costumes[costume] ?? [])) out.add(c);
   });
-  return [...out].sort((a, b) => a - b);
+  const at = (c) => table.at?.[c] ?? Infinity;
+  return [...out].sort((a, b) => at(a) - at(b) || a - b);
 }
 
 // WOTM_MATCH ("<monster>[:<skin>],...,<stage>", web/lobby.js matchEnv) as {stage, members}; null when there is none

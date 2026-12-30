@@ -57,19 +57,38 @@ def fight_of(lines):
     raise ValueError('no "[match] 1: monster ..." line in the log')
 
 
-def fight_files(lines, files):
-    """The disc files the fight's load read: successful reads from the match line to the stage on screen."""
-    reading, read = False, set()
+def fight_reads(lines):
+    """The fight's load reads as (ms after the match line, first sector, last sector): successful reads from the match line to the
+    stage on screen. A log line starts with its time in seconds ('3.88s [match] 1: ...')."""
+    start, out = None, []
     for line in lines:
         if FIGHT.search(line):
-            reading = True
+            start = float(line.split('s ', 1)[0])
         elif LOADED in line:
             break
-        m = READ.search(line) if reading else None
+        m = READ.search(line) if start is not None else None
         if m and int(m.group(2)) > 0:
-            first, last = int(m.group(1)), int(m.group(1)) + int(m.group(2)) - 1
-            read.update(name for lsn, size, name in files if lsn <= last and first <= lsn + max(size - 1, 0) // SECTOR)
+            out.append((round((float(line.split('s ', 1)[0]) - start) * 1000), int(m.group(1)), int(m.group(1)) + int(m.group(2)) - 1))
+    return out
+
+
+def fight_files(lines, files):
+    """The disc files the fight's load read (fight_reads)."""
+    read = set()
+    for _, first, last in fight_reads(lines):
+        read.update(name for lsn, size, name in files if lsn <= last and first <= lsn + max(size - 1, 0) // SECTOR)
     return read
+
+
+def first_reads(logs):
+    """When each 1 MiB chunk is first read in the fights' loads: chunk (as a string) to ms after the match line, the earliest of
+    all `logs`. The page prefetches a match's chunks in this order."""
+    at = {}
+    for lines in logs:
+        for ms, first, last in fight_reads(lines):
+            for c in range(first * SECTOR // MIB, ((last + 1) * SECTOR - 1) // MIB + 1):
+                at[str(c)] = min(at.get(str(c), ms), ms)
+    return dict(sorted(at.items(), key=lambda kv: int(kv[0])))
 
 
 def chunks_of(names, files):
@@ -150,7 +169,7 @@ def table(monster_logs, stage_logs, files, code):
         if missing:
             raise ValueError(f'stage {stage}: no monster log for {missing}')
         stages[str(stage)] = chunks_of(fight_files(log, files) - set().union(*(owned[m] for m in players)), files)
-    return with_disc_lists({'stages': stages, 'monsters': monsters}, files, code)
+    return with_disc_lists({'stages': stages, 'monsters': monsters, 'at': first_reads(monster_logs + stage_logs)}, files, code)
 
 
 def with_disc_lists(t, files, code):

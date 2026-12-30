@@ -161,6 +161,12 @@ test('prefetch asks for the listed chunks in runs of neighbours, a few requests 
   assert.deepEqual(net.gets().map((c) => c.range).sort(), ['bytes=0-15', 'bytes=32-47', 'bytes=48-55', 'bytes=72-79'].sort());
 });
 
+test('prefetch asks for the chunks in the order given, joining only neighbours that follow each other in it', async () => {
+  const net = fakeNetwork();
+  await prefetch(net, 'data/game.iso', [5, 6, 1, 3, 2], { chunkBytes: CHUNK, maxRun: 2, concurrency: 1 });
+  assert.deepEqual(net.gets().map((c) => c.range), ['bytes=40-55', 'bytes=8-15', 'bytes=24-31', 'bytes=16-23']);
+});
+
 test('prefetch asks for nothing more once stop() says so', async () => {
   const net = fakeNetwork();
   let stopped = false;
