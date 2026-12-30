@@ -140,6 +140,7 @@ async function main() {
   const o = parseArgs(process.argv.slice(2));
   mkdirSync(o.out, { recursive: true });
   const diagDir = join(o.out, 'diag');
+  rmSync(diagDir, { recursive: true, force: true });   // a run in a folder used before reads only its own server's diagnostics
   const secret = join(o.out, 'copy.secret');
   writeFileSync(secret, randomBytes(16).toString('hex') + '\n');
   const build = JSON.parse(readFileSync(join(o.site, 'version.json'), 'utf8')).sim;
