@@ -379,6 +379,7 @@ struct Stage
     bool shallow = false;
     std::vector<uint32_t> wraps;           // the copies' GROUPs: child 0 is the original, the others its copies
     std::array<int64_t, 3> interBefore{};  // Interactives before the patch (load + 1, debris pickups, spare)
+    int64_t pickBefore = 0;                // pickups before the patch (pickups())
     int64_t interUsed = 0;
     uint32_t mgr = 0;                                    // the stage's ANIM_MGR root (animationSetGlobal reads its list after the hook)
     std::map<uint32_t, std::set<uint32_t>> id2Used;      // id1 -> id2 of the CHAR_INSTANCEs registered and cloned
@@ -1382,7 +1383,7 @@ struct Stage
     }
 
     // Interactives dbsTraverse registers below each node (once per descent path): at load and debris pickups at worst
-    struct Weight { int64_t load = 0, deb = 0; bool done = false; };
+    struct Weight { int64_t load = 0, deb = 0, pick = 0; bool done = false; };   // pick: pickups (one scene object each at load)
     std::vector<uint32_t> travKids(uint32_t n) const { return op(n) == ANIM_SCALE ? std::vector<uint32_t>{} : children(n); }
     struct Frame { uint32_t n; std::vector<uint32_t> ks; size_t i; uint32_t owner = 0; };   // owner: the nearest CHAR_INSTANCE above (spine)
     void weigh(uint32_t r, std::unordered_map<uint32_t, Weight> &memo) const
@@ -1406,10 +1407,11 @@ struct Stage
             }
             const uint32_t n = top.n, o = op(n);
             Weight w;
-            w.load = o == INTERACTIVE || (cbOp(o) && ident(n) >= kPickupLo && ident(n) < kPickupHi);
+            w.pick = cbOp(o) && ident(n) >= kPickupLo && ident(n) < kPickupHi;
+            w.load = o == INTERACTIVE || w.pick;
             w.deb = o == DESTRUCTIBLE ? debrisPickups(n) : 0;
             for (uint32_t c : top.ks)
-                if (const Weight &k = memo[c]; k.done) w.load += k.load, w.deb += k.deb;
+                if (const Weight &k = memo[c]; k.done) w.load += k.load, w.deb += k.deb, w.pick += k.pick;
             w.done = true;
             memo[n] = w;
             stack.pop_back();
@@ -1427,6 +1429,19 @@ struct Stage
                 load += memo[r].load, deb += memo[r].deb;
             }
         return {load, deb, kInteractiveSpare};
+    }
+    // The pickups the stage registers at load (LevelPickups::createPickup), each taking one of the game's scene objects (kCsPool)
+    int64_t pickups() const
+    {
+        std::unordered_map<uint32_t, Weight> memo;
+        int64_t pick = 0;
+        for (uint32_t r : roots)
+            if (op(r) != ANIM_MGR)
+            {
+                weigh(r, memo);
+                pick += memo[r].pick;
+            }
+        return pick;
     }
 
     // Below a SKEL_BONE (a skeleton: skin matrices by animMatrixPtr) the copy does not clone; a destructible in there is refused
@@ -2082,6 +2097,8 @@ struct Stage
                               "%lld spare)", (long long)(interBefore[0] + interBefore[1] + interBefore[2]), (long long)interCap,
                               (long long)(b[0] + b[1] + b[2]), (long long)b[0], (long long)b[1], (long long)b[2]));
             interUsed = b[0] + b[1] + b[2];   // the count by entry is an upper bound (a copy reached twice); the props start here
+            log.push_back(fmt("pickups: %lld before the patch, %lld after (each takes one of the game's %d scene objects at load)",
+                              (long long)pickBefore, (long long)pickups(), kCsPool));
         }
     }
 
@@ -3349,6 +3366,7 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     st.shallow = opt.shallow;
     st.interBefore = st.interactives();
     st.interUsed = st.interBefore[0] + st.interBefore[1] + st.interBefore[2];
+    st.pickBefore = st.pickups();
     try
     {
         st.apply(patch);
@@ -3385,6 +3403,7 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     r.pathLines = std::move(st.pathLines);
     r.wraps = st.wraps;
     r.hpNodes = st.hpNodes;
+    r.pickupsAdded = st.pickups() - st.pickBefore;
     r.arenaTop = st.arenaTop;
     // the rest of the top's 4 KB page: the rollback snapshot and the state hash take the arena by whole pages
     if (const uint32_t page = (r.arenaTop + 0xFFFu) & ~0xFFFu; r.arenaTop > st.ar.base && page > r.arenaTop)
@@ -3441,5 +3460,36 @@ bool stageInfo(const json::Value &patch, StageInfo &out, std::vector<std::string
             why.push_back("\"fogMaxVal\" is a whole number from 1 to 255");
     }
     return true;
+}
+
+int csFree(const uint8_t *ram, uint32_t ramMask, uint32_t head)
+{
+    auto rd = [&](uint32_t a) { uint32_t v; std::memcpy(&v, ram + (a & ramMask), 4); return v; };
+    int n = 0;
+    for (uint32_t node = rd(head + 4u) & ramMask; node != (head & ramMask) && n < kCsPool; node = rd(node + 4u) & ramMask)
+    {
+        if (node > ramMask - 8u || !rd(node))   // past the RAM, or a node whose cs is 0 (the head's)
+            break;
+        ++n;
+    }
+    return n;
+}
+
+std::string csRoomWarning(const std::string &stage, const std::string &mod, int free, int monsters, int without, int64_t pickupsAdded)
+{
+    if (free >= kCsFightReserve && without == 0)
+        return {};
+    const int need = kCsFightReserve - std::min(free, kCsFightReserve) + kCsPerMonster * without;
+    std::string text = stage + " (" + mod + "): this map uses too many of the game's " + std::to_string(kCsPool) + " scene objects. With its " +
+                       std::to_string(monsters) + " monsters " + std::to_string(free) + " are left for the fight, and a fight needs about " +
+                       std::to_string(kCsFightReserve) + " for debris, thrown cars, weapons and pickups";
+    if (without == 1)
+        text += "; 1 monster got none, so it is not drawn and nothing hits it";
+    else if (without > 1)
+        text += "; " + std::to_string(without) + " monsters got none, so they are not drawn and nothing hits them";
+    if (pickupsAdded > 0)
+        return text + ". The patch adds " + std::to_string(pickupsAdded) + " pickups (cars, tanks, crates...), one scene object each: remove about " +
+               std::to_string(need) + " of them.";
+    return text + ". The patch adds no pickup: remove about " + std::to_string(need) + " objects that move or break.";
 }
 }

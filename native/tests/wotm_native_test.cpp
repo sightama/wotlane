@@ -9012,6 +9012,46 @@ TEST(levelpatch_copy_and_hp)
     CHECK((p.r32(s.d1 + 4) & 0xFFFF) == 0 && (p.r32(s.d1 + 4) >> 16) == 400);   // class 0, 400 hit points
     CHECK(r.hpNodes.size() >= 3);
     CHECK(lpLogHas(r, "interactives: "));
+    CHECK(lpLogHas(r, "pickups: 0 before the patch, 0 after (each takes one of the game's 1024 scene objects at load)") && r.pickupsAdded == 0);
+}
+
+// CsPool's free scene objects: the inactive list's nodes (CsNode: cs@0, next@4, prev@8) from its head's next round to the head, whose
+// cs is 0; a broken list (a node out of RAM, a loop that never comes back) stops the count at kCsPool
+TEST(levelpatch_scene_objects_free)
+{
+    std::vector<uint8_t> ram(0x10000, 0);
+    const uint32_t head = 0x100, mask = 0xFFFF;
+    auto put = [&](uint32_t a, uint32_t v) { std::memcpy(ram.data() + a, &v, 4); };
+    put(head + 4, head);   // empty: the head points at itself
+    CHECK(lp::csFree(ram.data(), mask, head) == 0);
+    put(head + 4, 0x200), put(0x200, 0x9000), put(0x204, 0x210), put(0x210, 0x90B0), put(0x214, 0x220), put(0x220, 0x9160), put(0x224, head);
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    put(0x224, 0x200);   // a loop that never reaches the head
+    CHECK(lp::csFree(ram.data(), mask, head) == lp::kCsPool);
+    put(0x224, 0x12345678u);   // a node past the RAM, as the mask folds it, still counts once and then stops on its cs of 0
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+}
+
+// The warning for a map that leaves a fight too few of the game's scene objects: the words tools/lvl.py cs_room_warning prints
+TEST(levelpatch_scene_object_warning)
+{
+    const int reserve = lp::kCsFightReserve, per = lp::kCsPerMonster;
+    CHECK(lp::csRoomWarning("CENTRAL", "m", reserve, 16, 0, 0).empty());
+    CHECK(lp::csRoomWarning("CENTRAL", "m", reserve + 300, 30, 0, 600).empty());
+    CHECK(lp::csRoomWarning("CENTRAL", "bigmap_dense", 0, 30, 2, 682) ==
+          "CENTRAL (bigmap_dense): this map uses too many of the game's 1024 scene objects. With its 30 monsters 0 are left for the fight, "
+          "and a fight needs about " + std::to_string(reserve) + " for debris, thrown cars, weapons and pickups; 2 monsters got none, so "
+          "they are not drawn and nothing hits them. The patch adds 682 pickups (cars, tanks, crates...), one scene object each: remove "
+          "about " + std::to_string(reserve + 2 * per) + " of them.");
+    CHECK(lp::csRoomWarning("CENTRAL", "m", reserve, 30, 1, 5) ==
+          "CENTRAL (m): this map uses too many of the game's 1024 scene objects. With its 30 monsters " + std::to_string(reserve) +
+          " are left for the fight, and a fight needs about " + std::to_string(reserve) + " for debris, thrown cars, weapons and pickups; "
+          "1 monster got none, so it is not drawn and nothing hits it. The patch adds 5 pickups (cars, tanks, crates...), one scene "
+          "object each: remove about " + std::to_string(per) + " of them.");
+    CHECK(lp::csRoomWarning("VEGAS", "m", reserve - 10, 16, 0, 0) ==
+          "VEGAS (m): this map uses too many of the game's 1024 scene objects. With its 16 monsters " + std::to_string(reserve - 10) +
+          " are left for the fight, and a fight needs about " + std::to_string(reserve) + " for debris, thrown cars, weapons and "
+          "pickups. The patch adds no pickup: remove about 10 objects that move or break.");
 }
 
 // "grid" grows the collision grid into the arena and lists every path again; a grid that does not hold the disc's is refused

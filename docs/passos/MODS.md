@@ -408,6 +408,13 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   deleted object gives its slots back, so copies after it can take them. The log prints the table's use after the entries
   (`interactives: 348 of 1024 before the patch, 358 after (...)`) and, with props, the total that counts the destructible props too
   (`interactives: 926 of 1024 with the props (568 destructible props, one slot each)`).
+- Every pickup (car, tank, crate...) also takes one of the game's 1024 scene objects when the stage loads, the pool the monsters (7
+  each), the HUD and what a fight makes (debris, thrown cars, weapons) share. The log counts them (`pickups: 115 before the patch,
+  797 after (...)`). At the fight's first frame the game checks what is left, and when a fight would run short (fewer than
+  `kCsFightReserve` left, or a monster with none: it is not drawn and nothing hits it) it logs one `[levels]` line naming the map,
+  its monsters, what is left, what a fight needs and about how many pickups to remove. It only warns: the fight goes on.
+  `python tools/lvl.py patch` prints the same check as an `error:` line from an estimate (the stock stage's room with 16 monsters,
+  measured per stage, less each pickup added and 7 per monster past 16; 30 monsters for a big-map patch).
 - Objects that sit on a building (roof tanks, items on its sidewalk) are pickups of their own: move or delete them in the same patch.
 - Traffic and pedestrians follow their own paths, never the collision, so the patch cuts those paths around each collision box in its
   new place: a vehicle link whose lane crosses a box is removed both ways, and a pedestrian segment keeps its free parts. A box

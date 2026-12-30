@@ -37,6 +37,19 @@ constexpr Arena arenaFor(bool bigMap, uint32_t ramSize)
     return bigMap && ramSize >= kBigArenaEnd ? Arena{kBigArena, kBigArenaEnd} : Arena{kArena, kArenaEnd};
 }
 
+// The game's scene objects (CsPool::m_csPool): 1024 _cs shared by the stage's pickups, the monsters, the HUD, and what a fight
+// makes (debris, thrown cars, weapons, power-ups). An empty pool hands out none: a monster then is not drawn and nothing hits it.
+// tools/lvl.py has the same numbers (CS_POOL, CS_PER_MONSTER, CS_FIGHT_RESERVE) and the same warning (cs_room_warning).
+constexpr int kCsPool = 1024;
+constexpr int kCsPerMonster = 7;      // measured: 30 monsters of the ten species take 203 in a row
+constexpr int kCsFightReserve = 0;    // measured: the most a normal fight takes past its first frame, rounded up
+// The free scene objects: CsPool::m_inactiveList at `head` (CsNode: cs@0, next@4) walked from the head's next to the head, whose
+// cs is 0. Reads `ram` only, each address folded by `ramMask`; a broken list stops the count at kCsPool.
+int csFree(const uint8_t *ram, uint32_t ramMask, uint32_t head);
+// The warning for a map that leaves a fight too few scene objects, or "" while `free` (left at the fight's first frame) keeps
+// kCsFightReserve and every monster got one. `without`: monsters that got none; `pickupsAdded`: Result::pickupsAdded.
+std::string csRoomWarning(const std::string &stage, const std::string &mod, int free, int monsters, int without, int64_t pickupsAdded);
+
 // The traffic and pedestrian path nets (PathNet::fodder and ::ped) in guest RAM, which the patch cuts around each moved, turned or
 // copied collision box; 0 = no net
 struct Nets { uint32_t fodder = 0, ped = 0; };
@@ -85,6 +98,7 @@ struct Result
     std::string before, after;              // the collision check of the whole grid before and after the patch
     std::vector<uint32_t> wraps;            // the GROUPs the copies made: child 0 is the original, the others its copies
     std::vector<uint32_t> hpNodes;          // the DESTRUCTIBLEs "hp" set
+    int64_t pickupsAdded = 0;               // pickups after the patch less before (each one scene object at load, kCsPool)
     std::vector<OwnTex> ownTex;             // own textures placed by "props" (for wotmPropTexture)
     uint32_t arena = kArena;                // the arena this load used (arenaFor)
     uint32_t arenaTop = kArena;             // the arena's first free byte

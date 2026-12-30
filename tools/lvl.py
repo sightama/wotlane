@@ -885,6 +885,16 @@ HP_MIN_DAMAGE = 5               # the minimum damage of hit point classes 2 to 6
 INTERACTIVES = 1024            # Interactives::s_dbInteractive, unchecked
 INTERACTIVES_BIG = 2048         # the moved table behind the big-map gate (wotm_bigmap.hpp kInteractiveSlots)
 INTERACTIVE_SPARE = 32          # monsters, helicopters, bugs: what the budget keeps free besides slot 0
+# The game's scene objects (CsPool::m_csPool): 1024 _cs shared by the stage's pickups, the monsters, the HUD, and what a fight
+# makes (debris, thrown cars, weapons, power-ups). An empty pool hands out none: a monster then is not drawn and nothing hits it.
+# wotm_levelpatch.hpp has the same numbers (kCsPool, kCsPerMonster, kCsFightReserve) and the same warning.
+CS_POOL = 1024
+CS_PER_MONSTER = 7              # measured: 30 monsters of the ten species take 203 in a row
+CS_FIGHT_RESERVE = 0            # measured: the most a normal fight takes past its first frame, rounded up
+FIGHT_STAGES = ("CENTRAL", "VEGAS", "CANYON2", "METRO", "AIRPORT", "3-MILE", "SANFRAN", "ISLAND", "TOKYO", "UFO", "CAPITOL",
+                "CANYON1", "MINISF", "VOLCANO", "TOKYODM")
+# measured: the scene objects free at the first frame of a stock fight with 16 monsters (4 players), per stage
+STAGE_CS_FREE = {}
 SCALE_MIN, SCALE_MAX = 0.1, 8.0     # the entry's "scale" range
 # nodes a collision path may not cross below a scaled handle: hdTraversePath rebuilds its matrix from TRANSLATE/ROTATE/ANIM_XFORM and
 # knows no SCALE, so the part's offset would stay unscaled in the collision while the drawing scales it
@@ -976,6 +986,24 @@ def debris_pickups(img, d):
     return n
 
 
+def cs_room_warning(stage, mod, free, monsters, without, pickups_added):
+    """The warning for a map that leaves a fight too few scene objects (CS_POOL), or None while `free` (left at the fight's first
+    frame) keeps CS_FIGHT_RESERVE and every monster got one. `without`: monsters that got none. The game logs the same words
+    (wotm::levelpatch::csRoomWarning)."""
+    if free >= CS_FIGHT_RESERVE and without == 0:
+        return None
+    need = CS_FIGHT_RESERVE - min(free, CS_FIGHT_RESERVE) + CS_PER_MONSTER * without
+    text = ("%s (%s): this map uses too many of the game's %d scene objects. With its %d monsters %d are left for the fight, and a "
+            "fight needs about %d for debris, thrown cars, weapons and pickups" % (stage, mod, CS_POOL, monsters, free, CS_FIGHT_RESERVE))
+    if without:
+        text += ("; 1 monster got none, so it is not drawn and nothing hits it" if without == 1 else
+                 "; %d monsters got none, so they are not drawn and nothing hits them" % without)
+    if pickups_added > 0:
+        return text + (". The patch adds %d pickups (cars, tanks, crates...), one scene object each: remove about %d of them."
+                       % (pickups_added, need))
+    return text + ". The patch adds no pickup: remove about %d objects that move or break." % need
+
+
 def _number(x):
     """What the hook's json isInt() takes: a number or a bool."""
     return isinstance(x, (int, float))
@@ -1058,6 +1086,7 @@ class LevelPatch:
         self.anim_added = []
         self.interactives_before = self.interactives()
         self.interactives_used = sum(self.interactives_before)
+        self.pickups_before = self.pickups()
 
     # --- memory
     def w32(self, a, v):
@@ -1539,7 +1568,7 @@ class LevelPatch:
         return [] if self.op(n) == 38 else children(self.img, n)      # dbsTraverse does not go below ANIM_SCALE
 
     def weights(self, roots):
-        """node -> (Interactives taken at load, debris pickups at most) by what dbsTraverse visits under it, once per way down."""
+        """node -> (Interactives taken at load, debris pickups at most, pickups) by what dbsTraverse visits under it, once per way down."""
         img, st, memo = self.img, self.st, {}
         for r in roots:
             if r in memo:
@@ -1557,12 +1586,13 @@ class LevelPatch:
                     continue
                 stack.pop()
                 o = self.op(n)
-                load = 1 if o == 39 or (o in CB_OPS and PICKUP_IDS[0] <= st.ident(n) < PICKUP_IDS[1]) else 0
+                pick = 1 if o in CB_OPS and PICKUP_IDS[0] <= st.ident(n) < PICKUP_IDS[1] else 0
+                load = 1 if o == 39 or pick else 0
                 deb = debris_pickups(img, n) if o == 31 else 0
                 for c in ks:
                     if memo[c]:
-                        load, deb = load + memo[c][0], deb + memo[c][1]
-                memo[n] = (load, deb)
+                        load, deb, pick = load + memo[c][0], deb + memo[c][1], pick + memo[c][2]
+                memo[n] = (load, deb, pick)
         return memo
 
     def interactives(self):
@@ -1570,6 +1600,17 @@ class LevelPatch:
         roots = [r for r in self.st.roots if self.op(r) != 7]
         w = self.weights(roots)
         return 1 + sum(w[r][0] for r in roots), sum(w[r][1] for r in roots), INTERACTIVE_SPARE
+
+    def pickups(self):
+        """The pickups the stage registers at load (LevelPickups::createPickup), each taking one of the game's scene objects."""
+        roots = [r for r in self.st.roots if self.op(r) != 7]
+        w = self.weights(roots)
+        return sum(w[r][2] for r in roots)
+
+    def cs_free_estimate(self, monsters):
+        """The scene objects a fight of `monsters` has left at its first frame on this image: the stock stage's room with 16
+        monsters (STAGE_CS_FREE), less each pickup the patch added and CS_PER_MONSTER for each monster past 16."""
+        return STAGE_CS_FREE[self.st.name] - (self.pickups() - self.pickups_before) - CS_PER_MONSTER * (monsters - 16)
 
     def mutable(self, n):
         """A node that keeps state per object: emitter (isActivated, cached matrix), SWITCH (whichChild), INTERACTIVE_STATE,
@@ -2307,6 +2348,8 @@ class LevelPatch:
             self.log.append("interactives: %d of %d before the patch, %d after (%d taken at load, %d debris pickups at most, "
                             "%d spare)" % (sum(a), self.interactives_cap, sum(b), b[0], b[1], b[2]))
             self.interactives_used = sum(b)     # the count by entry is an upper bound (a copy reached twice); the props start here
+            self.log.append("pickups: %d before the patch, %d after (each takes one of the game's %d scene objects at load)" % (
+                self.pickups_before, self.pickups(), CS_POOL))
 
     MAX_PROP_CHAINS = 1024
 
@@ -3298,7 +3341,17 @@ def cmd_patch(disc, name, path, shallow=False, mod_dir=None):
     lines, copies_ok = lp.check_copies()
     for line in lines:
         print("  " + line)
-    return 0 if ok and copies_ok else 1
+    room_ok = True
+    if st.name in STAGE_CS_FREE:        # the game's scene objects left for the biggest fight the patch can see (30 on a big map)
+        monsters = 30 if patch.get("bigMap") is True else 16
+        mod = os.path.basename(os.path.normpath(mod_dir or os.path.dirname(os.path.dirname(os.path.abspath(path)))))
+        est = lp.cs_free_estimate(monsters)
+        without = min(monsters, (-est + CS_PER_MONSTER - 1) // CS_PER_MONSTER) if est < 0 else 0   # the last monsters get none
+        warning = cs_room_warning(st.name, mod, max(est, 0), monsters, without, lp.pickups() - lp.pickups_before)
+        if warning:
+            print("error: " + warning)
+            room_ok = False
+    return 0 if ok and copies_ok and room_ok else 1
 
 
 def cmd_peds(disc, name):
