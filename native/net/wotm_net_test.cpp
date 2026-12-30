@@ -13511,6 +13511,126 @@ namespace
         CHECK(starts == 2u);
     }
 
+    // the lobby pings nobody during a fight, so its last pong is as old as the fight: at the city change, the page still loading the
+    // next stage's game is heard from that moment on, not taken out for the fight's silence before any ping could be answered
+    TEST(lone_member_at_a_city_change_is_waited_for_past_the_ping_limit)
+    {
+        const fs::path dir = tempDir("lonejoincity");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.loneJoinMs = 30000;
+        cfg.lobbySilenceMs = 2500;
+        cfg.worldRotateMs = 5000;
+        cfg.worldVoteMs = 0;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // the wait pings the page, which answers
+        auto ana = page.play(cfg);
+        CHECK(waitFor([&] { return ana->frame > 1; }, 10000));
+        CHECK(waitFor([&] { return ana->client.status() != MatchClient::Status::Running; }, cfg.worldRotateMs + 8000));
+        const auto matchStarts = [&] {
+            const std::string diag = readDiagDir(dir / "diag");
+            size_t n = 0;
+            for (size_t at = diag.find("event=match_start"); at != std::string::npos; at = diag.find("event=match_start", at + 1))
+                ++n;
+            return n;
+        };
+        CHECK(waitFor([&] { return matchStarts() == 2u; }, cfg.worldStartWaitMs + 8000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(3 * cfg.joinTimeoutMs));
+        CHECK(!leftTheMatch(dir, "Ana"));
+    }
+
+    // a second human who comes after joinTimeoutMs still gives the member downloading clockStartTimeoutMs from its arrival
+    TEST(second_human_after_the_join_limit_gives_the_downloading_member_its_start_limit)
+    {
+        const fs::path dir = tempDir("lonejoinlate2nd");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.clockStartTimeoutMs = 3000;
+        cfg.loneJoinMs = 30000;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3 * cfg.joinTimeoutMs));
+        LineSocket b;
+        const auto arrived = std::chrono::steady_clock::now();
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockStartTimeoutMs / 2));
+        CHECK(!leftTheMatch(dir, "Ana"));
+        CHECK(waitFor([&] { return leftTheMatch(dir, "Ana"); }, cfg.clockStartTimeoutMs + 3000));
+        CHECK(std::chrono::steady_clock::now() - arrived >= std::chrono::milliseconds(cfg.clockStartTimeoutMs - 500));
+    }
+
+    // a second human who came and went leaves no countdown behind: the next one gives the member downloading its whole start limit
+    TEST(second_human_who_left_leaves_no_countdown_for_the_next_one)
+    {
+        const fs::path dir = tempDir("lonejoin2ndgone");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.joinTimeoutMs = 30000;
+        cfg.clockStartTimeoutMs = 2000;
+        cfg.loneJoinMs = 30000;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        {
+            LineSocket b;
+            CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }   // Bia closes her link: she left the world
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockStartTimeoutMs + 1000));
+        CHECK(!leftTheMatch(dir, "Ana"));
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cid", 10) == "JOINED WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockStartTimeoutMs / 2));
+        CHECK(!leftTheMatch(dir, "Ana"));
+    }
+
+    // the world's time does not run while its only human downloads: with the live rotation and vote (180 s and 45 s, scaled), a
+    // download longer than the rotation neither rotates the world nor opens the vote, and the fight then has its whole time
+    TEST(lone_member_downloading_longer_than_the_rotation_keeps_its_city)
+    {
+        const fs::path dir = tempDir("lonejoinlongdl");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.loneJoinMs = 30000;
+        cfg.worldRotateMs = 6000;
+        cfg.worldVoteMs = 1500;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.worldRotateMs + 2000));
+        CHECK(!leftTheMatch(dir, "Ana"));
+        CHECK(readDiagDir(dir / "diag").find("event=world_rotate") == std::string::npos);
+        auto ana = page.play(cfg);
+        CHECK(waitFor([&] { return ana->frame > 1; }, 10000));
+        const auto drawn = std::chrono::steady_clock::now();
+        CHECK(waitFor([&] { return ana->client.status() != MatchClient::Status::Running; }, cfg.worldRotateMs + 8000));
+        CHECK(std::chrono::steady_clock::now() - drawn >= std::chrono::milliseconds(cfg.worldRotateMs - 1000));
+    }
+
+    // a second human whose game connects to its drop-in seat before the fight starts is still the second human: it waits
+    // clockStartTimeoutMs for the first one's download, not joinTimeoutMs
+    TEST(second_human_connected_before_the_start_does_not_wait_for_a_lone_member_still_downloading)
+    {
+        const fs::path dir = tempDir("lonejoin2ndconn");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.joinTimeoutMs = 20000;
+        cfg.clockStartTimeoutMs = 2000;
+        cfg.loneJoinMs = 30000;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        LineSocket b;
+        const auto arrived = std::chrono::steady_clock::now();
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        std::map<std::string, std::string> match = worldMatch(b, RunDeadline(10000));
+        CHECK(matchField(match, "join") == "1");
+        Member mm;
+        mm.match = match;
+        ClientConfig c = clientFor(cfg.port, mm);
+        c.bots = p::seatList(matchField(match, "bots"), 8);
+        MatchClient early;
+        std::string err;
+        CHECK(early.start(c, err));
+        CHECK(waitFor([&] { return leftTheMatch(dir, "Ana"); }, cfg.clockStartTimeoutMs + 2000));
+        CHECK(std::chrono::steady_clock::now() - arrived < std::chrono::milliseconds(cfg.joinTimeoutMs / 2));
+    }
+
 #ifndef _WIN32
     // nobody plays while the only human downloads: the copy VM is not woken for it
     TEST(lone_member_still_downloading_wakes_no_copy)
