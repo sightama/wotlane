@@ -10,13 +10,13 @@ import { Player, sleep } from './lib/player.mjs';
 const USAGE = `usage: node tools/browser_mp_test/lone_world.mjs --site <web_dist> --data <web_data> [options]
   A local wotm_server with the live world's flags (LIVE_FLAGS) whose copy host never connects (--copy-listen on a port nobody dials:
   every fight's copy fails no-host, as on live while the copy VM sleeps), and one headless muted page that joins the world alone. First
-  an unthrottled visit in the same browser profile to a second local server whose world plays --warm-stage: the page, its wasm, boot
+  an unthrottled visit in the same browser profile to a second local server whose world plays --warm-stages: the page, its wasm, boot
   files and that stage's disc chunks are cached, the test stages' are not (a returning visitor whose game is there, as on the phone).
   Then the throttled visit to the test server; the page joins again whenever the join button comes back, as a player would.
   --server <file>     the wotm_server to test (default native/net/build/wotm_server)
   --secs 240          how long the page plays once it joined
   --rotate 180        the world's rotation (--world-rotate, seconds): a city change within --secs
-  --stages 11,4       the test world's cities (--world-stages); --warm-stage 1 the warm visit's city, not among them
+  --stages 11,4       the test world's cities (--world-stages); --warm-stages 1,2 the warm visit's cities (two at least), none among them
   --expect stay       stay: pass when never taken out, with a city change and in a fight at the end; out: pass when taken out both
                       for no_first_frame and for behind_clock (the server before the lone-player rule); with --cold, join-out: pass
                       when its seat went before its game connected, join-in: pass when its game reached the fight
@@ -32,7 +32,7 @@ the arm passed (--expect).`;
 
 function parseArgs(argv) {
   const o = { site: '', data: '', server: join(REPO, 'native/net/build/wotm_server'), secs: 240, rotate: 180, rtt: 245, httpMbps: 1.4, spin: 0,
-    stages: '11,4', warmStage: 1, expect: 'stay', cold: false, browser: 'chromium', out: join(REPO, 'runtime/lone_world', new Date().toISOString().replace(/[:.]/g, '-')) };
+    stages: '11,4', warmStages: '1,2', expect: 'stay', cold: false, browser: 'chromium', out: join(REPO, 'runtime/lone_world', new Date().toISOString().replace(/[:.]/g, '-')) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], v = () => { if (i + 1 >= argv.length) { console.error(`${a} needs a value\n${USAGE}`); process.exit(2); } return argv[++i]; };
     if (a === '--site') o.site = v();
@@ -44,7 +44,7 @@ function parseArgs(argv) {
     else if (a === '--http-mbps') o.httpMbps = Number(v());
     else if (a === '--spin') o.spin = Number(v());
     else if (a === '--stages') o.stages = v();
-    else if (a === '--warm-stage') o.warmStage = Number(v());
+    else if (a === '--warm-stages') o.warmStages = v();
     else if (a === '--expect') o.expect = v();
     else if (a === '--cold') o.cold = true;
     else if (a === '--browser') o.browser = v();
@@ -56,7 +56,7 @@ function parseArgs(argv) {
   if (!['chromium', 'chromium-gpu'].includes(o.browser)) { console.error('--browser: chromium or chromium-gpu'); process.exit(2); }
   if (!['stay', 'out', 'join-out', 'join-in'].includes(o.expect)) { console.error('--expect: stay, out, join-out or join-in'); process.exit(2); }
   if (o.expect.startsWith('join-') !== o.cold) { console.error('--expect join-out and join-in go with --cold, stay and out without it'); process.exit(2); }
-  if (o.stages.split(',').map(Number).includes(o.warmStage)) { console.error('--warm-stage must not be one of --stages'); process.exit(2); }
+  if (o.warmStages.split(',').some((s) => o.stages.split(',').includes(s))) { console.error('--warm-stages must share no city with --stages'); process.exit(2); }
   return o;
 }
 
@@ -126,11 +126,14 @@ async function main() {
   // the warm visit's server: same page origin (the web server above), so the same caches
   const warmWs = await freePort();
   const warmLog = join(o.out, 'warm_server.log');
-  const warm = spawn(o.server, ['--port', String(await freePort()), '--ws-port', String(warmWs), ...(await worldArgs(String(o.warmStage)))],
+  const warm = spawn(o.server, ['--port', String(await freePort()), '--ws-port', String(warmWs), ...(await worldArgs(o.warmStages))],
     { stdio: ['ignore', 'pipe', 'pipe'] });
   let warmText = '';
   warm.stdout.on('data', (d) => { warmText += d; });
   warm.stderr.on('data', (d) => { warmText += d; });
+  // a server that refuses its flags exits at once: say so with its own words, not a page that waits for a join button
+  for (const until = Date.now() + 10000; !/WebSocket \(browser\) lobby/.test(warmText); await sleep(100))
+    if (warm.exitCode !== null || Date.now() > until) throw new Error(`the warm visit's server did not start:\n${warmText}`);
   const proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: o.rtt, jitter: 0 }], spikes: [], losses: [], uplinks: [], logPath: join(o.out, 'proxy.log') });
   const pw = await loadPlaywright();
   const browser = await pw.chromium.launch(chromiumOptions({ browser: o.browser }));
@@ -149,7 +152,7 @@ async function main() {
       if (!/Lone reached the match/.test(warmText)) throw new Error('the warm visit never reached its fight (warm_server.log)');
       await sleep(15000);
       warmChunks = await cachedDiscChunks(p.page);
-      console.log(`warm visit: stage ${o.warmStage}, ${warmChunks} disc chunk(s) cached`);
+      console.log(`warm visit: stages ${o.warmStages}, ${warmChunks} disc chunk(s) cached`);
       await p.page.goto('about:blank');
       warm.kill('SIGTERM');
       writeFileSync(warmLog, warmText);
@@ -205,7 +208,8 @@ async function main() {
     console.log(`arm ${o.expect}: ${passed ? 'passed' : 'FAILED'}`);
     code = passed ? 0 : 1;
   } finally {
-    if (warm.exitCode === null) { warm.kill('SIGTERM'); writeFileSync(warmLog, warmText); }
+    if (warm.exitCode === null) warm.kill('SIGTERM');
+    writeFileSync(warmLog, warmText);
     await browser.close().catch(() => {});
     proxy.stop?.();
     await target.stop();
