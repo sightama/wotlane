@@ -399,7 +399,7 @@ if [ "$join_after" -gt 0 ]; then
             check "Cy's held music loaded after its promotion ($why)" "$(before_if '^\[dropin\] stream-first: promoted at frame [0-9]+' "^\\[dropin\\] stream-first: the stage's music loads now \\($why, [1-9][0-9]* held load\\(s\\)\\)$" "$out/Cy.err.log")"
             check "Cy's held music loaded paced" "$(yes_if '^\[snd\] stream at LSN [0-9]+: [0-9]+ KiB in [0-9]+ ms \(paced\)$' "$out/Cy.err.log")"
             if [ -n "$kill_copy_at" ]; then   # the new copy's state from the members, Cy among them: its state is theirs
-                check "Cy (its music held until promotion) sent the new copy the fight's state" "$(yes_if "lobby [A-Z0-9-]+: ([A-Za-z]+,)*Cy(,[A-Za-z]+)* sends? the fight's state at frame" "$out/server.log")"
+                check "Cy (its music held while it caught up) sent the new copy the fight's state" "$(yes_if "lobby [A-Z0-9-]+: ([A-Za-z]+,)*Cy(,[A-Za-z]+)* sends? the fight's state at frame" "$out/server.log")"
                 check "the donors' states were alike" "$(yes_if "the fight's state at frame [0-9]+ arrived \\(.*(2 of 2|3 of 3) donor\\(s\\) alike\\)" "$out/server.log")"
             fi
             check "the server promoted Cy" "$(yes_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
@@ -477,7 +477,7 @@ if [ -n "$stream_first" ] && [ -z "$stay_thin" ] && [ -f "$out/cy.hash" ] && [ -
     diff=$(python3 "$REPO/tools/statediff.py" "$out/cy.hash" "$out/ana.hash" --by-frame "${after:--1}" || true)
     echo "$diff"
     case $diff in "identical for 0 frames"*) d=1 ;; identical*) d=0 ;; *) d=1 ;; esac
-    check "cy (its music held until promotion) and ana: the same state on every frame both ran" $d
+    check "cy (its music held while it caught up) and ana: the same state on every frame both ran" $d
 fi
 echo "== the members leave: the match ends and the copy with it"
 for p in $ana_pid $bia_pid $cy_pid; do kill "$p" 2>/dev/null || true; done
