@@ -883,14 +883,15 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   first frame is taken out `clockStartTimeoutMs`, 20 s, after the start ("your game did not start the fight in time",
   `event=dropped reason=no_first_frame`). From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
-- **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching; the server's copy is
-  nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
+- **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching, no member waiting out a
+  big-map fight; the server's copy is nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
   while its page lives, up to `loneLoadMs`, 5 minutes, from the start or from the moment it is alone again (a phone on a slow line loads a whole city that long); a game
   whose lobby link has no pings has its match connection as its sign of life. No frame is sealed before
   the member's proposal for it: it never falls behind, the fight runs at its pace, and after a stall the frames go on at the fight's
   pace from then (the deadlines move by the wait, so nothing comes in a burst). Nobody is taken out for being behind; a game that sends
   nothing for `loneGoneMs`, 60 s (a hidden tab, a frozen page), is ("your game stopped", `event=dropped reason=lone_gone`). A second
-  human (a joiner's seat, a watcher) ends it: the frames keep the fight's pace from then, the formerly lone member gets its grace from
+  human (a joiner's seat, a watcher, a 64 MB member waiting out a big-map fight: a world standing still holds its next fight back)
+  ends it: the frames keep the fight's pace from then, the formerly lone member gets its grace from
   then and is judged as every member is, the copy VM is asked for at once (`copyWanted`), and a member behind with no copy to stream
   it is taken out no sooner than `copyChanceMs`, 40 s, after the arrival (a wake takes 17 to 19 s). A member still loading then gets
   `clockStartTimeoutMs` from the arrival. When the joiner leaves, the clock waits for the member again; both ways, as often as it
