@@ -682,13 +682,18 @@ public:
     // The native layer calls it when a stage is first drawn: music that started before then (the stage's own) loads now, whatever its delay
     void stageOnScreen() { stageSeq_.fetch_add(1); loadCv_.notify_all(); }
     // While held, music (kMusicBytes or more) loads only for waitStreams: a joiner that watches the stream first keeps the line for it. Only
-    // the samples wait; the stream plays on, silent, in step with everyone's. Returns how many music loads wait in the queue
+    // the samples wait; the stream plays on, silent, in step with everyone's. Released, the music that waited loads paced (loaderMain), so
+    // it does not fill the line again at once. Returns how many music loads wait in the queue
     size_t holdMusic(bool on) {
         size_t held = 0;
         {
             std::lock_guard<std::mutex> lk(loadM_);
             musicHeld_ = on;
-            held = size_t(std::count_if(loadQueue_.begin(), loadQueue_.end(), [](const std::shared_ptr<StreamLoad> &s) { return s->music; }));
+            for (const auto &s : loadQueue_)
+                if (s->music) {
+                    ++held;
+                    if (!on) s->paced = true;
+                }
         }
         loadCv_.notify_all();
         return held;
@@ -916,6 +921,11 @@ private:
         std::chrono::steady_clock::time_point notBefore{};   // music, not frame locked: the time from which it loads whatever happens
         u32 stageSeq = 0;     // music: it loads once the stage on screen count (stageOnScreen) has reached this, 0: no such wait
         bool music = false;   // kMusicBytes or more: holdMusic holds it
+        bool paced = false;   // held music, released: loads a run at a time, each download followed by a pause as long (loaderMain)
+        std::chrono::steady_clock::time_point resumeAt{};   // paced: the end of its pause, before which other loads go first
+        u32 nextSector = 0;   // where its fill goes on (0: not begun)
+        size_t doneBytes = 0; // bytes of the data region dealt so far
+        std::chrono::steady_clock::time_point begunAt{};
     };
     static constexpr size_t kStreamLoads = 4;
     // Music (a stream of 2 MB or more) on the page build is read once the stage is on screen: its downloads would otherwise be in the line
@@ -1438,9 +1448,11 @@ private:
                 std::unique_lock<std::mutex> lk(loadM_);
                 for (;;) {   // the first stream that may load now: music waits for frames, a voice behind it does not
                     if (loadStop_) return;
+                    const auto now = std::chrono::steady_clock::now();
                     const auto ready = std::find_if(loadQueue_.begin(), loadQueue_.end(), [&](const std::shared_ptr<StreamLoad> &s) {
                         if (loadNow_) return true;
                         if (s->music && musicHeld_) return false;
+                        if (s->nextSector) return now >= s->resumeAt;   // a paced load under way: its pause, then it goes on
                         return (s->stageSeq && stageSeq_.load() >= s->stageSeq) || (s->startFrame ? framesRun_.load(std::memory_order_relaxed) >= s->startFrame : std::chrono::steady_clock::now() >= s->notBefore);
                     });
                     if (ready != loadQueue_.end()) { l = *ready; loadQueue_.erase(ready); break; }
@@ -1449,27 +1461,38 @@ private:
                 }
                 loadBusy_ = true;
             }
-            fillStream(*l);
-            l->done.store(true);
+            const bool oneRun = l->paced && !loadNow_;
+            const auto runFrom = std::chrono::steady_clock::now();
+            const bool finished = fillStream(*l, oneRun);
+            if (finished) l->done.store(true);
             {
                 std::lock_guard<std::mutex> lk(loadM_);
                 loadBusy_ = false;
+                if (!finished) {   // as long again off the line after a download; a run that came at once (cached) goes on at once
+                    const auto runEnd = std::chrono::steady_clock::now();
+                    l->resumeAt = runEnd - runFrom >= std::chrono::milliseconds(kAtOnceMs) ? runEnd + (runEnd - runFrom) : runEnd;
+                    loadQueue_.push_front(l);
+                }
             }
             loadCv_.notify_all();
         }
     }
-    static void fillStream(StreamLoad &l) {
+    // Reads the rest of the stream's samples, or only its next run with `oneRun`; true once all are in (or a read failed: the rest stays
+    // silent)
+    static bool fillStream(StreamLoad &l, bool oneRun = false) {
         // the data region ends with the last channel's last piece: each channel's piece of the last turn is padded to a whole turn
         const size_t pair = size_t(l.inter) * l.nch, turns = (size_t(l.perCh) + l.inter - 1) / l.inter;
         const size_t total = (turns - 1) * pair + size_t(l.nch - 1) * l.inter + (size_t(l.perCh) - (turns - 1) * l.inter);
         const u32 firstSector = l.start / 2048, skip = l.start % 2048;
         const u32 sectors = u32((size_t(l.start) + total + 2047) / 2048);
         std::vector<u8> buf(size_t(kLoadRunSectors) * 2048);
-        size_t done = 0;   // bytes of the data region dealt so far
-        const auto t0 = std::chrono::steady_clock::now();
-        for (u32 s = firstSector; s < sectors && done < total; ) {
+        size_t done = l.doneBytes;   // bytes of the data region dealt so far
+        if (!l.nextSector) l.begunAt = std::chrono::steady_clock::now();
+        u32 s = l.nextSector ? l.nextSector : firstSector;
+        bool failed = false;
+        for (unsigned runs = 0; s < sectors && done < total && !(oneRun && runs == 1); ++runs) {
             const u32 n = std::min<u32>(kLoadRunSectors, sectors - s);
-            if (!l.read || !l.read(l.lsn + s, n, buf.data())) { log("[snd] stream at LSN %u: read failed at sector %u, the rest is silent\n", l.lsn, s); break; }
+            if (!l.read || !l.read(l.lsn + s, n, buf.data())) { log("[snd] stream at LSN %u: read failed at sector %u, the rest is silent\n", l.lsn, s); failed = true; break; }
             const size_t from = s == firstSector ? skip : 0;
             size_t take = std::min<size_t>(size_t(n) * 2048 - from, total - done);
             const u8 *src = buf.data() + from;
@@ -1486,7 +1509,13 @@ private:
             }
             s += n;
         }
-        log("[snd] stream at LSN %u: %zu KiB in %.0f ms\n", l.lsn, done >> 10, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        l.nextSector = s;
+        l.doneBytes = done;
+        const bool finished = failed || s >= sectors || done >= total;
+        if (finished)
+            log("[snd] stream at LSN %u: %zu KiB in %.0f ms%s\n", l.lsn, done >> 10,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - l.begunAt).count(), l.paced ? " (paced)" : "");
+        return finished;
     }
     u32 startStream(const StreamData &sd, s32 vol, s32 pan, int group) {
         const int s = allocSound();

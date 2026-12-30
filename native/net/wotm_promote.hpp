@@ -313,6 +313,71 @@ namespace wotm_net
         std::deque<Sample> samples_;
     };
 
+    // Decides when a promoted stream-first joiner's held music may load. Its download would fill the line the joiner's inputs and the
+    // fight's frames need while it gets level with the fight, so it waits until the game is level (at most kMaxBehind sealed frames it has
+    // not run, while it runs the game) and the round trip is back near the lowest one measured (rttNearBase), both for kLevelMs in a row;
+    // kCapMs after the first promotion it loads whatever the line does, so the music always comes.
+    class MusicReleaseWatch
+    {
+    public:
+        enum class Release { Hold, Level, Cap };
+        static constexpr uint32_t kMaxBehind = 3u;
+        static constexpr double kLevelMs = 2000.0;
+        static constexpr double kCapMs = 30000.0;
+        static constexpr double kRttFactor = 1.5;
+        static constexpr uint32_t kRttSlackMs = 30u;
+
+        // Whether a round trip of `rttMs` is near the base: within max(kRttFactor x base, base + kRttSlackMs); any is, with no base yet
+        static bool rttNearBase(uint32_t rttMs, uint32_t baseMs)
+        {
+            if (baseMs == 0u)
+                return true;
+            const double bound = std::max(kRttFactor * baseMs, static_cast<double>(baseMs + kRttSlackMs));
+            return rttMs <= bound;
+        }
+
+        // A round trip measured (0: none yet); the base is the lowest
+        void sampleRtt(uint32_t rttMs)
+        {
+            if (rttMs != 0u && (base_ == 0u || rttMs < base_))
+                base_ = rttMs;
+        }
+        uint32_t baseRtt() const { return base_; }
+
+        // The joiner runs the game from now on; the cap counts from the first call
+        void promoted(double nowMs)
+        {
+            if (!promoted_)
+                promotedAt_ = nowMs;
+            promoted_ = true;
+            levelSince_ = -1.0;
+        }
+
+        // One game boundary: `playing` whether it runs the game (not demoted), `behind` the sealed frames it has not run, `rttMs` its
+        // round trip now; `levelMs` how long it must stay level (kLevelMs but in tests)
+        Release update(double nowMs, bool playing, uint32_t behind, uint32_t rttMs, double levelMs = kLevelMs)
+        {
+            if (!promoted_)
+                return Release::Hold;
+            if (nowMs - promotedAt_ >= kCapMs)
+                return Release::Cap;
+            if (!playing || behind > kMaxBehind || !rttNearBase(rttMs, base_))
+            {
+                levelSince_ = -1.0;
+                return Release::Hold;
+            }
+            if (levelSince_ < 0.0)
+                levelSince_ = nowMs;
+            return nowMs - levelSince_ >= levelMs ? Release::Level : Release::Hold;
+        }
+
+    private:
+        uint32_t base_ = 0u;
+        bool promoted_ = false;
+        double promotedAt_ = 0.0;
+        double levelSince_ = -1.0;
+    };
+
     // Tracks a sent Promote after switching from stream to game: if the server keeps sending stream frames past kGraceMs
     // (so Promote was ignored), retries Promote up to kMaxRetries times; clears once no stream frame arrives for kQuietMs.
     class PromoteRetry

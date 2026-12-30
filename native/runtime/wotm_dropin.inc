@@ -76,6 +76,8 @@ namespace wotm_dropin
     clk::time_point g_holdingAt;
     wotm_net::PromoteWatch g_promoteWatch;
     wotm_net::PromoteRetry g_promoteRetry;
+    wotm_net::MusicReleaseWatch g_musicWatch;   // when a promoted joiner's held music loads (level with the fight, or the cap)
+    double g_musicLevelMs = wotm_net::MusicReleaseWatch::kLevelMs;   // WOTM_MUSIC_LEVEL_MS (tests: past the cap, the cap releases it)
     wotm_net::DemoteWatch g_demoteWatch;
     wotm_net::DemoteCatchUpGate g_demoteCatchUp;
     wotm_net::DemoteRetryWatch g_demoteRetry;
@@ -110,10 +112,13 @@ namespace wotm_dropin
         const char *rep = std::getenv("WOTM_REPAIR");
         g_repairCapable = rep && std::strcmp(rep, "1") == 0 && !g_watcher && !g_referee && (!wotmThin() || g_streamFirst);
         g_phase = Phase::FirstFrame;
-        if (g_streamFirst)   // the line carries the copy's stream until promotion; the music's samples only, never its place in the game
+        if (g_streamFirst)   // the line carries the copy's stream, then the catch-up after promotion; the music's samples only, never its place in the game
         {
             g_musicHeld = true;
             wotmSoundHoldMusic(true);
+            g_musicWatch.sampleRtt(wotm_sync::g_net->rttMs());   // the line before the stream fills it
+            if (const char *lv = std::getenv("WOTM_MUSIC_LEVEL_MS"); lv && *lv)
+                g_musicLevelMs = std::max(0.0, std::atof(lv));
             std::fprintf(stderr, "[dropin] stream-first: the stage's music waits for promotion\n");
         }
         std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n",
@@ -275,6 +280,24 @@ namespace wotm_dropin
         g_musicHeld = false;
         const size_t held = wotmSoundHoldMusic(false);
         std::fprintf(stderr, "[dropin] stream-first: the stage's music loads now (%s, %zu held load(s))\n", why, held);
+    }
+
+    // each boundary while the music is held: it loads once the promoted joiner is level with the fight, or at the cap
+    void watchMusic(uint32_t frame)
+    {
+        const uint32_t rtt = wotm_sync::g_net->rttMs();
+        g_musicWatch.sampleRtt(rtt);
+        const uint32_t sealed = wotm_sync::g_net->firstMissing();   // sealed == frame + 1: at the newest sealed frame
+        const uint32_t behind = sealed > frame + 1u ? sealed - frame - 1u : 0u;
+        const double now = ms(g_firstFrameAt, clk::now());
+        const bool playing = g_phase == Phase::Playing && !g_demoted;
+        const auto r = g_musicWatch.update(now, playing, behind, rtt, g_musicLevelMs);
+        if (r == wotm_net::MusicReleaseWatch::Release::Hold)
+            return;
+        const bool level = r == wotm_net::MusicReleaseWatch::Release::Level;
+        std::fprintf(stderr, "[dropin] stream-first: %s at frame %u (%u frame(s) behind, round trip %u ms, base %u ms)\n",
+                     level ? "level with the fight" : "30 s after promotion", frame, behind, rtt, g_musicWatch.baseRtt());
+        releaseMusic(level ? "level with the fight" : "30 s after promotion");
     }
 
     // a joiner that can't go on: it leaves the fight at once (the server gives its seat back to the bot and frees it for the next
@@ -618,7 +641,7 @@ namespace wotm_dropin
             const bool wasDemoted = g_demoted;
             g_demoted = false;
             g_phase = Phase::Playing;
-            releaseMusic("promoted");
+            g_musicWatch.promoted(ms(g_firstFrameAt, now));
             if (wasDemoted)
                 std::fprintf(stderr, "[dropin] demotion: promoted back at frame %u (%.0f ms after demotion, %u stream frame(s) drawn)\n",
                              frame, ms(g_restoredAt, now), drawn);
@@ -684,6 +707,8 @@ namespace wotm_dropin
             wotm_rollback::addPieces(rdram, ctx);
         }
         const uint32_t frame = wotm_sync::g_index;
+        if (g_musicHeld)
+            watchMusic(frame);
         if (g_phase == Phase::FirstFrame)
         {
             if (frame >= g_firstFrameMax)
