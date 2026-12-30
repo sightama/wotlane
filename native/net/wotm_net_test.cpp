@@ -13728,7 +13728,8 @@ namespace
     {
         const fs::path dir = tempDir("loneloadlate");
         ServerConfig cfg = loneJoinConfig(dir);
-        cfg.joinTimeoutMs = 20000;   // the watcher, whose game never connects, stays as long as the test keeps him
+        // the watcher's game never connects: his watching seat goes at joinTimeoutMs, when the test also closes his link
+        cfg.joinTimeoutMs = 4000;
         cfg.clockStartWaitMs = 500;
         cfg.clockStartTimeoutMs = 20000;   // the watcher's stay does not take her out
         cfg.loneLoadMs = 3000;
@@ -13739,7 +13740,7 @@ namespace
         {
             LineSocket w;
             CHECK(watchWorld(w, cfg.port, "Wes").rfind("JOINED", 0) == 0u);
-            std::this_thread::sleep_for(std::chrono::milliseconds(cfg.loneLoadMs + 1000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(cfg.joinTimeoutMs));   // longer than loneLoadMs
         }   // Wes closes his link: Ana is alone again
         const auto alone = std::chrono::steady_clock::now();
         std::this_thread::sleep_for(std::chrono::milliseconds(cfg.loneLoadMs / 2));

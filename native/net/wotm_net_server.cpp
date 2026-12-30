@@ -5897,7 +5897,8 @@ namespace wotm_net
         if (humansBesides(l, m.slots[static_cast<size_t>(waiting)].name) > 0)   // a second human: it waits for nobody's download
         {
             const Conn *c = lobbyConn(m, l, waiting);
-            if (!c || !dynamic_cast<const WsLink *>(c->link.get()))   // no lone wait applies to a link without pings: joinTimeoutMs
+            // no lone wait applies to an open link without pings: joinTimeoutMs; a closed one (its page gone) gets the countdown
+            if (c && !dynamic_cast<const WsLink *>(c->link.get()))
             {
                 m.secondHumanAt = {};
                 return late;
