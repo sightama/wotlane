@@ -88,15 +88,17 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   `python3 tools/web_boot_chunks.py <boot log> <SCUS_971.97>` from a boot to the title); the game starts once they are in. For an online match
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
   once the lobby's choices have held still for 1 s, four at a time in the order the fight's load reads them: the stage's and the
-  monsters' own files first, in the order of their first reads, then the sound banks, then the music (`kind` and `at` in
+  monsters' own files first, in the order of their first reads, then the sound banks, then the music streams' headers, then the music (`kind` and `at` in
   `match_chunks.json`), a new choice stopping the fetch of the one it replaces; the
   game's boot asks again at once for what is still missing. A fight of 3 fighters or more (a world fight) loads the low resolution
   sound banks (`SND/*_LS.BNK` whose names the game's ELF holds, `many` in `match_chunks.json`; the disc's `3MILE_LS` and `GENMN_LS` are
   loaded by nothing) in place of the 2-fighter `_S` ones, but for the first fighter of exactly 3 (`SoundManager::loadRTSoundBanks`), so its
   prefetch leaves out the other fighters' `few`: the chunks that only their monster's `SND/<MONSTER>_S.BNK` covers, unless another list of
   the match has them; and it loads the stage's music (`music`: the
-  stage chunks that only `VAG/*.VPK` streams of 2 MiB or more cover) once the stage is on screen; the music's header sectors are read
-  during the load, on demand (prefetched, a header would make the whole stream load at once, beside the load). The boot's prefetch is
+  stage chunks that only `VAG/*.VPK` streams of 2 MiB or more cover) once the stage is on screen; the chunk with the first sector of
+  each of the stage's own streams is not `music`: the load reads each stream's header there just before the first frame, so the
+  prefetch has it. A header read that comes at once (`kAtOnceMs`) starts its stream's load without the `kMusicLoadFrames` wait
+  (`native/wotm_snd.hpp` `playStream`). The boot's prefetch is
   what the load reads: the banks in, the music out, so the music's download does not share the line with the load; the range disc reads
   the music beside the page's thread, so the page never waits on it (on the WASMFS fetch backend a stream read the cache cannot serve
   would hold the page until it is in). A lobby that waits warms its match with the music and the banks; the whole-game prefetch has the
@@ -110,7 +112,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
   (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name, and `at` gives each stage's and
   monster's chunks their first read in ms after the match line in that stage's or monster's own log (a costume no log wore takes the
-  times of the one its log wore); `music`, `many` and `kind` (a chunk's earliest kind of file: own files, `SND/*.BNK` banks, music)
+  times of the one its log wore); `music`, `many` and `kind` (a chunk's earliest kind of file: own files, `SND/*.BNK` banks, a music stream's first sector, music)
   come from the disc alone, its directory and the bank names in its ELF (`--disc-lists` adds
   them to an existing file without logs). A map of the player's own (a map id as the stage) prefetches its monsters
   only. Once the boot's chunks and the wasm are in, `web/game_prefetch.js` fetches the rest of the game in the background: every chunk

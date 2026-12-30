@@ -115,19 +115,21 @@ MUSIC_BYTES = 2 << 20   # native/wotm_snd.hpp kMusicBytes: a stream this big is 
 
 def kind_of(size, name):
     """What a fight's load reads a file as, in the order it reads them: 0 the stage's and the monsters' own files, 1 sound banks
-    (SND/*.BNK), 2 music (VAG/*.VPK of MUSIC_BYTES or more)."""
+    (SND/*.BNK), 3 music (VAG/*.VPK of MUSIC_BYTES or more; 2 is a music stream's header, chunk_kinds)."""
     if name.startswith('VAG/') and name.endswith('.VPK') and size >= MUSIC_BYTES:
-        return 2
+        return 3
     return 1 if name.startswith('SND/') and name.endswith('.BNK') else 0
 
 
 def chunk_kinds(chunks, files):
     """The kind (kind_of) of each of `chunks` whose files are not all own files: chunk (as a string) to the earliest kind of the
-    files in it. The page prefetches a match's own files first, then its sound banks, then its music."""
+    files in it, where the chunk with a music stream's first sector holds its header (2), which the load reads before the rest of
+    the music. The page prefetches a match's own files first, then its sound banks, then the music headers, then the music."""
     out = {}
     for c in sorted(set(chunks)):
         lo, hi = c * MIB, (c + 1) * MIB
-        kinds = [kind_of(size, name) for lsn, size, name in files if lsn * SECTOR < hi and lo < lsn * SECTOR + max(size, 1)]
+        kinds = [2 if kind_of(size, name) == 3 and lo <= lsn * SECTOR else kind_of(size, name)
+                 for lsn, size, name in files if lsn * SECTOR < hi and lo < lsn * SECTOR + max(size, 1)]
         if kinds and min(kinds) > 0:
             out[str(c)] = min(kinds)
     return out
@@ -135,13 +137,16 @@ def chunk_kinds(chunks, files):
 
 def music_chunks(chunks, files):
     """The `chunks` that only music streams (VAG/*.VPK of MUSIC_BYTES or more) cover: a stage's fight can be on screen without them.
-    A chunk that also holds any other file is not one."""
+    A chunk that also holds any other file is not one, and neither is one that holds the first sector of a stream of the stage's own
+    (one that lies wholly in `chunks`): the game reads each of its streams' header there before the stage is on screen."""
+    music = [(lsn, size, name) for lsn, size, name in files if kind_of(size, name) == 3]
+    own = [lsn for lsn, size, name in music if set(chunks_of([name], files)) <= set(chunks)]
     out = []
     for c in chunks:
         lo, hi = c * MIB, (c + 1) * MIB
         inside = [name for lsn, size, name in files if lsn * SECTOR < hi and lo < lsn * SECTOR + max(size, 1)]
-        music = [name for lsn, size, name in files if kind_of(size, name) == 2]
-        if inside and all(name in music for name in inside):
+        header = any(lo <= lsn * SECTOR < hi for lsn in own)
+        if inside and not header and all(name in {n for _, _, n in music} for name in inside):
             out.append(c)
     return out
 
