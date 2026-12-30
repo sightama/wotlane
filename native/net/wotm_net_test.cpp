@@ -15663,8 +15663,9 @@ namespace
         std::map<uint32_t, size_t> sentLoop;     // which loop of Tia's recorded frames each frame came from
         std::vector<SC::time_point> loopStart;   // when each loop's first frame went out
         std::atomic<bool> stop{false}, loopsDone{false};
-        // a frame every 33 ms by the clock: each frame has its due time, so a host that wakes late from every sleep (macOS timer slack
-        // stretches a 33 ms sleep to about 41) sends late frames at once instead of falling to 24 a second
+        // a frame every 33 ms by the clock: each frame has its due time, so a host that wakes a little late from every sleep (macOS timer
+        // slack stretches a 33 ms sleep to about 41) keeps the 33 ms grid instead of falling to 24 a second; after a stall past a whole
+        // tick the missed ticks are skipped and the grid starts again from then, so no burst of frames under one copy frame goes out
         std::thread sender([&] {
             size_t k = 0;
             SC::time_point due = SC::now();
@@ -15688,6 +15689,8 @@ namespace
                     }
                 ++k;
                 due += std::chrono::milliseconds(33);
+                if (const SC::time_point now = SC::now(); due < now)
+                    due = now;
                 std::this_thread::sleep_until(due);
             }
         });
