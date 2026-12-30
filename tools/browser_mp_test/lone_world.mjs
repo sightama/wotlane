@@ -1,6 +1,6 @@
 // ABOUTME: One page alone in a local world fight on the server clock with no copy (its host never connects), on a slow line and a slow
 // ABOUTME: device, for minutes and across a city change: says whether the server took it out and what the page showed meanwhile.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -102,9 +102,17 @@ const LIVE_FLAGS = ['--world', '--world-vote', '45', '--world-park-seats', '--cl
   '--server-clock', '--thin-stream'];
 
 // a page with nothing of the site, for Player.open (it waits for the monster picker) before a cold visit: nothing is fetched or cached
-const BLANK_FRONT = 'data:text/html,<select id="monster"><option>3</option></select>';
+const BLANK_FRONT = 'data:text/html,<input id="name"><select id="monster"><option>3</option></select>';
 
 // the disc chunks (1 MiB each) the page keeps in its Cache API (disc_cache.js), all files
+// the page's storage use and quota, MB (navigator.storage.estimate)
+async function storageMb(page) {
+  return page.evaluate(async () => {
+    const e = await navigator.storage.estimate();
+    return { usage: Math.round(e.usage / 1048576), quota: Math.round(e.quota / 1048576) };
+  }).catch(() => null);
+}
+
 async function cachedDiscChunks(page) {
   return page.evaluate(async () => {
     let n = 0;
@@ -142,13 +150,16 @@ async function main() {
     if (warm.exitCode !== null || Date.now() > until) throw new Error(`the warm visit's server did not start:\n${warmText}`);
   const proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: o.rtt, jitter: 0 }], spikes: [], losses: [], uplinks: [], logPath: join(o.out, 'proxy.log') });
   const pw = await loadPlaywright();
-  const browser = await pw.chromium.launch(chromiumOptions({ browser: o.browser }));
+  // a persistent profile, as a phone's browser has: an incognito context's small storage quota stops the disc cache (disc_cache.js stores
+  // nothing past 90 % of the quota) after the warm visit, and the test stage's chunks would never be kept
+  const profile = join(o.out, 'profile');
+  const browser = await pw.chromium.launchPersistentContext(profile, { ...chromiumOptions({ browser: o.browser }), viewport: { width: 640, height: 900 } });
   const notes = [];
-  let reloads = -1, rejoins = 0, code = 1, warmChunks = -1;
+  let reloads = -1, rejoins = 0, code = 1, warmChunks = -1, warmStorage = null;
   try {
     const url = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[0]}&WOTM_AIVSAI=1&world=1`;
     const warmUrl = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${warmWs}&WOTM_AIVSAI=1&world=1`;
-    const p = await Player.open(browser, { name: 'Lone', index: 0, monster: 3, url: o.cold ? BLANK_FRONT : warmUrl, env: o.spin > 0 ? { WOTM_FRAMESPIN: String(o.spin) } : {} });
+    const p = await Player.open(null, { context: browser, name: 'Lone', index: 0, monster: 3, url: o.cold ? BLANK_FRONT : warmUrl, env: o.spin > 0 ? { WOTM_FRAMESPIN: String(o.spin) } : {} });
     // warm visit: unthrottled, until the page's game reached the warm fight and played 15 s of it (5 min at most)
     if (!o.cold) {
       await p.page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
@@ -158,7 +169,8 @@ async function main() {
       if (!/Lone reached the match/.test(warmText)) throw new Error('the warm visit never reached its fight (warm_server.log)');
       await sleep(15000);
       warmChunks = await cachedDiscChunks(p.page);
-      console.log(`warm visit: stages ${o.warmStages}, ${warmChunks} disc chunk(s) cached`);
+      warmStorage = await storageMb(p.page);
+      console.log(`warm visit: stages ${o.warmStages}, ${warmChunks} disc chunk(s) cached, storage ${warmStorage?.usage} of ${warmStorage?.quota} MB`);
       await p.page.goto('about:blank');
       warm.kill('SIGTERM');
       writeFileSync(warmLog, warmText);
@@ -174,11 +186,13 @@ async function main() {
     p.page.on('load', () => { ++reloads; });
     reloads = 0;
     await p.page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 240000 });
+    await p.page.fill('#name', 'Lone');   // a cold profile has no name kept from a visit before
+    await p.page.selectOption('#monster', '3');
     await p.page.click('#joinWorld');
     await p.toGameViewport().catch(() => {});
     const testStartChunks = await cachedDiscChunks(p.page);
     const until = Date.now() + o.secs * 1000;
-    let last = '';
+    let last = '', stopped = false;   // stopped: the page showed that its match stopped, since the last join by hand
     while (Date.now() < until) {
       // the stall line and the front message as the player sees them, each change once
       const seen = await p.page.evaluate(() => {
@@ -186,10 +200,13 @@ async function main() {
         return [vis('stallText'), vis('frontMsg')].filter(Boolean).join(' | ');
       }).catch(() => '(page reloading)');
       if (seen && seen !== last) { notes.push(`${new Date().toISOString().slice(11, 19)} ${seen}`); last = seen; }
-      // a player who was sent back to the front page joins again
-      if (!o.handsOff && await p.page.locator('#joinWorld:not([hidden])').isVisible().catch(() => false)) {
+      stopped = stopped || /The match stopped/.test(seen);
+      // a player whose match stopped goes back to the front page (the stall card's button reloads it) and joins again there
+      if (!o.handsOff && stopped && await p.page.locator('#leaveMatch').isVisible().catch(() => false)) await p.page.click('#leaveMatch').catch(() => {});
+      if (!o.handsOff && stopped && await p.page.locator('#joinWorld:not([hidden])').isVisible().catch(() => false)) {
         await p.page.click('#joinWorld').catch(() => {});
         notes.push(`${new Date().toISOString().slice(11, 19)} (joined again)`);
+        stopped = false;
         ++rejoins;
       }
       await sleep(o.handsOff ? 500 : 2000);   // the line before a rejoin shows for about 1.2 s
@@ -202,7 +219,7 @@ async function main() {
     const reasons = droppedReasons(diagText);
     const endChunks = await cachedDiscChunks(p.page);
     const summary = { options: o, build, renderer, ...ev, takenOutCount: ev.takenOut.length, reasons, gfpsMedian: median, gfpsReports: gfps.length,
-      reloads, rejoins, inFightAtEnd: inFight, discChunks: { warm: warmChunks, testStart: testStartChunks, end: endChunks }, notes };
+      reloads, rejoins, inFightAtEnd: inFight, discChunks: { warm: warmChunks, testStart: testStartChunks, end: endChunks }, storageMb: { warm: warmStorage, end: await storageMb(p.page) }, notes };
     writeFileSync(join(o.out, 'summary.json'), JSON.stringify(summary, null, 2));
     console.log(`taken out ${ev.takenOut.length}x${ev.takenOut.length ? ': ' + ev.takenOut.map((l) => l.replace(/^.*lobby WRLD: /, '')).join(' / ') : ''}`);
     console.log(`fights with the page ${ev.fights}, reached ${ev.reached}, city changes ${ev.rotations}, in a fight at the end ${inFight}`);
@@ -217,6 +234,7 @@ async function main() {
     if (warm.exitCode === null) warm.kill('SIGTERM');
     writeFileSync(warmLog, warmText);
     await browser.close().catch(() => {});
+    rmSync(profile, { recursive: true, force: true });   // hundreds of MB of cached disc
     proxy.stop?.();
     await target.stop();
   }

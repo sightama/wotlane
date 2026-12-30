@@ -46,9 +46,10 @@ export class Player {
     this.closed = false;
   }
 
-  // `target.url(path)` is the page address, `env` the test-only game environment, `video` a folder for a recording or undefined
-  static async open(browser, { name, index, monster, url, env = {}, viewport = { width: 640, height: 900 }, gameViewport = { width: 640, height: 400 }, videoDir, cookies, invited = false, remembered = false, initScripts = [], onDiag }) {
-    const context = await browser.newContext({ viewport, ...(videoDir ? { recordVideo: { dir: videoDir, size: viewport } } : {}) });
+  // `target.url(path)` is the page address, `env` the test-only game environment, `video` a folder for a recording or undefined; `context`
+  // a browser context to open the page in (a persistent profile, with a real storage quota) instead of a new one of `browser`
+  static async open(browser, { name, index, monster, url, env = {}, viewport = { width: 640, height: 900 }, gameViewport = { width: 640, height: 400 }, videoDir, cookies, invited = false, remembered = false, initScripts = [], onDiag, context: given }) {
+    const context = given ?? await browser.newContext({ viewport, ...(videoDir ? { recordVideo: { dir: videoDir, size: viewport } } : {}) });
     if (remembered) await context.addInitScript((n) => { try { localStorage.setItem('wotlane.name', n); } catch { /* not kept */ } }, name);
     if (cookies) await context.addCookies(cookies);
     await context.addInitScript(frontMessageHistory);
