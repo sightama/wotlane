@@ -13345,8 +13345,8 @@ namespace
         }
         ~LivePage() { stop(); }
 
-        // its game, downloaded at last, connects to the match and plays
-        std::unique_ptr<WorldMember> play(const ServerConfig &cfg)
+        // its game, downloaded at last, connects to the match and plays (its first fight frame drawn after `firstFrame`, the stage's load)
+        std::unique_ptr<WorldMember> play(const ServerConfig &cfg, std::chrono::milliseconds firstFrame = std::chrono::milliseconds(0))
         {
             Member mm;
             mm.match = match;
@@ -13354,6 +13354,7 @@ namespace
             c.bots = p::seatList(matchField(match, "bots"), 8);
             auto m = std::make_unique<WorldMember>();
             m->idle = true;
+            m->firstFrameDelay = firstFrame;
             std::string err;
             CHECK(m->client.start(c, err) && waitStartedRunning(m->client, 5000));
             m->play();
@@ -13629,6 +13630,48 @@ namespace
         CHECK(early.start(c, err));
         CHECK(waitFor([&] { return leftTheMatch(dir, "Ana"); }, cfg.clockStartTimeoutMs + 2000));
         CHECK(std::chrono::steady_clock::now() - arrived < std::chrono::milliseconds(cfg.joinTimeoutMs / 2));
+    }
+
+    bool takenOutBeforeItsFirstFrame(const fs::path &dir, const std::string &name)
+    {
+        return readDiagDir(dir / "diag").find("event=dropped player=" + name + " reason=no_first_frame") != std::string::npos;
+    }
+
+    // the stage's load is the same wait as the game's download, with the same limit (a whole city on a slow line takes minutes): a lone
+    // member whose game never draws its first fight frame is taken out at loneJoinMs after the start
+    TEST(lone_member_loading_the_stage_has_the_download_limit)
+    {
+        const fs::path dir = tempDir("loneload");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.clockStartWaitMs = 500;
+        cfg.clockStartTimeoutMs = 1000;
+        cfg.loneJoinMs = 6000;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        auto ana = page.play(cfg, std::chrono::milliseconds(120000));
+        const auto started = std::chrono::steady_clock::now();
+        CHECK(waitFor([&] { return takenOutBeforeItsFirstFrame(dir, "Ana"); }, cfg.loneJoinMs + 6000));
+        CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(cfg.loneJoinMs - 1500));
+    }
+
+    // and the same life check: a page that died while it loads the stage answers no ping, and goes at the lobby's ping limit
+    TEST(lone_member_whose_page_died_while_loading_the_stage_goes_at_the_ping_limit)
+    {
+        const fs::path dir = tempDir("loneloaddead");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.clockStartWaitMs = 500;
+        cfg.clockStartTimeoutMs = 1000;
+        cfg.loneJoinMs = 60000;
+        cfg.lobbySilenceMs = 2500;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        auto ana = page.play(cfg, std::chrono::milliseconds(120000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2 * cfg.lobbySilenceMs));
+        CHECK(!takenOutBeforeItsFirstFrame(dir, "Ana"));
+        page.stop();
+        const auto died = std::chrono::steady_clock::now();
+        CHECK(waitFor([&] { return takenOutBeforeItsFirstFrame(dir, "Ana"); }, cfg.lobbySilenceMs + 4000));
+        CHECK(std::chrono::steady_clock::now() - died < std::chrono::milliseconds(cfg.lobbySilenceMs + 3000));
     }
 
 #ifndef _WIN32
