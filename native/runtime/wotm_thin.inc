@@ -1019,6 +1019,32 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
 {
     if (!recording())
         return;
+    {   // diag (not for merge): free _cs at the first recorded frame, then the fewest every 900 recorded frames
+        static unsigned calls = 0, low = 5000, lowAll = 5000, first = 0;
+        unsigned f = 0;
+        for (uint32_t head = wotm::sym::x_6CsPool_m_inactiveList, node = ram.u32(head + 4u); node != head && node && ram.ok(node, 8) && ram.u32(node) && f < 5000;
+             node = ram.u32(node + 4u))
+            ++f;
+        if (calls++ == 0)
+        {
+            first = f;
+            unsigned missing = 0;
+            const uint32_t game = wotm::sym::shellGame, n = ram.u32(game + 0x1203D4u);
+            for (uint32_t i = 0; i < n && i < 30; ++i)
+            {
+                const uint32_t m = ram.u32(wotm::bigfight::monsterEntryAddr(game, i));
+                missing += !(ram.ok(m, 0x10) && ram.u32(m + 0xC));
+            }
+            std::fprintf(stderr, "[diag] cspool first recorded frame: free %u, %u monsters, %u without a _cs\n", f, n, missing);
+        }
+        low = std::min(low, f), lowAll = std::min(lowAll, f);
+        if (calls % 900u == 0)
+        {
+            std::fprintf(stderr, "[diag] cspool recorded frame %u: free %u, fewest %u in the last 900, fewest %u overall, %u used past the first frame at most\n",
+                         calls, f, low, lowAll, first - lowAll);
+            low = 5000;
+        }
+    }
     static bool diagCs = false;   // diag (not for merge): CsPool lists and each slot's _cs, once at frame 300
     if (!diagCs && ram.u32(wotm::sym::g_frame) >= 300u)
     {
