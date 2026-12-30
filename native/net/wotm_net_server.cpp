@@ -2463,7 +2463,7 @@ namespace wotm_net
             Lobby &l = lobbies_[li];
             if (!l.open || !l.world || !l.match || cfg_.worldRotateMs <= 0)
                 continue;
-            // its only human still loading: the fight's time is not taken from it (ServerConfig::loneJoinMs, loneStartMs)
+            // its only human still loading: the fight's time is not taken from it (ServerConfig::loneLoadMs)
             if (!loneWaitedFor(l))
                 l.match->loneWaitTick = {};
             else if (l.worldEndsAt != Clock::time_point{})
@@ -5617,6 +5617,7 @@ namespace wotm_net
                     }
                     m->started = true;
                     m->startedAt = now;
+                    m->loneWaitSince = {};   // the wait for the first fight frame starts (lonePageSilent)
                     std::string pings;
                     for (uint32_t r : rtt)
                         pings += (pings.empty() ? "" : ",") + std::to_string(r);
@@ -5886,30 +5887,36 @@ namespace wotm_net
             }
         if (humans != 1 || waiting < 0)
         {
-            m.loneJoinSince = m.secondHumanAt = {};
+            m.loneWaitSince = m.secondHumanAt = {};
             return late;
         }
-        const bool pastLoneLimit = now - m.created > std::chrono::milliseconds(cfg_.loneJoinMs);
+        const bool pastLoneLimit = now - m.created > std::chrono::milliseconds(cfg_.loneLoadMs);
         if (fighters(l).size() + static_cast<size_t>(watcherCount(l)) > 1u)   // a second human: it waits for nobody's download
         {
-            m.loneJoinSince = {};
+            m.loneWaitSince = {};
             if (m.secondHumanAt == Clock::time_point{})
                 m.secondHumanAt = now;
             return pastLoneLimit || now - m.secondHumanAt > std::chrono::milliseconds(cfg_.clockStartTimeoutMs);
         }
         m.secondHumanAt = {};
+        const std::optional<bool> silent = lonePageSilent(m, l, waiting, now);
+        return silent ? *silent || pastLoneLimit : late;   // a link without pings (a native game's TCP line) keeps joinTimeoutMs
+    }
+
+    std::optional<bool> Server::lonePageSilent(Match &m, const Lobby &l, int seat, Clock::time_point now)
+    {
         Conn *c = nullptr;
         for (int mi : l.members)
-            if (conns_[static_cast<size_t>(mi)]->name == m.slots[static_cast<size_t>(waiting)].name && !conns_[static_cast<size_t>(mi)]->watcher)
+            if (conns_[static_cast<size_t>(mi)]->name == m.slots[static_cast<size_t>(seat)].name && !conns_[static_cast<size_t>(mi)]->watcher)
                 c = conns_[static_cast<size_t>(mi)].get();
         const WsLink *ws = c ? dynamic_cast<const WsLink *>(c->link.get()) : nullptr;
         if (!ws)   // a link without pings (a native game's TCP line) says nothing of its life
         {
-            m.loneJoinSince = {};
-            return late;
+            m.loneWaitSince = {};
+            return std::nullopt;
         }
-        if (m.loneJoinSince == Clock::time_point{})
-            m.loneJoinSince = now;
+        if (m.loneWaitSince == Clock::time_point{})
+            m.loneWaitSince = now;
         if (now - m.lonePingAt >= std::chrono::seconds(1))   // the lobby's own pings stop while its world has a match
         {
             c->link->ping();
@@ -5918,17 +5925,17 @@ namespace wotm_net
         // the browser answers pings by itself, busy or not: silence is a page that died without closing its link. The lobby pings
         // nobody during a fight, so a pong older than this wait (from before a city change, or before a second human came and went)
         // is no silence of the page's: the silence counts from the wait's beginning at the latest
-        Clock::time_point heard = m.loneJoinSince;
+        Clock::time_point heard = m.loneWaitSince;
         if (ws->pongs() > 0)
             heard = std::max(heard, Clock::time_point(std::chrono::microseconds(ws->lastPongSentUs())));
-        return now - heard > std::chrono::milliseconds(cfg_.lobbySilenceMs) || pastLoneLimit;
+        return now - heard > std::chrono::milliseconds(cfg_.lobbySilenceMs);
     }
 
     void Server::tickClock(Match &m, Lobby &l)
     {
         const Clock::time_point now = Clock::now();
         Match::ClockState &c = m.clock;
-        // A world fight's one human holds up nobody: the clock waits for it (ServerConfig::loneStartMs). A second human (a joiner's seat,
+        // A world fight's one human holds up nobody: the clock waits for it (ServerConfig::loneLoadMs). A second human (a joiner's seat,
         // a watcher) ends that: the formerly lone member gets its grace from then, and with no copy to stream it if it cannot keep up, the
         // copy is asked for now and a take-out waits copyChanceMs for it. Back to one human (the joiner left): waited for again
         const int lone = loneSeat(m, l);
@@ -5956,6 +5963,7 @@ namespace wotm_net
                 log("lobby %s: %s is the fight's only human: the clock waits for its game", l.code.c_str(), m.slots[static_cast<size_t>(lone)].name.c_str());
             }
             c.lone = lone;
+            m.loneWaitSince = {};   // a wait for the member starts again (lonePageSilent)
         }
         // A member's game ran its first fight frame once it proposed the frames sampled at the end of its first two (one with a delay
         // of 1). The first goes out before the page has drawn that frame, and a page drawing in software can take seconds on its first
@@ -5971,11 +5979,14 @@ namespace wotm_net
             else
                 all = false;
         }
+        // a lone member's page loading the stage lives while its lobby link answers pings (lonePageSilent); a silent one is taken out below
+        const bool loneSilent = lone >= 0 && c.ranSince[static_cast<size_t>(lone)] == Clock::time_point{} &&
+                                lonePageSilent(m, l, lone, now).value_or(false);
         if (!c.moving)
         {
             // every member's game there, or clockStartWaitMs: one slow device holds nobody back, it catches up on the sealed frames
-            // (a lone member: loneStartMs, the time a phone on a slow line takes to load the stage)
-            if (!all && now - m.startedAt < std::chrono::milliseconds(lone >= 0 ? cfg_.loneStartMs : cfg_.clockStartWaitMs))
+            // (a lone member: loneLoadMs while its page lives, the time a phone on a slow line takes to load a whole city)
+            if (!all && !loneSilent && now - m.startedAt < std::chrono::milliseconds(lone >= 0 ? cfg_.loneLoadMs : cfg_.clockStartWaitMs))
                 return;
             c.moving = true;
             c.movingSince = now;
@@ -6021,15 +6032,20 @@ namespace wotm_net
             }
             if (c.ranSince[i] == Clock::time_point{})
             {
-                // alone: loneStartMs after the start; one still loading when the lone state ended gets clockStartTimeoutMs from then
+                // alone: loneLoadMs after the start while its page lives; one still loading when the lone state ended gets
+                // clockStartTimeoutMs from then
                 const bool alone = static_cast<int>(i) == lone;
                 const Clock::time_point from = alone ? m.startedAt : std::max(m.startedAt, c.loneEndedAt);
-                if (now - from < std::chrono::milliseconds(alone ? cfg_.loneStartMs : cfg_.clockStartTimeoutMs))
+                const int limitMs = alone ? cfg_.loneLoadMs : cfg_.clockStartTimeoutMs;
+                if (!(alone && loneSilent) && now - from < std::chrono::milliseconds(limitMs))
                     continue;
                 send(s.peer, proto::kControl,
                      proto::encode(proto::Reject{"you were taken out of the match: your game did not start the fight in time (the others play on)"}), true);
-                log("lobby %s: %s's game did not run its first fight frame within %d ms: taken out", l.code.c_str(), s.name.c_str(),
-                    alone ? cfg_.loneStartMs : cfg_.clockStartTimeoutMs);
+                if (alone && loneSilent)
+                    log("lobby %s: %s's page answered no ping for %d ms before its game ran its first fight frame: taken out", l.code.c_str(),
+                        s.name.c_str(), cfg_.lobbySilenceMs);
+                else
+                    log("lobby %s: %s's game did not run its first fight frame within %d ms: taken out", l.code.c_str(), s.name.c_str(), limitMs);
                 diagEvent(l, "event=dropped player=" + s.name + " reason=no_first_frame");
                 dropSlot(m, static_cast<int>(i));
                 continue;

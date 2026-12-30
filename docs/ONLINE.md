@@ -871,8 +871,8 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   `event=dropped reason=no_first_frame`). From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
 - **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching; the server's copy is
-  nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for up to `loneStartMs`, 120 s, after
-  the start (a phone on a slow line loads the stage that long), and the fight's rotation ends that much later. No frame is sealed before
+  nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
+  while its page lives, up to `loneLoadMs`, 5 minutes, after the start (a phone on a slow line loads a whole city that long). No frame is sealed before
   the member's proposal for it: it never falls behind, the fight runs at its pace, and after a stall the frames go on at the fight's
   pace from then (the deadlines move by the wait, so nothing comes in a burst). Nobody is taken out for being behind; a game that sends
   nothing for `loneGoneMs`, 60 s (a hidden tab, a frozen page), is ("your game stopped", `event=dropped reason=lone_gone`). A second
@@ -882,14 +882,15 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   `clockStartTimeoutMs` from the arrival. When the joiner leaves, the clock waits for the member again; both ways, as often as it
   happens.
   Before the start, the same member whose game has not connected yet (a first visit on a slow line downloads the game for minutes) is
-  waited for past `joinTimeoutMs` while its lobby link answers pings, up to `loneJoinMs`, 5 minutes (`Server::joinTimedOut`): the
-  server pings that link every second and lets the member go after `lobbySilenceMs`, 15 s, with no answer (the browser answers pings
+  waited for past `joinTimeoutMs` while its lobby link answers pings, up to `loneLoadMs`, 5 minutes (`Server::joinTimedOut`): the
+  server pings that link every second and lets the member go after `lobbySilenceMs`, 15 s, with no answer (`Server::lonePageSilent`, the
+  same check while the clock waits for its first fight frame) (the browser answers pings
   by itself even while busy, so silence is a page that died without closing its link; the lobby pings nobody during a fight, so the
   silence counts from the wait's beginning at the latest, as at a city change). A lobby link without pings (a native game's TCP line)
   keeps `joinTimeoutMs`. The world's time stands still while its only human loads, before the start and while the clock waits for
   its first fight frame (`Server::loneWaitedFor`): no vote opens, no rotation comes, and the fight then has its whole time. A second
   human ends that wait too: the member still downloading gets `clockStartTimeoutMs` from the arrival, whenever it comes, within
-  `loneJoinMs`; a second human who left leaves no countdown behind. Nothing wakes the copy VM meanwhile: nobody plays. A joiner
+  `loneLoadMs`; a second human who left leaves no countdown behind. Nothing wakes the copy VM meanwhile: nobody plays. A joiner
   whose seat was reserved in a world fight that never started (its seats went at the join limit) stays in the world, which starts
   the next fight for it.
 - **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its

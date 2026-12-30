@@ -13101,7 +13101,7 @@ namespace
 
     // ---- A world fight with one human (the bots fill the rest): the clock waits for that player ----
 
-    // a world fight on the clock with no copy and Ana its only human (ServerConfig::loneStartMs, loneGoneMs)
+    // a world fight on the clock with no copy and Ana its only human (ServerConfig::loneLoadMs, loneGoneMs)
     ServerConfig loneConfig(const fs::path &dir)
     {
         ServerConfig cfg = hostedCopyConfig(dir);
@@ -13118,7 +13118,7 @@ namespace
         ServerConfig cfg = loneConfig(dir);
         cfg.clockStartWaitMs = 1000;
         cfg.clockStartTimeoutMs = 3000;
-        cfg.loneStartMs = 20000;
+        cfg.loneLoadMs = 20000;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
         auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
@@ -13134,15 +13134,15 @@ namespace
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 
-    // a lone member whose game never runs its first fight frame is taken out at loneStartMs, with the message of today's limit
+    // a lone member whose game never runs its first fight frame is taken out at loneLoadMs, with the message of today's limit
     TEST(lone_member_whose_game_never_starts_is_taken_out_at_the_lone_limit)
     {
-        CHECK(ServerConfig{}.loneStartMs == 120000 && ServerConfig{}.loneGoneMs == 60000);
+        CHECK(ServerConfig{}.loneLoadMs == 300000 && ServerConfig{}.loneGoneMs == 60000);
         const fs::path dir = tempDir("lonenever");
         ServerConfig cfg = loneConfig(dir);
         cfg.clockStartWaitMs = 500;
         cfg.clockStartTimeoutMs = 1000;
-        cfg.loneStartMs = 4000;
+        cfg.loneLoadMs = 4000;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
         auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
@@ -13151,7 +13151,7 @@ namespace
         const auto started = std::chrono::steady_clock::now();
         ana->play();
         CHECK(waitFor([&] { return ana->client.status() == MatchClient::Status::Rejected; }, 10000));
-        CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(cfg.loneStartMs - 1500));
+        CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(cfg.loneLoadMs - 1500));
         CHECK(ana->client.message().find("did not start the fight") != std::string::npos);
     }
 
@@ -13308,7 +13308,7 @@ namespace
         CHECK(readDiagDir(dir / "diag").find("event=dropped player=Ana") == std::string::npos);
     }
 
-    // ---- A world fight's one human still downloading its game (ServerConfig::loneJoinMs) ----
+    // ---- A world fight's one human still downloading its game (ServerConfig::loneLoadMs) ----
 
     // a page's lobby link on WebSocket, as the browser keeps it: its own thread reads it, so the server's pings get their pongs while the
     // page downloads its game; stop() is the page that died without closing it (nothing answers any more)
@@ -13381,8 +13381,8 @@ namespace
     {
         const fs::path dir = tempDir("lonejoin");
         ServerConfig cfg = loneJoinConfig(dir);
-        CHECK(cfg.loneJoinMs == 300000 && cfg.lobbySilenceMs == 15000);   // the defaults: 5 minutes, and the lobby's ping limit
-        cfg.loneJoinMs = 20000;
+        CHECK(cfg.loneLoadMs == 300000 && cfg.lobbySilenceMs == 15000);   // the defaults: 5 minutes, and the lobby's ping limit
+        cfg.loneLoadMs = 20000;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
         std::this_thread::sleep_for(std::chrono::milliseconds(3 * cfg.joinTimeoutMs));
@@ -13392,17 +13392,17 @@ namespace
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 
-    // the wait has its limit: a page that never brings its game in loneJoinMs is let go as at joinTimeoutMs
+    // the wait has its limit: a page that never brings its game in loneLoadMs is let go as at joinTimeoutMs
     TEST(lone_member_still_downloading_is_let_go_at_the_lone_join_limit)
     {
         const fs::path dir = tempDir("lonejoinlimit");
         ServerConfig cfg = loneJoinConfig(dir);
-        cfg.loneJoinMs = 4000;
+        cfg.loneLoadMs = 4000;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
         const auto matched = std::chrono::steady_clock::now();
-        CHECK(waitFor([&] { return leftTheMatch(dir, "Ana"); }, cfg.loneJoinMs + 4000));
-        CHECK(std::chrono::steady_clock::now() - matched >= std::chrono::milliseconds(cfg.loneJoinMs - 1500));
+        CHECK(waitFor([&] { return leftTheMatch(dir, "Ana"); }, cfg.loneLoadMs + 4000));
+        CHECK(std::chrono::steady_clock::now() - matched >= std::chrono::milliseconds(cfg.loneLoadMs - 1500));
     }
 
     // only a live page is waited for: one that died without closing its lobby link answers no ping, and goes at the lobby's ping limit
@@ -13410,7 +13410,7 @@ namespace
     {
         const fs::path dir = tempDir("lonejoindead");
         ServerConfig cfg = loneJoinConfig(dir);
-        cfg.loneJoinMs = 30000;
+        cfg.loneLoadMs = 30000;
         cfg.lobbySilenceMs = 2500;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
@@ -13427,7 +13427,7 @@ namespace
     {
         const fs::path dir = tempDir("lonejointcp");
         ServerConfig cfg = loneJoinConfig(dir);
-        cfg.loneJoinMs = 30000;
+        cfg.loneLoadMs = 30000;
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
@@ -13440,7 +13440,7 @@ namespace
     {
         const fs::path dir = tempDir("lonejoinrotate");
         ServerConfig cfg = loneJoinConfig(dir);
-        cfg.loneJoinMs = 20000;
+        cfg.loneLoadMs = 20000;
         cfg.worldRotateMs = 6000;
         cfg.worldVoteMs = 0;
         RunningServer rs(cfg);
@@ -13462,7 +13462,7 @@ namespace
         ServerConfig cfg = loneJoinConfig(dir);
         cfg.joinTimeoutMs = 20000;   // the live 90 s, scaled: longer than the second one may wait
         cfg.clockStartTimeoutMs = 2000;
-        cfg.loneJoinMs = 30000;
+        cfg.loneLoadMs = 30000;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
@@ -13518,7 +13518,7 @@ namespace
     {
         const fs::path dir = tempDir("lonejoincity");
         ServerConfig cfg = loneJoinConfig(dir);
-        cfg.loneJoinMs = 30000;
+        cfg.loneLoadMs = 30000;
         cfg.lobbySilenceMs = 2500;
         cfg.worldRotateMs = 5000;
         cfg.worldVoteMs = 0;
@@ -13546,7 +13546,7 @@ namespace
         const fs::path dir = tempDir("lonejoinlate2nd");
         ServerConfig cfg = loneJoinConfig(dir);
         cfg.clockStartTimeoutMs = 3000;
-        cfg.loneJoinMs = 30000;
+        cfg.loneLoadMs = 30000;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
         std::this_thread::sleep_for(std::chrono::milliseconds(3 * cfg.joinTimeoutMs));
@@ -13566,7 +13566,7 @@ namespace
         ServerConfig cfg = loneJoinConfig(dir);
         cfg.joinTimeoutMs = 30000;
         cfg.clockStartTimeoutMs = 2000;
-        cfg.loneJoinMs = 30000;
+        cfg.loneLoadMs = 30000;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
         std::this_thread::sleep_for(std::chrono::milliseconds(1000));
@@ -13589,7 +13589,7 @@ namespace
     {
         const fs::path dir = tempDir("lonejoinlongdl");
         ServerConfig cfg = loneJoinConfig(dir);
-        cfg.loneJoinMs = 30000;
+        cfg.loneLoadMs = 30000;
         cfg.worldRotateMs = 6000;
         cfg.worldVoteMs = 1500;
         RunningServer rs(cfg);
@@ -13612,7 +13612,7 @@ namespace
         ServerConfig cfg = loneJoinConfig(dir);
         cfg.joinTimeoutMs = 20000;
         cfg.clockStartTimeoutMs = 2000;
-        cfg.loneJoinMs = 30000;
+        cfg.loneLoadMs = 30000;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
@@ -13638,20 +13638,20 @@ namespace
     }
 
     // the stage's load is the same wait as the game's download, with the same limit (a whole city on a slow line takes minutes): a lone
-    // member whose game never draws its first fight frame is taken out at loneJoinMs after the start
+    // member whose game never draws its first fight frame is taken out at loneLoadMs after the start
     TEST(lone_member_loading_the_stage_has_the_download_limit)
     {
         const fs::path dir = tempDir("loneload");
         ServerConfig cfg = loneJoinConfig(dir);
         cfg.clockStartWaitMs = 500;
         cfg.clockStartTimeoutMs = 1000;
-        cfg.loneJoinMs = 6000;
+        cfg.loneLoadMs = 6000;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
         auto ana = page.play(cfg, std::chrono::milliseconds(120000));
         const auto started = std::chrono::steady_clock::now();
-        CHECK(waitFor([&] { return takenOutBeforeItsFirstFrame(dir, "Ana"); }, cfg.loneJoinMs + 6000));
-        CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(cfg.loneJoinMs - 1500));
+        CHECK(waitFor([&] { return takenOutBeforeItsFirstFrame(dir, "Ana"); }, cfg.loneLoadMs + 6000));
+        CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(cfg.loneLoadMs - 1500));
     }
 
     // and the same life check: a page that died while it loads the stage answers no ping, and goes at the lobby's ping limit
@@ -13661,7 +13661,7 @@ namespace
         ServerConfig cfg = loneJoinConfig(dir);
         cfg.clockStartWaitMs = 500;
         cfg.clockStartTimeoutMs = 1000;
-        cfg.loneJoinMs = 60000;
+        cfg.loneLoadMs = 60000;
         cfg.lobbySilenceMs = 2500;
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
@@ -13680,7 +13680,7 @@ namespace
     {
         const fs::path dir = tempDir("lonejoinwake");
         ServerConfig cfg = loneJoinConfig(dir);
-        cfg.loneJoinMs = 20000;
+        cfg.loneLoadMs = 20000;
         cfg.copyWake = writeWakeScript(dir).string();
         RunningServer rs(cfg);
         LivePage page(cfg, "Ana", 3);
