@@ -2583,6 +2583,57 @@ namespace
         e.setReader(nullptr);
     }
 
+    // Runs of a stream's samples as the loader read them: when each began and ended, and how many sectors it asked for
+    struct LoadRun
+    {
+        std::chrono::steady_clock::time_point from, to;
+        uint32_t sectors = 0;
+    };
+    struct RunLog
+    {
+        std::mutex m;
+        std::vector<LoadRun> runs;
+        std::vector<LoadRun> snapshot()
+        {
+            std::lock_guard<std::mutex> g(m);
+            return runs;
+        }
+    };
+    // A reader of `music` from LSN `at` (each run of more than one sector taking `runMs`, logged) and of short streams, one at each LSN from
+    // `at` + kVoiceAt on (logged in `voice`; each fits one run). The loader reads a stream's run k at its LSN plus the run's first sector
+    constexpr uint32_t kVoiceAt = 4000;
+    wotm::snd::Engine::Reader timedReader(uint32_t at, const std::vector<uint8_t> &music, const std::vector<uint8_t> &small, int runMs, RunLog &log, RunLog &voice)
+    {
+        return [at, &music, &small, runMs, &log, &voice](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const bool isMusic = lsn >= at && lsn < at + kVoiceAt;
+            const std::vector<uint8_t> &f = isMusic ? music : small;
+            const uint32_t from = isMusic ? lsn - at : 0;
+            if (lsn < at || (uint64_t(from) + sectors) * 2048u > f.size())
+                return false;
+            LoadRun r{std::chrono::steady_clock::now(), {}, sectors};
+            if (isMusic && sectors > 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(runMs));
+            std::memcpy(dst, f.data() + size_t(from) * 2048u, sectors * 2048u);
+            r.to = std::chrono::steady_clock::now();
+            if (sectors > 1)
+            {
+                RunLog &to = isMusic ? log : voice;
+                std::lock_guard<std::mutex> g(to.m);
+                to.runs.push_back(r);
+            }
+            return true;
+        };
+    }
+    double msBetween(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b)
+    {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    }
+    void settleStreams(wotm::snd::Engine &e, int ms)
+    {
+        for (int i = 0; i < ms / 5 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
     // A stream-first joiner's music waits for its release (holdMusic), whatever its frames, the stage on screen or a read that comes at
     // once (a file, a cached download) say; a voice does not. Only the samples wait: the frames run while it is held leave the sound
     // state the same frames leave with the music heard
@@ -2591,16 +2642,9 @@ namespace
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);   // 3 MB: music
         const std::vector<uint8_t> small = testStream();
-        std::atomic<int> musicRuns{0};
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            const std::vector<uint8_t> &f = lsn == 760 ? big : small;
-            if ((lsn != 760 && lsn != 761) || sectors * 2048u > f.size())
-                return false;
-            if (lsn == 760 && sectors > 1)
-                ++musicRuns;
-            std::memcpy(dst, f.data(), sectors * 2048u);   // at once: no download to wait for
-            return true;
-        });
+        RunLog log, voiceLog;
+        e.setReader(timedReader(760, big, small, 0, log, voiceLog));   // at once: no download to wait for
+        auto musicRuns = [&] { return log.snapshot().size(); };
         e.setFrameLocked(true);
         e.setMusicLoadDelay(30, 2500);
         auto frames = [&](int n, std::vector<int16_t> &out) {
@@ -2629,14 +2673,14 @@ namespace
         rb::Snapshot heldState;
         st.save(heldState, 0);
         e.stageOnScreen();
-        const uint32_t voice = e.playStream(761, 0x400, 0, 1);
+        const uint32_t voice = e.playStream(760 + kVoiceAt, 0x400, 0, 1);
         CHECK(voice != 0);
         settle([&] { return false; });
-        CHECK(musicRuns == 0 && !e.streamsLoaded());   // the voice loads, the music waits
+        CHECK(musicRuns() == 0 && !e.streamsLoaded());   // the voice loads, the music waits
         CHECK(!loud(held) && e.playing(music));        // it plays on, silent
         CHECK(e.holdMusic(false) == 1);
         settle([&] { return e.streamsLoaded(); });
-        CHECK(musicRuns > 0 && e.streamsLoaded());
+        CHECK(musicRuns() == 3 && e.streamsLoaded());
         // in step: the same 40 frames from the same start, the music heard now, leave the state the held ones left
         CHECK(st.load(start));
         std::vector<int16_t> heard;
@@ -2649,57 +2693,6 @@ namespace
         e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.setFrameLocked(false);
         e.setReader(nullptr);
-    }
-
-    // Runs of a stream's samples as the loader read them: when each began and ended, and how many sectors it asked for
-    struct LoadRun
-    {
-        std::chrono::steady_clock::time_point from, to;
-        uint32_t sectors = 0;
-    };
-    struct RunLog
-    {
-        std::mutex m;
-        std::vector<LoadRun> runs;
-        std::vector<LoadRun> snapshot()
-        {
-            std::lock_guard<std::mutex> g(m);
-            return runs;
-        }
-    };
-    // A reader of `music` from LSN `at` (each run of more than one sector taking `runMs`, logged) and of a short stream from `at` + kVoiceAt
-    // (logged in `voice`). The loader reads a stream's run k at its LSN plus the run's first sector
-    constexpr uint32_t kVoiceAt = 4000;
-    wotm::snd::Engine::Reader timedReader(uint32_t at, const std::vector<uint8_t> &music, const std::vector<uint8_t> &small, int runMs, RunLog &log, RunLog &voice)
-    {
-        return [at, &music, &small, runMs, &log, &voice](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            const bool isMusic = lsn >= at && lsn < at + kVoiceAt;
-            const std::vector<uint8_t> &f = isMusic ? music : small;
-            const uint32_t from = lsn - (isMusic ? at : at + kVoiceAt);
-            if (lsn < at || (!isMusic && lsn < at + kVoiceAt) || (uint64_t(from) + sectors) * 2048u > f.size())
-                return false;
-            LoadRun r{std::chrono::steady_clock::now(), {}, sectors};
-            if (isMusic && sectors > 1)
-                std::this_thread::sleep_for(std::chrono::milliseconds(runMs));
-            std::memcpy(dst, f.data() + size_t(from) * 2048u, sectors * 2048u);
-            r.to = std::chrono::steady_clock::now();
-            if (sectors > 1)
-            {
-                RunLog &to = isMusic ? log : voice;
-                std::lock_guard<std::mutex> g(to.m);
-                to.runs.push_back(r);
-            }
-            return true;
-        };
-    }
-    double msBetween(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b)
-    {
-        return std::chrono::duration<double, std::milli>(b - a).count();
-    }
-    void settleStreams(wotm::snd::Engine &e, int ms)
-    {
-        for (int i = 0; i < ms / 5 && !e.streamsLoaded(); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
     // Music that was held loads paced once released: after each run that was a download the loader leaves the line as long again, so the
@@ -2798,6 +2791,32 @@ namespace
         for (const LoadRun &r : log.snapshot())
             sectors += r.sectors;
         CHECK(log.snapshot().size() == 3 && sectors == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Held music already waited: released, it loads with no stage on screen and no frames run, as on a page that stays on the copy's
+    // stream and never draws the stage (the page build's music otherwise waits for both, or for its delay)
+    TEST(sound_engine_released_music_waits_for_no_stage_or_frames)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500), small = testStream(40);
+        RunLog log, voice;
+        const auto read = timedReader(820, big, small, 0, log, voice);
+        e.setReader([&read](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn == 820 && sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));   // a header that was a download: the music's waits apply
+            return read(lsn, sectors, dst);
+        });
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 20000);
+        e.holdMusic(true);
+        CHECK(e.playStream(820, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && log.snapshot().size() == 3);
         e.stopAll();
         e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.setFrameLocked(false);
@@ -3571,16 +3590,9 @@ namespace
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);
         const std::vector<uint8_t> small = testStream();
-        std::atomic<int> runs{0};
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            const std::vector<uint8_t> &f = lsn == 770 ? big : small;
-            if (lsn < 770 || lsn > 774 || sectors * 2048u > f.size())
-                return false;
-            if (lsn == 770 && sectors > 1)
-                ++runs;
-            std::memcpy(dst, f.data(), sectors * 2048u);
-            return true;
-        });
+        RunLog log, voice;
+        e.setReader(timedReader(770, big, small, 0, log, voice));
+        auto runs = [&] { return log.snapshot().size(); };
         e.setFrameLocked(true);
         const uint32_t music = e.playStream(770, 0x400, 0, 1);
         CHECK(music != 0);
@@ -3589,17 +3601,17 @@ namespace
         st.add(e.rollbackPiece());
         rb::Snapshot donor;
         st.save(donor, 0);
-        loadOtherStreams(e, 771);   // this PC's loads of that place are gone: a restore makes a new one
+        loadOtherStreams(e, 770 + kVoiceAt);   // this PC's loads of that place are gone: a restore makes a new one
         const rb::Snapshot named = withoutRemadeBlobs(donor);
         e.holdMusic(true);
-        const int before = runs;
+        const size_t before = runs();
         CHECK(st.load(named) && e.playing(music));
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        CHECK(runs == before && !e.streamsLoaded());
+        CHECK(runs() == before && !e.streamsLoaded());
         CHECK(e.holdMusic(false) == 1);
         for (int i = 0; i < 200 && !e.streamsLoaded(); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        CHECK(runs == before + 1 && e.streamsLoaded());
+        CHECK(runs() == before + 3 && e.streamsLoaded());
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
