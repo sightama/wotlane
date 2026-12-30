@@ -2,7 +2,7 @@
 // ABOUTME: game frames a second from its periodic diag reports, the reasons it was taken out and the verdict of an arm. Run: node --test tools/browser_mp_test/test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { armPassed, droppedReasons, pageGfps, serverEvents } from '../lone_world.mjs';
+import { armPassed, droppedReasons, inFightAtEnd, pageGfps, serverEvents } from '../lone_world.mjs';
 
 test('serverEvents counts the page\'s take-outs, its fights, the city changes and its arrivals', () => {
   const log = [
@@ -70,4 +70,14 @@ test('armPassed self-rejoin: the seat went before the game connected, the page s
   assert.equal(armPassed({ expect: 'self-rejoin', reasons: [], rotations: 0, inFight: false, reached: 0, leftUnconnected: true, notes: said }), false);
   assert.equal(armPassed({ expect: 'self-rejoin', reasons: [], rotations: 0, inFight: true, reached: 1, leftUnconnected: true, notes: [] }), false);
   assert.equal(armPassed({ expect: 'self-rejoin', reasons: [], rotations: 0, inFight: true, reached: 1, leftUnconnected: false, notes: said }), false);
+});
+
+test('inFightAtEnd: the page reached a fight after the last city change and has not left it since', () => {
+  const moved = '[server] lobby WRLD: the fight on stage 11 is over; the world moves to stage 4';
+  const reached = '[server] lobby 0: Lone reached the match (player 1)';
+  const left = '[server] lobby WRLD: Lone left the match (neutral from frame 812)';
+  assert.equal(inFightAtEnd([reached, moved, reached].join('\n')), true);
+  assert.equal(inFightAtEnd([reached, moved].join('\n')), false);
+  assert.equal(inFightAtEnd([moved, reached, left].join('\n')), false);
+  assert.equal(inFightAtEnd([moved, reached, left, reached].join('\n')), true);
 });

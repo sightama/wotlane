@@ -81,6 +81,12 @@ export function serverEvents(log) {
   };
 }
 
+// whether the page is in a fight at the end: it reached one after the last city change and has not left it since
+export function inFightAtEnd(log) {
+  const since = log.split('the world moves to stage').pop();
+  return since.lastIndexOf('Lone reached the match') > since.lastIndexOf('Lone left the match');
+}
+
 // why the server took the page out (its diag event=dropped reasons), in order
 export function droppedReasons(diagText) {
   return diagText.split('\n').map((l) => / event=dropped player=Lone reason=([a-z_]+)/.exec(l)?.[1]).filter(Boolean);
@@ -104,7 +110,6 @@ const LIVE_FLAGS = ['--world', '--world-vote', '45', '--world-park-seats', '--cl
 // a page with nothing of the site, for Player.open (it waits for the monster picker) before a cold visit: nothing is fetched or cached
 const BLANK_FRONT = 'data:text/html,<input id="name"><select id="monster"><option>3</option></select>';
 
-// the disc chunks (1 MiB each) the page keeps in its Cache API (disc_cache.js), all files
 // the page's storage use and quota, MB (navigator.storage.estimate)
 async function storageMb(page) {
   return page.evaluate(async () => {
@@ -113,6 +118,7 @@ async function storageMb(page) {
   }).catch(() => null);
 }
 
+// the disc chunks (1 MiB each) the page keeps in its Cache API (disc_cache.js), all files
 async function cachedDiscChunks(page) {
   return page.evaluate(async () => {
     let n = 0;
@@ -136,27 +142,30 @@ async function main() {
   const build = JSON.parse(readFileSync(join(o.site, 'version.json'), 'utf8')).sim;
   const worldArgs = async (stages) => [...LIVE_FLAGS, '--world-build', build, '--world-rotate', String(o.rotate), '--world-stages', stages,
     '--copy-secret-file', secret, '--copy-listen', `127.0.0.1:${await freePort()}`];
-  const target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs: await worldArgs(o.stages) });
-  // the warm visit's server: same page origin (the web server above), so the same caches
-  const warmWs = await freePort();
   const warmLog = join(o.out, 'warm_server.log');
-  const warm = spawn(o.server, ['--port', String(await freePort()), '--ws-port', String(warmWs), ...(await worldArgs(o.warmStages))],
-    { stdio: ['ignore', 'pipe', 'pipe'] });
-  let warmText = '';
-  warm.stdout.on('data', (d) => { warmText += d; });
-  warm.stderr.on('data', (d) => { warmText += d; });
-  // a server that refuses its flags exits at once: say so with its own words, not a page that waits for a join button
-  for (const until = Date.now() + 10000; !/WebSocket \(browser\) lobby/.test(warmText); await sleep(100))
-    if (warm.exitCode !== null || Date.now() > until) throw new Error(`the warm visit's server did not start:\n${warmText}`);
-  const proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: o.rtt, jitter: 0 }], spikes: [], losses: [], uplinks: [], logPath: join(o.out, 'proxy.log') });
-  const pw = await loadPlaywright();
-  // a persistent profile, as a phone's browser has: an incognito context's small storage quota stops the disc cache (disc_cache.js stores
-  // nothing past 90 % of the quota) after the warm visit, and the test stage's chunks would never be kept
   const profile = join(o.out, 'profile');
-  const browser = await pw.chromium.launchPersistentContext(profile, { ...chromiumOptions({ browser: o.browser }), viewport: { width: 640, height: 900 } });
   const notes = [];
   let reloads = -1, rejoins = 0, code = 1, warmChunks = -1, warmStorage = null;
+  // started inside the try, so a start that fails leaves nothing running
+  let target = null, warm = null, proxy = null, browser = null, warmText = '', warmWs = 0;
   try {
+    target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs: await worldArgs(o.stages) });
+    if (!o.cold) {
+      // the warm visit's server: same page origin (the web server above), so the same caches
+      warmWs = await freePort();
+      warm = spawn(o.server, ['--port', String(await freePort()), '--ws-port', String(warmWs), ...(await worldArgs(o.warmStages))],
+        { stdio: ['ignore', 'pipe', 'pipe'] });
+      warm.stdout.on('data', (d) => { warmText += d; });
+      warm.stderr.on('data', (d) => { warmText += d; });
+      // a server that refuses its flags exits at once: say so with its own words, not a page that waits for a join button
+      for (const until = Date.now() + 10000; !/WebSocket \(browser\) lobby/.test(warmText); await sleep(100))
+        if (warm.exitCode !== null || Date.now() > until) throw new Error(`the warm visit's server did not start:\n${warmText}`);
+    }
+    proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: o.rtt, jitter: 0 }], spikes: [], losses: [], uplinks: [], logPath: join(o.out, 'proxy.log') });
+    const pw = await loadPlaywright();
+    // a persistent profile, as a phone's browser has: an incognito context's small storage quota stops the disc cache (disc_cache.js
+    // stores nothing past 90 % of the quota) after the warm visit, and the test stage's chunks would never be kept
+    browser = await pw.chromium.launchPersistentContext(profile, { ...chromiumOptions({ browser: o.browser }), viewport: { width: 640, height: 900 } });
     const url = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[0]}&WOTM_AIVSAI=1&world=1`;
     const warmUrl = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${warmWs}&WOTM_AIVSAI=1&world=1`;
     const p = await Player.open(null, { context: browser, name: 'Lone', index: 0, monster: 3, url: o.cold ? BLANK_FRONT : warmUrl, env: o.spin > 0 ? { WOTM_FRAMESPIN: String(o.spin) } : {} });
@@ -173,7 +182,6 @@ async function main() {
       console.log(`warm visit: stages ${o.warmStages}, ${warmChunks} disc chunk(s) cached, storage ${warmStorage?.usage} of ${warmStorage?.quota} MB`);
       await p.page.goto('about:blank');
       warm.kill('SIGTERM');
-      writeFileSync(warmLog, warmText);
     }
     if (o.httpMbps > 0) {
       const cdp = await p.page.context().newCDPSession(p.page);
@@ -215,7 +223,7 @@ async function main() {
     const diagText = readdirSync(diagDir, { recursive: true }).map(String).filter((f) => f.endsWith('.log')).map((f) => readFileSync(join(diagDir, f), 'utf8')).join('\n');
     const gfps = pageGfps(diagText);
     const median = gfps.length ? [...gfps].sort((a, b) => a - b)[gfps.length >> 1] : NaN;
-    const inFight = /Lone reached the match/.test(target.serverLog().split('the world moves to stage').pop());
+    const inFight = inFightAtEnd(target.serverLog());
     const reasons = droppedReasons(diagText);
     const endChunks = await cachedDiscChunks(p.page);
     const summary = { options: o, build, renderer, ...ev, takenOutCount: ev.takenOut.length, reasons, gfpsMedian: median, gfpsReports: gfps.length,
@@ -231,12 +239,12 @@ async function main() {
     console.log(`arm ${o.expect}: ${passed ? 'passed' : 'FAILED'}`);
     code = passed ? 0 : 1;
   } finally {
-    if (warm.exitCode === null) warm.kill('SIGTERM');
-    writeFileSync(warmLog, warmText);
-    await browser.close().catch(() => {});
+    if (warm && warm.exitCode === null) warm.kill('SIGTERM');
+    if (warm) writeFileSync(warmLog, warmText);
+    await browser?.close().catch(() => {});
     rmSync(profile, { recursive: true, force: true });   // hundreds of MB of cached disc
-    proxy.stop?.();
-    await target.stop();
+    proxy?.stop?.();
+    await target?.stop();
   }
   process.exit(code);
 }
