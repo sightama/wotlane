@@ -3697,6 +3697,112 @@ namespace
         e.setReader(nullptr);
     }
 
+    // A release with nothing held changes nothing: music that was never held keeps its waits (here, its 30 frames) and its queue place
+    TEST(sound_engine_release_with_nothing_held_leaves_music_waiting)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> track = testStream(1500);
+        DiscLog log;
+        e.setReader(discReader({{880, &track, 150}}, log));   // a download: the music's waits apply
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 20000);
+        CHECK(e.playStream(880, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!e.streamsLoaded() && sectorsOf(log, 880) == 0);
+        for (int f = 0; f < 31; ++f)   // its frames run (heard, and mixed so nothing is left for the next tests): it loads, whole and once
+        {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+        }
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 880) == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A parked load that a snapshot still holds (the fight's first frame, kept all fight) stays, but the finished loads after it still
+    // make room: the first of more than kStreamLoads short streams is read again when it plays again
+    TEST(sound_engine_parked_load_a_snapshot_holds_does_not_keep_later_loads)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> track = testStream(1500), shortOne = testStream();
+        DiscLog log;
+        e.setReader(discReader({{870, &track}, {6100, &track}, {2900, &shortOne}, {2905, &shortOne}, {2910, &shortOne},
+                                {2915, &shortOne}, {2920, &shortOne}, {2925, &shortOne}}, log));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        CHECK(e.playStream(870, 0x400, 0, 1) != 0);
+        rb::Snapshot firstFrame;   // holds the parked load's samples all along
+        st.save(firstFrame, 0);
+        e.stopAll();
+        CHECK(e.playStream(6100, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        e.waitStreams();
+        e.stopAll();
+        for (uint32_t lsn = 2900; lsn <= 2925; lsn += 5)
+        {
+            CHECK(e.playStream(lsn, 0x400, 0, 1) != 0);
+            e.waitStreams();
+            e.stopAll();
+        }
+        CHECK(sectorsOf(log, 2900) == 3);
+        CHECK(e.playStream(2900, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        CHECK(sectorsOf(log, 2900) == 6 && sectorsOf(log, 870) == 0);
+        e.stopAll();
+        CHECK(st.load(firstFrame));   // the parked load is still there for it: read now, once
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 870) == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A state that names a parked load's stream without its samples (another player's) gets that load back, not a second one, and the
+    // game starting the stream after that shares it
+    TEST(sound_engine_named_stream_of_a_parked_load_takes_that_load)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> track = testStream(1500);
+        DiscLog log;
+        e.setReader(discReader({{890, &track}, {6200, &track}}, log));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        const uint32_t music = e.playStream(890, 0x400, 0, 1);
+        CHECK(music != 0);
+        rb::Snapshot playing;
+        st.save(playing, 0);
+        const rb::Snapshot named = withoutRemadeBlobs(playing);
+        playing = rb::Snapshot{};
+        e.stopAll();
+        CHECK(e.playStream(6200, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        e.waitStreams();
+        CHECK(sectorsOf(log, 890) == 0);
+        CHECK(st.load(named) && e.playing(music));
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 890) == 1500);
+        e.stopAll();
+        CHECK(e.playStream(890, 0x400, 0, 1) != 0);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 890) == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // a restored state's stream names come from another player's machine: one out of the range a header may give (a channel turn of
     // 0 or not of whole blocks, more than 64 MB) is refused, and so are new loads asking for more than 128 MB in all, before any is made
     TEST(sound_engine_refuses_named_streams_out_of_range_or_too_big_in_all)
