@@ -1,6 +1,6 @@
 // ABOUTME: One page alone in a local world fight on the server clock with no copy (its host never connects), on a slow line and a slow
 // ABOUTME: device, for minutes and across a city change: says whether the server took it out and what the page showed meanwhile.
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -22,8 +22,9 @@ const USAGE = `usage: node tools/browser_mp_test/lone_world.mjs --site <web_dist
                       behind_clock (the second old-server setup, with --http-mbps 0); with --cold, join-out: pass
                       when its seat went before its game connected, join-in: pass when its game reached the fight
   --cold              no warm visit: a first time visitor with an empty profile, throttled from the first byte
-  --hands-off         never click the join button for the page (it must join again by itself); with --cold, --expect self-rejoin:
-                      pass when its seat went before its game connected, it said why and reached a fight by itself
+  --hands-off         never click the join button or the stall card's button for the page (it must join again by itself; with
+                      --expect stay, the city changes too); with --cold, --expect self-rejoin: pass when its seat went before its
+                      game connected, it said why and reached a fight by itself (self-rejoin needs --hands-off)
   --rtt 245           the page's round trip to the server, ms (a lag proxy link)
   --http-mbps 1.4     the page's downloads (the disc read over the network) at most this many megabits/s, on the test visit (the warm one is not held back); 0: not held back
   --spin 0            WOTM_FRAMESPIN=<ms> for the page's game: a slower device (0: none)
@@ -60,7 +61,7 @@ function parseArgs(argv) {
   if (!['chromium', 'chromium-gpu'].includes(o.browser)) { console.error('--browser: chromium or chromium-gpu'); process.exit(2); }
   if (!['stay', 'out', 'behind', 'join-out', 'join-in', 'self-rejoin'].includes(o.expect)) { console.error('--expect: stay, out, behind, join-out, join-in or self-rejoin'); process.exit(2); }
   if (['join-out', 'join-in', 'self-rejoin'].includes(o.expect) !== o.cold) { console.error('--expect join-out, join-in and self-rejoin go with --cold, stay and out without it'); process.exit(2); }
-  if ((o.expect === 'self-rejoin') !== o.handsOff) { console.error('--expect self-rejoin goes with --hands-off'); process.exit(2); }
+  if (o.expect === 'self-rejoin' && !o.handsOff) { console.error('--expect self-rejoin goes with --hands-off'); process.exit(2); }
   if (o.warmStages.split(',').some((s) => o.stages.split(',').includes(s))) { console.error('--warm-stages must share no city with --stages'); process.exit(2); }
   return o;
 }
@@ -141,6 +142,7 @@ async function main() {
   mkdirSync(o.out, { recursive: true });
   const diagDir = join(o.out, 'diag');
   rmSync(diagDir, { recursive: true, force: true });   // a run in a folder used before reads only its own server's diagnostics
+  rmSync(join(o.out, 'page.log'), { force: true });   // appended to line by line
   const secret = join(o.out, 'copy.secret');
   writeFileSync(secret, randomBytes(16).toString('hex') + '\n');
   const build = JSON.parse(readFileSync(join(o.site, 'version.json'), 'utf8')).sim;
@@ -173,6 +175,8 @@ async function main() {
     const url = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[0]}&WOTM_AIVSAI=1&world=1`;
     const warmUrl = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${warmWs}&WOTM_AIVSAI=1&world=1`;
     const p = await Player.open(null, { context: browser, name: 'Lone', index: 0, monster: 3, url: o.cold ? BLANK_FRONT : warmUrl, env: o.spin > 0 ? { WOTM_FRAMESPIN: String(o.spin) } : {} });
+    // every line the page prints, the lines just before a reload included (the page's own log is read every 2 s and starts over on a reload)
+    p.page.on('console', (m) => appendFileSync(join(o.out, 'page.log'), `${new Date().toISOString().slice(11, 23)} ${m.text()}\n`));
     // warm visit: unthrottled, until the page's game reached the warm fight and played 15 s of it (5 min at most)
     if (!o.cold) {
       await p.page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
