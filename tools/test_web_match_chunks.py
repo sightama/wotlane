@@ -73,7 +73,8 @@ class MatchChunksTest(unittest.TestCase):
         lizard = fight(1, [3, 3], ['LVL/CENTRAL.NGP', 'MON/LIZARD0.NGP', 'RST/LIZARD.CHR', 'SND/LIZRD_LS.BNK', 'VAG/GEN1AMB.VPK'])
         t = wmc.table([monkey, lizard], [monkey], files, GAME)
         music = CHUNK['VAG/GEN1AMB.VPK']
-        self.assertEqual(t['music'], {'1': [music, music + 1, music + 2]})
+        # the stream's first chunk is not music: the game reads its header (the file's first sector) before the stage is on screen
+        self.assertEqual(t['music'], {'1': [music + 1, music + 2]})
         self.assertEqual(t['stages']['1'], [CHUNK['LVL/CENTRAL.NGP'], music, music + 1, music + 2])   # the stage keeps its music too
 
     def test_the_table_has_each_chunk_s_first_read_after_the_match_line(self):
@@ -87,6 +88,17 @@ class MatchChunksTest(unittest.TestCase):
         # ms after each log's "[match] 1:" line (3.88 s), the earliest of all logs; a read before that line or after the stage is on
         # screen gives no time (METRO before it)
         self.assertEqual(t['at'], {str(CHUNK['LVL/CENTRAL.NGP']): 100, str(CHUNK['MON/MONKEY0.NGP']): 120, str(CHUNK['MON/LIZARD0.NGP']): 1120})
+
+    def test_a_music_stream_s_first_chunk_stays_with_the_load(self):
+        big = 3 * MIB
+        files = [(0, MIB, 'LVL/CENTRAL.NGP'), (SECTORS_PER_MIB, big, 'VAG/GEN1AMB.VPK')]
+        self.assertEqual(wmc.music_chunks([0, 1, 2, 3], files), [2, 3])
+
+    def test_another_stage_s_stream_starting_in_the_last_chunk_stays_music(self):
+        # GEN1AMB fills chunks 1 to 3 and ends in chunk 3 halfway, where GEN2AMB (another stage's music) starts
+        files = [(0, MIB, 'LVL/CENTRAL.NGP'), (SECTORS_PER_MIB, 5 * MIB // 2, 'VAG/GEN1AMB.VPK'),
+                 (7 * SECTORS_PER_MIB // 2, 3 * MIB, 'VAG/GEN2AMB.VPK')]
+        self.assertEqual(wmc.music_chunks([0, 1, 2, 3], files), [2, 3])
 
     def test_the_table_lists_the_low_resolution_banks_of_fights_of_three_and_more(self):
         files = FILES + [(31 * SECTORS_PER_MIB - 1, 8192, 'SND/MANTS_LS.BNK'), (40 * SECTORS_PER_MIB, 4096, 'SND/APE_S.BNK'),

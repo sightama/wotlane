@@ -106,13 +106,16 @@ MUSIC_BYTES = 2 << 20   # native/wotm_snd.hpp kMusicBytes: a stream this big is 
 
 def music_chunks(chunks, files):
     """The `chunks` that only music streams (VAG/*.VPK of MUSIC_BYTES or more) cover: a stage's fight can be on screen without them.
-    A chunk that also holds any other file is not one."""
+    A chunk that also holds any other file is not one, and neither is one that holds the first sector of a stream of the stage's own
+    (one that lies wholly in `chunks`): the game reads each of its streams' header there before the stage is on screen."""
+    music = [(lsn, size, name) for lsn, size, name in files if name.startswith('VAG/') and name.endswith('.VPK') and size >= MUSIC_BYTES]
+    own = [lsn for lsn, size, name in music if set(chunks_of([name], files)) <= set(chunks)]
     out = []
     for c in chunks:
         lo, hi = c * MIB, (c + 1) * MIB
         inside = [name for lsn, size, name in files if lsn * SECTOR < hi and lo < lsn * SECTOR + max(size, 1)]
-        music = [name for lsn, size, name in files if name.startswith('VAG/') and name.endswith('.VPK') and size >= MUSIC_BYTES]
-        if inside and all(name in music for name in inside):
+        header = any(lo <= lsn * SECTOR < hi for lsn in own)
+        if inside and not header and all(name in {n for _, _, n in music} for name in inside):
             out.append(c)
     return out
 

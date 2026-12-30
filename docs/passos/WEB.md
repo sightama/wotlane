@@ -94,8 +94,10 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   loaded by nothing) in place of the 2-fighter `_S` ones, but for the first fighter of exactly 3 (`SoundManager::loadRTSoundBanks`), so its
   prefetch leaves out the other fighters' `few`: the chunks that only their monster's `SND/<MONSTER>_S.BNK` covers, unless another list of
   the match has them; and it loads the stage's music (`music`: the
-  stage chunks that only `VAG/*.VPK` streams of 2 MiB or more cover) once the stage is on screen; the music's header sectors are read
-  during the load, on demand (prefetched, a header would make the whole stream load at once, beside the load). The boot's prefetch is
+  stage chunks that only `VAG/*.VPK` streams of 2 MiB or more cover) once the stage is on screen; the chunk with the first sector of
+  each of the stage's own streams is not `music`: the load reads each stream's header there just before the first frame, so the
+  prefetch has it. A header read that comes at once (`kAtOnceMs`) starts its stream's load without the `kMusicLoadFrames` wait
+  (`native/wotm_snd.hpp` `playStream`). The boot's prefetch is
   what the load reads: the banks in, the music out, so the music's download does not share the line with the load; the range disc reads
   the music beside the page's thread, so the page never waits on it (on the WASMFS fetch backend a stream read the cache cannot serve
   would hold the page until it is in). A lobby that waits warms its match with the music and the banks; the whole-game prefetch has the
