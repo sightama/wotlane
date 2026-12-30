@@ -446,6 +446,7 @@ void dbInitDbTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             }
             else if (!g_active.empty())
                 applyActive(rdram);
+            std::fprintf(stderr, "[diag] cspool at the stage's dbInitDb: free %u\n", wotmDiagCsFree(rdram));
         }
     }
     g_origDbInitDb(rdram, ctx, runtime);

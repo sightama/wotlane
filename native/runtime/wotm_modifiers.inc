@@ -83,6 +83,18 @@ namespace wotm_modifiers
 
     void initAfterDbLoadGravity(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        if (ctx->pc == kInitAfterDbLoad)
+        {
+            const uint32_t game = wotm::sym::shellGame;
+            const uint32_t n = READ32(game + 0x1203D4u);
+            unsigned missing = 0;
+            for (uint32_t i = 0; i < n && i < 30; ++i)
+            {
+                const uint32_t m = READ32(wotm::bigfight::monsterEntryAddr(game, i)) & 0x7FFFFFFu;
+                if (!m || !READ32(m + 0xCu)) ++missing;
+            }
+            std::fprintf(stderr, "[diag] cspool at InitAfterDbLoad: free %u, %u monsters, %u without a _cs\n", wotmDiagCsFree(rdram), n, missing);
+        }
         if (ctx->pc == kInitAfterDbLoad && on(md::Jump))
         {
             const uint32_t game = READ32(wotm::sym::game) & 0x1FFFFFFFu;

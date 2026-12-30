@@ -471,6 +471,17 @@ namespace wotm_world
         if (ctx->pc == kGameUpdate)
             parkSeats(rdram, ctx, runtime);
         withGrownBodies(rdram, ctx, runtime, kGameUpdate, g_origGameUpdate);
+        if (ctx->pc == kGameUpdate)   // diag (not for merge): the fewest free _cs during the fight, every 900 updates
+        {
+            static unsigned calls = 0, low = 5000, lowAll = 5000;
+            const unsigned f = wotmDiagCsFree(rdram);
+            low = std::min(low, f), lowAll = std::min(lowAll, f);
+            if (++calls % 900u == 0)
+            {
+                std::fprintf(stderr, "[diag] cspool update %u: free %u, fewest %u in the last 900, fewest %u overall\n", calls, f, low, lowAll);
+                low = 5000;
+            }
+        }
     }
     void gameUpdate2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { withGrownBodies(rdram, ctx, runtime, kGameUpdate2, g_origGameUpdate2); }
 

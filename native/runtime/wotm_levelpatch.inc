@@ -30,6 +30,23 @@
 
 extern std::atomic<bool> g_wotmLevelReloadKey;   // wotm_levelreload.inc: F10 reload key, cleared at stage load
 
+// diag (not for merge): CsPool's free _cs (the inactive list up to its head node, whose cs is 0)
+inline unsigned wotmDiagCsFree(const uint8_t *rdram)
+{
+    const uint32_t head = wotm::sym::x_6CsPool_m_inactiveList;
+    unsigned n = 0;
+    uint32_t node;
+    std::memcpy(&node, rdram + head + 4u, 4);
+    while (node && node != head && n < 5000)
+    {
+        uint32_t cs;
+        std::memcpy(&cs, rdram + (node & 0x1FFFFFFu), 4);
+        if (!cs) break;
+        ++n;
+        std::memcpy(&node, rdram + (node & 0x1FFFFFFu) + 4u, 4);
+    }
+    return n;
+}
 namespace wotm_levelpatch
 {
 namespace lp = wotm::levelpatch;
