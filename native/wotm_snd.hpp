@@ -663,7 +663,7 @@ public:
                 else if (musicLoadDelayMs_) load->notBefore = std::chrono::steady_clock::now() + std::chrono::milliseconds(musicLoadDelayMs_);
             }
             for (u32 c = 0; c < hd.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(hd.perCh, u8(0));
-            while (loads_.size() >= kStreamLoads && loads_.back()->done) loads_.pop_back();   // the oldest finished ones make room
+            makeRoom();
             loads_.insert(loads_.begin(), load);
             {
                 std::lock_guard<std::mutex> lg(loadM_);
@@ -1458,6 +1458,13 @@ private:
             if (st_.sounds[size_t(s)].kind == 2 && streamData_[size_t(2 * s)] == l.bytes[0]) return true;
         return false;
     }
+    // The oldest loads make room for a new one: finished ones, and parked ones whose samples nothing else holds (no sound, no snapshot
+    // a rollback could restore) (under m_)
+    void makeRoom() {
+        while (loads_.size() >= kStreamLoads &&
+               (loads_.back()->done || (loads_.back()->parked && loads_.back()->bytes[0].use_count() == 1)))
+            loads_.pop_back();
+    }
     // A parked load that a sound plays again (the game starts it, a rollback restores a state playing it) goes back in the queue (under m_)
     void unpark(const std::shared_ptr<StreamLoad> &l) {
         if (!l->parked) return;
@@ -2123,7 +2130,7 @@ inline void Engine::loadState(rollback::Reader &r) {
     for (const auto &l : loads_)   // a held load parked at its release that this state plays again: it loads after all
         if (l->parked && played(*l)) unpark(l);
     for (auto &load : newLoads) {
-        while (loads_.size() >= kStreamLoads && loads_.back()->done) loads_.pop_back();   // the oldest finished ones make room
+        makeRoom();
         loads_.insert(loads_.begin(), load);
         {
             std::lock_guard<std::mutex> lg(loadM_);
