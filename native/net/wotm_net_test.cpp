@@ -13134,9 +13134,10 @@ namespace
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 
-    // a 64 MB member who comes while the only human's big-map fight starts has no seat in it, but waits for the next fight, which a
-    // world standing still for a slow loader holds back: a second human, as before the start (Server::humansBesides). The clock stops
-    // waiting for Ana, and her game, still loading, goes clockStartTimeoutMs after Bia came
+    // a 64 MB member who comes into the only human's big-map fight has no seat in it, but waits for the next fight, which a world
+    // standing still for a slow loader holds back: a second human, as before the start (Server::humansBesides). Ana, alone and still
+    // loading past clockStartTimeoutMs, is waited for; once Bia waits, the clock stops waiting for her, and her game goes
+    // clockStartTimeoutMs after Bia came (not at once: counted from the arrival, Match::ClockState::loneEndedAt)
     TEST(lone_state_ends_when_a_64_mb_member_waits_out_the_big_map_fight)
     {
         const fs::path dir = tempDir("lonebigwait");
@@ -13150,8 +13151,10 @@ namespace
         std::vector<std::unique_ptr<LineSocket>> lines;
         auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false, {"ram=128"});
         WorldMember *ana = ms[0].get();
-        ana->firstFrameDelay = std::chrono::milliseconds(9000);
+        ana->firstFrameDelay = std::chrono::milliseconds(15000);   // later than the whole test
         ana->play();
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockStartTimeoutMs + 500));
+        CHECK(ana->client.status() == MatchClient::Status::Running);   // alone: waited for past clockStartTimeoutMs
         LineSocket b;
         CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
         CHECK(readUntil(b, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);

@@ -5980,8 +5980,9 @@ namespace wotm_net
         const Clock::time_point now = Clock::now();
         Match::ClockState &c = m.clock;
         // A world fight's one human holds up nobody: the clock waits for it (ServerConfig::loneLoadMs). A second human (a joiner's seat,
-        // a watcher, a member waiting out a big-map fight for the next one) ends that: the formerly lone member gets its grace from then, and with no copy to stream it if it cannot keep up, the
-        // copy is asked for now and a take-out waits copyChanceMs for it. Back to one human (the joiner left): waited for again
+        // a watcher, a member waiting out a big-map fight for the next one) ends that: the formerly lone member gets its grace from
+        // then, and with no copy to stream it if it cannot keep up, the copy is asked for now and a take-out waits copyChanceMs for it.
+        // Back to one human (the joiner left): waited for again
         const int lone = loneSeat(m, l);
         if (lone != c.lone)
         {
