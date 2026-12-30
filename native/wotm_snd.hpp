@@ -650,7 +650,7 @@ public:
         std::shared_ptr<StreamLoad> load;
         const StreamName place{lsn, hd.start, hd.perCh, hd.inter, hd.nch};
         for (const auto &l : loads_)   // a stream started again while it loads (a frame run again by a rollback) shares the samples being loaded
-            if (samePlace(l->place(), place)) load = l;
+            if (samePlace(l->place(), place)) { load = l; break; }   // the newest
         if (load) unpark(load);
         if (!load) {
             load = std::make_shared<StreamLoad>();
@@ -692,6 +692,7 @@ public:
         {
             std::lock_guard<std::mutex> g(m_);
             std::lock_guard<std::mutex> lk(loadM_);
+            if (!on && !musicHeld_) return 0;   // nothing held: a release changes nothing
             musicHeld_ = on;
             for (auto it = loadQueue_.begin(); it != loadQueue_.end();) {
                 const std::shared_ptr<StreamLoad> &s = *it;
@@ -1458,12 +1459,13 @@ private:
             if (st_.sounds[size_t(s)].kind == 2 && streamData_[size_t(2 * s)] == l.bytes[0]) return true;
         return false;
     }
-    // The oldest loads make room for a new one: finished ones, and parked ones whose samples nothing else holds (no sound, no snapshot
-    // a rollback could restore) (under m_)
+    // The oldest loads that may go make room for a new one: finished ones, and parked ones whose samples nothing else holds (no sound,
+    // no snapshot a rollback could restore). One that must stay (loading, or parked and held) is passed over (under m_)
     void makeRoom() {
-        while (loads_.size() >= kStreamLoads &&
-               (loads_.back()->done || (loads_.back()->parked && loads_.back()->bytes[0].use_count() == 1)))
-            loads_.pop_back();
+        for (size_t i = loads_.size(); i > 0 && loads_.size() >= kStreamLoads; --i) {
+            const StreamLoad &l = *loads_[i - 1];
+            if (l.done || (l.parked && l.bytes[0].use_count() == 1)) loads_.erase(loads_.begin() + ptrdiff_t(i - 1));
+        }
     }
     // A parked load that a sound plays again (the game starts it, a rollback restores a state playing it) goes back in the queue (under m_)
     void unpark(const std::shared_ptr<StreamLoad> &l) {
