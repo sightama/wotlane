@@ -2,7 +2,7 @@
 // ABOUTME: and whether the server's logs were read at all. Run: node --test tools/browser_mp_test/test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lobbyRefusal, PageLog, serverLogsRead, shotRefusal } from '../lib/stream_live.mjs';
+import { lastJoinerRefused, lobbyRefusal, PageLog, serverLogsRead, shotRefusal } from '../lib/stream_live.mjs';
 
 test('seats-full on the live site may use net_lobby.py\'s default lobby', () => {
   assert.equal(lobbyRefusal({ scenario: 'seats-full', url: 'https://playwotm.com/' }), '');
@@ -66,4 +66,17 @@ test('--shot is taken from the thin spectator, so only the join scenario takes o
 test('--shot given with no path, or an empty one, is refused (it would end with no picture and pass)', () => {
   assert.match(shotRefusal({ scenario: 'join', shot: '' }), /path/);
   assert.match(shotRefusal({ scenario: 'join', shot: '--vm' }), /\.png/);
+});
+
+// park-fill's last lobby joiner: the server answers world-full once every place is held (wotm_net_server.cpp admitError counts the
+// held places first), so with M1, the browser joiner and six lobby joiners in the 8 places that is the right refusal (2026-12-26:
+// "J7-1e0c: lobby: world-full all 8 places in the world are taken" failed a check that wanted world-busy)
+test('park-fill: world-full is the refusal when all 8 places are this run\'s players, and only then', () => {
+  const full = 'lobby: world-full all 8 places in the world are taken';
+  const busy = 'lobby: world-busy a fight is on (7/8) and the seats a joiner can take are all held; try again soon';
+  assert.equal(lastJoinerRefused({ refusal: full, players: 8 }), true);
+  assert.equal(lastJoinerRefused({ refusal: full, players: 7 }), false);
+  assert.equal(lastJoinerRefused({ refusal: busy, players: 7 }), true);
+  assert.equal(lastJoinerRefused({ refusal: busy, players: 8 }), false);
+  assert.equal(lastJoinerRefused({ refusal: '', players: 8 }), false);
 });

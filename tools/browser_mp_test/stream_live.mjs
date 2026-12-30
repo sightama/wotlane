@@ -1,6 +1,6 @@
 // ABOUTME: Stream-first join, demotion and desync repair on a live site, against its server and the server's copy: headless, muted
 // ABOUTME: members join the global world, then one scenario runs (a stream-first joiner, a member made slow, or a member made to desync).
-// Usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full|park-fill [--url https://playwotm.com/] [--browser firefox]
+// Usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full|park-fill --url <site> [--browser firefox]
 //          [--join-after 25] [--run-after 40] [--vm <site VM> --zone <zone> --project <project>] [--defaults] [--lobby <host:port>] [--late-copy] [--out <dir>]
 //          [--shot <png>]
 //   --shot        join: a screenshot of the thin spectator's page once it has drawn 300 of the copy's frames, to look at the monsters
@@ -22,9 +22,11 @@
 //                 is the shared game server, so a run against another server without it is refused)
 //   park-fill     a solo bots-off start on a server with --world-park-seats (the site's defaults, no bots, no M2): the fight seats
 //                 every place and parks the free ones (MATCH park=1), a browser joiner takes seat 2 with no restart, six joiners from
-//                 tools/net_lobby.py take seats 3 to 8, a seventh is refused (world-busy: every seat held), and M1 and the joiner play on. --lobby as
+//                 tools/net_lobby.py take seats 3 to 8, a seventh is refused (world-full: all 8 places are players), and M1 and the joiner play on. --lobby as
 //                 for seats-full. --late-copy: the copy VM was asleep at the start, so the copy must start in the fight in progress
-//   --url defaults to the live site, https://playwotm.com/: its scenarios then play in the public world, beside anyone in it.
+//   --url (required): the site, https://playwotm.com/ for the live one (its scenarios then play in the public world, beside anyone in
+//                 it) or a local page with its server. Without it, or with an unknown option, a missing value or the next option in a
+//                 value's place, the run stops (exit 2) before any browser starts.
 //   tools/browser_mp_test/dropin_live.mjs checks the other kind of mid-fight join: a donor member's state, then the bot's seat.
 //   --vm, --zone, --project: the site VM (gcloud compute ssh over IAP): the server's journal and diag files of this run are read
 //                 back and checked too (the server's side of each scenario); without them only the pages' own logs are checked
@@ -40,34 +42,44 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 import { envInit } from './lib/player.mjs';
-import { lobbyRefusal, PageLog, serverLogsRead, shotRefusal } from './lib/stream_live.mjs';
+import { liveOptions } from './lib/live_cli.mjs';
+import { lastJoinerRefused, lobbyRefusal, PageLog, serverLogsRead, shotRefusal } from './lib/stream_live.mjs';
 
-const argv = process.argv.slice(2);
-const arg = (name, d) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : d);
-const USAGE = 'usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full|park-fill [--url <site>] [--browser firefox|chrome|chromium] ' +
+const USAGE = 'usage: node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full|park-fill --url <site> [--browser firefox|chrome|chromium] ' +
   '[--join-after <s>] [--run-after <s>] [--vm <name> --zone <zone> --project <project> | --server-log <file> --diag-dir <dir>] [--defaults] [--lobby <host:port>] [--late-copy] [--out <dir>] [--shot <png>]';
-const scenario = arg('--check');
-const vm = arg('--vm'), zone = arg('--zone'), project = arg('--project');
-const serverLog = arg('--server-log'), diagDir = arg('--diag-dir');
-const lobby = arg('--lobby');
-if (!['join', 'demote', 'repair', 'repair-twice', 'bots-off', 'seats-full', 'park-fill'].includes(scenario) || [vm, zone, project].filter(Boolean).length % 3 ||
-    !serverLog !== !diagDir || (vm && serverLog)) {
+const stop = (why) => {
+  console.log(`stopped: ${why}`);
   console.log(USAGE);
   process.exit(2);
+};
+const { values: opts, error } = liveOptions(process.argv.slice(2), {
+  check: { type: 'string' }, browser: { type: 'string', default: 'firefox' }, 'join-after': { type: 'string', default: '25' },
+  'run-after': { type: 'string', default: '40' }, vm: { type: 'string' }, zone: { type: 'string' }, project: { type: 'string' },
+  'server-log': { type: 'string' }, 'diag-dir': { type: 'string' }, defaults: { type: 'boolean', default: false },
+  lobby: { type: 'string' }, 'late-copy': { type: 'boolean', default: false }, out: { type: 'string' }, shot: { type: 'string' },
+});
+if (error) stop(error);
+const scenario = opts.check;
+const vm = opts.vm, zone = opts.zone, project = opts.project;
+const serverLog = opts['server-log'], diagDir = opts['diag-dir'];
+const lobby = opts.lobby;
+if (!['join', 'demote', 'repair', 'repair-twice', 'bots-off', 'seats-full', 'park-fill'].includes(scenario) || [vm, zone, project].filter(Boolean).length % 3 ||
+    !serverLog !== !diagDir || (vm && serverLog)) {
+  stop('--check names no scenario, or --vm/--zone/--project or --server-log/--diag-dir are not given together');
 }
-const site = new URL(arg('--url', 'https://playwotm.com/'));
+const site = new URL(opts.url);
 site.searchParams.set('world', '1');
-const shot = argv.includes('--shot') ? argv[argv.indexOf('--shot') + 1] ?? '' : undefined;   // given with no path: '' (refused)
+const shot = opts.shot;   // a --shot with no path stops the run above (a missing value)
 const refusal = lobbyRefusal({ scenario, url: site.href, serverLog, lobby }) || shotRefusal({ scenario, shot });
 if (refusal) {
   console.log(`error: ${refusal}`);
   process.exit(2);
 }
-const engine = arg('--browser', 'firefox');
-const defaults = argv.includes('--defaults');   // the switches left out of every address: the site's own defaults
-const lateCopy = argv.includes('--late-copy');   // park-fill: the copy VM was asleep at the start, so the copy must start mid-fight
-const joinAfter = Number(arg('--join-after', '25')), runAfter = Number(arg('--run-after', '40'));
-const out = arg('--out') || mkdtempSync(join(tmpdir(), 'stream_live_'));
+const engine = opts.browser;
+const defaults = opts.defaults;   // the switches left out of every address: the site's own defaults
+const lateCopy = opts['late-copy'];   // park-fill: the copy VM was asleep at the start, so the copy must start mid-fight
+const joinAfter = Number(opts['join-after']), runAfter = Number(opts['run-after']);
+const out = opts.out || mkdtempSync(join(tmpdir(), 'stream_live_'));
 mkdirSync(out, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tag = Math.random().toString(16).slice(2, 6);
@@ -296,10 +308,13 @@ try {
     timings.seat2UnparkedMs = unparked ? Date.now() - joinAt : null;
     const joiners = await lobbyJoiners(7);
     const seated = joiners.filter(isSeated);
-    // the lobby joiners only reserve their seats (no game takes them over), so the refusal is the held-seats one, not world-full
-    const full = joiners.filter((j) => /world-busy[^\n]*the seats a joiner can take are all held/.test(j.text) && j.exit === 1);
+    // the places this run's players hold: M1, the joiner in seat 2 and the seated lobby joiners (a lobby joiner's reserved seat holds a
+    // place); all 8 held makes the server's refusal world-full, fewer world-busy
+    const players = 1 + (/player 2 of 8/.test(started) ? 1 : 0) + seated.length;
+    const refused = joiners.filter((j) => j.exit === 1 && lastJoinerRefused({ refusal: refusalOf(j), players }));
     check('six lobby joiners took seats 3 to 8', seated.map(seatOf).sort().join() === '3,4,5,6,7,8', joinerSummary(joiners));
-    check('the seventh was refused at its JOIN (world-busy: every seat held, 8 of 8)', full.length === 1, full.map((j) => `${j.name}: ${refusalOf(j)}`).join(' | '));
+    check(`the seventh was refused at its JOIN (${players} of 8 places held by this run's players: ${players >= 8 ? 'world-full' : 'world-busy'})`,
+      refused.length === 1, joiners.filter((j) => !isSeated(j)).map((j) => `${j.name}: ${refusalOf(j) || `exit ${j.exit}`}`).join(' | '));
     endLobbyJoiners(joiners);
     await sleep(runAfter * 1000);
     const m1Text = await m1.log(), jText = await joiner.log();

@@ -498,7 +498,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   plays the big version only when every fighter seated in it can play that (a 128 MB game, and a 30 Hz device only on the copy's stream);
   otherwise it plays the city's stock version, with no `bigmap=1` for anyone and no `WOTM_BIGMAP` for the copy (`startMatch`,
   `Match::bigMap`). So no player is refused for a big map: one that comes while a fight runs on the big version joins the world without a seat
-  (its `WORLD` lines say `wait=bigmap`, and the page says it waits for the next fight), then joins the next one after the rotation; the rotation
+  (its `WORLD` lines say `wait=bigmap`, and the page says it waits for the next fight), then joins the next one after the rotation
+  (`node tools/browser_mp_test/bigmap_wait.mjs --mods <folder> --browser chromium|firefox` checks it in a browser); the rotation
   and the vote go to a big-map city like any other. A fight on the big version whose last fighter that can play it leaves rotates at once
   (a watcher's game does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
   that said `ram=128` or more: only builds that know big maps say `ram=`, so the field needs no wire level, and the page warms its 128 MB
@@ -759,12 +760,14 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   files, the only donor, the referee settling two members, the copy alone out, the score per holder, the configuration check, the
   spectate delay, a copy that falls behind, exits or never comes, the end with its fight) and `wotm_net_test child_process`. End to end:
   `sh tools/copy_selftest.sh` (native) and `node tools/browser_mp_test/server_copy.mjs` (browsers and a native member). On a live
-  site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full` (headless, muted
+  site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full --url <site>` (headless, muted
   pages against the site's server and copy: a stream-first join, a slow member demoted and promoted back, a desync repaired, a second
   one taken out, a bots-off join restarting the fight, a fifth joiner refused; `--defaults` uses the site's switches, `--vm` reads
   the server's own logs back; `--shot <png>` with `join` saves the thin spectator's page once it has drawn 300 of the copy's frames,
-  to look at the monsters on the server's stream). Its `--url` defaults to the live site, whose public world it then plays in;
-  against any other server, `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
+  to look at the monsters on the server's stream). `--url` is required: `https://playwotm.com/` plays in the live site's public
+  world, a local page names its server (`http://127.0.0.1:<port>/?server=ws://127.0.0.1:<ws port>`); without it, or with an
+  unknown option or a missing value, the run stops (exit 2) before any browser starts. Against any other server, `seats-full`
+  needs `--lobby`. `dropin_live.mjs --url <site>` checks the donor-state join, with the same rules for its options.
 
 ### The copy on another machine
 
@@ -1249,7 +1252,7 @@ cause can be read afterwards without asking anyone to copy logs.
   With rollback on ("Rollback"): `rb_win` (the frames this PC runs past its newest confirmed input), `rb_n` and `rb_frames` (the
   window's rollbacks and frames redone), `rb_redo_ms` (a redone frame, with the state it keeps) and `rb_save_ms` (a state kept).
   `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window over the network and from the
-  browser's disc cache (`web/diag.js` DiscWatch; Firefox's synchronous reads through the helper worker are not counted). A match
+  browser's disc cache (`web/diag.js` DiscWatch, the game's worker threads' synchronous reads included). A match
   start whose first frames came late with a large `disc_net_mb` waited on its download.
 - **What the server adds.** Every 5 s of a started match, one line per player: `transport` (ws or enet), `hz`, `delay`, `rtt_ms`,
   `rtt_high_ms`, `rtt_level_ms` (the round trip the delay covers: what the ping stays at or under 4/5 of the last 8 s), `in_pkts`

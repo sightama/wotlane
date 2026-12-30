@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind, withUpdateNote, updateNote } from './world.js';
+import { worldSummary, worldOnBigMap, worldStatusLine, canToggleWorldBots, bindWorldBots, bindWorldStartNow, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind, seatLetGo, withUpdateNote, updateNote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -430,6 +430,22 @@ test('a fight that took this member out for falling behind rejoins it once a min
   assert.equal(fellBehind(storage, server, 62000).rejoin, true);   // a minute later it may try again
   assert.equal(fellBehind(storage, 'rejected by the server: world-rotating next=4 the world moves to the next city', 200000), null);
   assert.equal(fellBehind(undefined, server, 1000).rejoin, true);   // no storage: it still rejoins (the cap is per tab)
+});
+
+test('a seat the server let go while the game still loaded: the page says so and joins again by itself, three times in ten minutes', () => {
+  const store = new Map();
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  const gone = 'rejected by the server: unknown token (the match ended or it belongs to another server)';
+  const again = { rejoin: true, line: 'The game took too long to load, so the server let your seat go. It is loaded now: joining the world again.' };
+  assert.deepEqual(seatLetGo(storage, gone, 1000), again);
+  assert.deepEqual(seatLetGo(storage, gone, 100000), again);
+  assert.deepEqual(seatLetGo(storage, gone, 200000), again);
+  assert.deepEqual(seatLetGo(storage, gone, 300000), { rejoin: false,
+    line: 'The game took too long to load again, so the server let your seat go. Join the world again when you are ready.' });
+  assert.deepEqual(seatLetGo(storage, gone, 1000 + 600000), again);   // ten minutes after the first try, one more
+  assert.equal(seatLetGo(storage, 'rejected by the server: world-rotating next=4 the world moves to the next city', 2000000), null);
+  assert.equal(seatLetGo(storage, 'rejected by the server: you were taken out of the match: your device or connection could not keep up', 2000000), null);
+  assert.equal(seatLetGo(undefined, gone, 1000).rejoin, true);   // no storage: it still joins again (the cap is per tab)
 });
 
 test('the listed world is on a big map only when its LOBBY row says so (the server tells 128 MB pages alone)', () => {

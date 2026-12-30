@@ -1,5 +1,5 @@
-// ABOUTME: Helpers for stream_live.mjs that decide what it may check: where its lobby-only joiners may go, a page log that outlives
-// ABOUTME: the page's reloads (wotmLog starts over on every load), whether the server's logs were read at all, and when --shot may run.
+// ABOUTME: Helpers for stream_live.mjs that decide what it may check: where its lobby-only joiners may go, a page log that outlives its
+// ABOUTME: reloads (wotmLog starts over on every load), whether the server's logs were read, when --shot may run, park-fill's last refusal.
 
 const LIVE_HOST = 'playwotm.com';
 
@@ -47,4 +47,12 @@ export function shotRefusal({ scenario, shot }) {
 // whether the server's side was read: at least one line names this run's tag (a failed read gives its error text, a wrong tag nothing)
 export function serverLogsRead(text, tag) {
   return text.split('\n').some((l) => l.includes(tag) && !l.startsWith("(the server's logs could not be read"));
+}
+
+// whether park-fill's last lobby joiner got the right refusal, given `players`, the world's places this run's players hold (M1, the
+// browser joiner and the seated lobby joiners). The server says world-full once every place is held (wotm_net_server.cpp admitError
+// counts the held places first) and world-busy while a joiner's seat is still held by no player, so each is right only in its case
+export function lastJoinerRefused({ refusal, players, places = 8 }) {
+  if (players >= places) return new RegExp(`world-full all ${places} places`).test(refusal);
+  return /world-busy[^\n]*the seats a joiner can take are all held/.test(refusal);
 }
