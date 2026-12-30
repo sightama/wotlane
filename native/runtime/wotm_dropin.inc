@@ -19,7 +19,8 @@
 //   kWatchBehind frames behind catches up again unpaced. From the first frame (no join=1) it needs no state at all.
 //   The server's own copy of the fight (WOTM_NETSIM=1 with WOTM_NETWATCH=1, headless; docs/investigacoes/2026-12-05/server-sim) is a
 //   spectator from the first frame that plays the member's part otherwise: it keeps the first frame's hashes and sends its state when
-//   asked (the server asks it first), and it reports every seat's kills and deaths from the fight book whenever they change (Score).
+//   asked (the server asks it first; it keeps the whole first frame too and sends the state XORed with it, wotm_dropin.hpp), and it
+//   reports every seat's kills and deaths from the fight book whenever they change (Score).
 namespace wotm_dropin
 {
     namespace rb = wotm::rollback;
@@ -40,6 +41,7 @@ namespace wotm_dropin
     bool g_joiner = false;
     bool g_streamFirst = false;   // MATCH join=1 thin=1 promote=1 (WOTM_STREAMFIRST=1): draws copy stream while catching up, then promotes
     bool g_demoted = false;       // currently catching up hidden after a server Demote (re-promotes unless demotedForGood)
+    bool g_musicHeld = false;     // a stream-first joiner: the stage's music downloads once it plays or stays on the stream (releaseMusic)
     bool g_repairCapable = false; // WOTM_REPAIR=1 member: keeps compressed first frame and loads copy state on proto::Repair
     bool g_repairing = false;     // currently catching up unpaced after restoring the copy's repair state
     uint32_t g_repairStateFrame = 0;
@@ -49,6 +51,7 @@ namespace wotm_dropin
     uint32_t g_firstFrameMax = 0;            // the fight's starting delay: the frames before it are neutral for everyone
     wotm::dropin::Baseline g_baseline;       // a member's: the first frame's hashes
     rb::Snapshot g_firstFrame;               // a joiner's: the whole first frame, until it rebuilt the room's state on it
+    rb::Snapshot g_donorFirst;               // the server's copy's: the whole first frame, to send its states XORed with it
     // a member's state on its way out; joined when the program ends (a finished thread never joined would end it with std::terminate),
     // while the baseline and the network it uses still exist (both are defined before it)
     struct Encoder
@@ -75,6 +78,8 @@ namespace wotm_dropin
     clk::time_point g_holdingAt;
     wotm_net::PromoteWatch g_promoteWatch;
     wotm_net::PromoteRetry g_promoteRetry;
+    wotm_net::MusicReleaseWatch g_musicWatch;   // when a promoted joiner's held music loads (level with the fight, or the cap)
+    double g_musicLevelMs = wotm_net::MusicReleaseWatch::kLevelMs;   // WOTM_MUSIC_LEVEL_MS (tests: past the cap, the cap releases it)
     wotm_net::DemoteWatch g_demoteWatch;
     wotm_net::DemoteCatchUpGate g_demoteCatchUp;
     wotm_net::DemoteRetryWatch g_demoteRetry;
@@ -109,6 +114,15 @@ namespace wotm_dropin
         const char *rep = std::getenv("WOTM_REPAIR");
         g_repairCapable = rep && std::strcmp(rep, "1") == 0 && !g_watcher && !g_referee && (!wotmThin() || g_streamFirst);
         g_phase = Phase::FirstFrame;
+        if (g_streamFirst)   // the line carries the copy's stream, then the catch-up after promotion; the music's samples only, never its place in the game
+        {
+            g_musicHeld = true;
+            wotmSoundHoldMusic(true);
+            g_musicWatch.sampleRtt(wotm_sync::g_net->rttMs());   // the line before the stream fills it
+            if (const char *lv = std::getenv("WOTM_MUSIC_LEVEL_MS"); lv && *lv)
+                g_musicLevelMs = std::max(0.0, std::atof(lv));
+            std::fprintf(stderr, "[dropin] stream-first: the stage's music waits until it is level with the fight\n");
+        }
         std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n",
                      g_referee ? "the server's copy" : g_watcher ? "watching" : g_streamFirst ? "joining on the stream first" : g_joiner ? "joining" : "a member",
                      g_joiner && !g_streamFirst ? " a fight in progress" : "", bots);
@@ -143,7 +157,9 @@ namespace wotm_dropin
         g_encoder.busy = true;
         g_encoder.thread = std::thread([k = std::move(g_pending)] {
             const auto t1 = clk::now();
-            const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *k.state, g_baseline);
+            // the copy holds the first frame and sends the state XORed with it (it packs far smaller); a member sends it plain
+            const rb::Snapshot *first = g_donorFirst.ends.empty() ? nullptr : &g_donorFirst;
+            const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *k.state, g_baseline, first);
             wotm_sync::g_net->sendSnapshot(k.state->frame, bytes);
             std::fprintf(stderr, "[dropin] sent the state of frame %u: %zu bytes (save %.1f ms, encode %.1f ms)\n", k.state->frame, bytes.size(),
                          k.saveMs, ms(t1, clk::now()));
@@ -260,10 +276,39 @@ namespace wotm_dropin
         wotm_rollback::g_runtime->requestStop();
     }
 
+    // the held music of a stream-first joiner loads now, once per fight: a later demotion keeps it
+    void releaseMusic(const char *why)
+    {
+        if (!g_musicHeld)
+            return;
+        g_musicHeld = false;
+        const size_t held = wotmSoundHoldMusic(false);
+        std::fprintf(stderr, "[dropin] stream-first: the stage's music loads now (%s, %zu held load(s))\n", why, held);
+    }
+
+    // each boundary while the music is held: it loads once the promoted joiner is level with the fight, or at the cap
+    void watchMusic(uint32_t frame)
+    {
+        const uint32_t rtt = wotm_sync::g_net->rttMs();
+        g_musicWatch.sampleRtt(rtt);
+        const uint32_t sealed = wotm_sync::g_net->firstMissing();   // sealed == frame + 1: at the newest sealed frame
+        const uint32_t behind = sealed > frame + 1u ? sealed - frame - 1u : 0u;
+        const double now = ms(g_firstFrameAt, clk::now());
+        const bool playing = g_phase == Phase::Playing && !g_demoted;
+        const auto r = g_musicWatch.update(now, playing, behind, rtt, g_musicLevelMs);
+        if (r == wotm_net::MusicReleaseWatch::Release::Hold)
+            return;
+        const bool level = r == wotm_net::MusicReleaseWatch::Release::Level;
+        std::fprintf(stderr, "[dropin] stream-first: %s at frame %u (%u frame(s) behind, round trip %u ms, base %u ms)\n",
+                     level ? "level with the fight" : "30 s after promotion", frame, behind, rtt, g_musicWatch.baseRtt());
+        releaseMusic(level ? "level with the fight" : "30 s after promotion");
+    }
+
     // a joiner that can't go on: it leaves the fight at once (the server gives its seat back to the bot and frees it for the next
     // joiner) and shows why
     void giveUp(const std::string &why)
     {
+        releaseMusic("left");
         wotm_sync::g_net->stop();
         wotm_sync::netFail(why);
     }
@@ -272,6 +317,7 @@ namespace wotm_dropin
     void stayThin(uint8_t *rdram, const std::string &why)
     {
         std::fprintf(stderr, "[dropin] stream-first: %s; staying on the stream\n", why.c_str());
+        releaseMusic("stays on the stream");
         g_firstFrame = rb::Snapshot{};
         g_demoted = false;
         g_repairing = false;
@@ -342,7 +388,8 @@ namespace wotm_dropin
                 return stayThin(rdram, "first-frame base for demotion retry could not be unpacked");
             rb::Snapshot s;
             std::string err;
-            if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, err) ||
+            if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, g_baseline.firstFrameHash, PS2_RAM_SIZE, bytes.data(), bytes.size(),
+                                      s, err) ||
                 s.frame != stateFrame)
                 return stayThin(rdram, "fresh copy state for demotion retry can't be read (" + err + ")");
             const uint32_t pc = wotm_rollback::g_ctx->pc;
@@ -392,7 +439,8 @@ namespace wotm_dropin
         const auto t1 = clk::now();
         rb::Snapshot s;
         std::string why;
-        if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
+        if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, g_baseline.firstFrameHash, PS2_RAM_SIZE, bytes.data(), bytes.size(), s,
+                                  why))
             return giveUp("the copy's repair state can't be read (" + why + "); join again");
         if (s.frame != stateFrame)
             return giveUp("the copy's repair state frame did not match; join again");
@@ -457,14 +505,14 @@ namespace wotm_dropin
         const auto t1 = clk::now();
         rb::Snapshot s;
         std::string why;
-        if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
+        if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, g_baseline.firstFrameHash, PS2_RAM_SIZE, bytes.data(), bytes.size(), s,
+                                  why))
         {
             if (g_streamFirst)
                 return stayThin(rdram, "the fight's state can't be read (" + why + ")");
             return giveUp("the fight's state can't be read (" + why + "); " + (g_watcher ? "watch again" : "join again"));
         }
         const auto t2 = clk::now();
-        g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
         const uint32_t pc = wotm_rollback::g_ctx->pc;
         if (!wotm_rollback::g_state.load(s))
         {   // a piece refused midway leaves the ones before it written: this PC's own first frame comes back before it stops
@@ -481,6 +529,8 @@ namespace wotm_dropin
             return giveUp("the fight's state has values this game can't use (" + bad + "); join again");
         }
         packRepairBase(g_firstFrame);
+        if (g_referee)   // the server's copy started mid-fight sends its states XORed with it, as one started with the fight does
+            g_donorFirst = std::move(g_firstFrame);
         g_firstFrame = rb::Snapshot{};   // 49 MB no longer needed
         g_restoredAt = clk::now();
         g_restoredFrame = s.frame;
@@ -599,6 +649,7 @@ namespace wotm_dropin
             const bool wasDemoted = g_demoted;
             g_demoted = false;
             g_phase = Phase::Playing;
+            g_musicWatch.promoted(ms(g_firstFrameAt, now));
             if (wasDemoted)
                 std::fprintf(stderr, "[dropin] demotion: promoted back at frame %u (%.0f ms after demotion, %u stream frame(s) drawn)\n",
                              frame, ms(g_restoredAt, now), drawn);
@@ -664,6 +715,8 @@ namespace wotm_dropin
             wotm_rollback::addPieces(rdram, ctx);
         }
         const uint32_t frame = wotm_sync::g_index;
+        if (g_musicHeld)
+            watchMusic(frame);
         if (g_phase == Phase::FirstFrame)
         {
             if (frame >= g_firstFrameMax)
@@ -683,12 +736,15 @@ namespace wotm_dropin
             const auto t0 = clk::now();
             rb::Snapshot s;
             wotm_rollback::g_state.save(s, frame);
+            // a member's base to send from; a joiner's first-frame hash, which the state it waits for must name (and its base once seated)
+            g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
             if (g_joiner)
                 g_firstFrame = std::move(s);
             else
             {
-                g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
                 packRepairBase(s);
+                if (g_referee)   // the server's copy keeps the whole first frame (49 MB) to send its states XORed with it
+                    g_donorFirst = std::move(s);
             }
             g_firstFrameAt = clk::now();
             std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, g_firstFrameAt));

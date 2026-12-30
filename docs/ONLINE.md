@@ -573,7 +573,17 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. A sound
      stream (the stage's music, a voice) travels as its place on the disc, never as its samples: the joiner's sound engine starts its
      own load of that place and plays the stream silent, in step with the fight, until its samples are in (they are only what the
-     fight sounds like; the room's hashes cover the game's RAM). A donor's own loads (how far they got, or a read that failed) never
+     fight sounds like; the room's hashes cover the game's RAM). A stream-first joiner holds the samples of its music (streams of 2 MiB
+     or more, `Engine::holdMusic`) from its start until, once promoted, it is level with the fight (3 sealed frames or fewer to run and
+     its round trip within max(1.5 x, + 30 ms) of the lowest it measured, both for 2 s: `wotm_net::MusicReleaseWatch`), 30 s after its
+     promotion at the latest, or until it stays on the stream or leaves, so that the copy's stream and then its catch-up have the line.
+     The music plays on silent meanwhile, its place in the game unchanged: a stream's voice reads no loop or end marks, so where it is,
+     when it ends and `snd_SoundIsStillPlaying` do not depend on its samples, and `snd_IsVAGStreamBuffered` always answers 1. Once
+     released the music loads paced: after each 1 MiB run that was a download the loader leaves the line as long again (other streams go
+     first meanwhile), and runs that come at once (cached) follow at once. It no longer waits for the stage on screen or the page
+     build's music delay: it already waited, and a page that stays on the stream never draws the stage. Held music that no sound plays any
+     more at the release (a round that ended meanwhile) is not read; it loads once a sound plays it again (the game, or a rollback into
+     that round). A later demotion does not hold it again. A donor's own loads (how far they got, or a read that failed) never
      change what it sends, and it does not wait for them. It
      travels packed with zstd (`wotm_net_statezip.hpp`, level 3, a quarter of its size or less): the donor's `MatchClient::sendSnapshot`
      packs it on the game's encoder thread, the receiver's network thread unpacks it a step at a time between its polls, never on the
@@ -873,14 +883,15 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   first frame is taken out `clockStartTimeoutMs`, 20 s, after the start ("your game did not start the fight in time",
   `event=dropped reason=no_first_frame`). From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
-- **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching; the server's copy is
-  nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
+- **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching, no member waiting out a
+  big-map fight; the server's copy is nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
   while its page lives, up to `loneLoadMs`, 5 minutes, from the start or from the moment it is alone again (a phone on a slow line loads a whole city that long); a game
   whose lobby link has no pings has its match connection as its sign of life. No frame is sealed before
   the member's proposal for it: it never falls behind, the fight runs at its pace, and after a stall the frames go on at the fight's
   pace from then (the deadlines move by the wait, so nothing comes in a burst). Nobody is taken out for being behind; a game that sends
   nothing for `loneGoneMs`, 60 s (a hidden tab, a frozen page), is ("your game stopped", `event=dropped reason=lone_gone`). A second
-  human (a joiner's seat, a watcher) ends it: the frames keep the fight's pace from then, the formerly lone member gets its grace from
+  human (a joiner's seat, a watcher, a 64 MB member waiting out a big-map fight: a world standing still holds its next fight back)
+  ends it: the frames keep the fight's pace from then, the formerly lone member gets its grace from
   then and is judged as every member is, the copy VM is asked for at once (`copyWanted`), and a member behind with no copy to stream
   it is taken out no sooner than `copyChanceMs`, 40 s, after the arrival (a wake takes 17 to 19 s). A member still loading then gets
   `clockStartTimeoutMs` from the arrival. When the joiner leaves, the clock waits for the member again; both ways, as often as it
@@ -1269,9 +1280,12 @@ cause can be read afterwards without asking anyone to copy logs.
   stretch.
   With rollback on ("Rollback"): `rb_win` (the frames this PC runs past its newest confirmed input), `rb_n` and `rb_frames` (the
   window's rollbacks and frames redone), `rb_redo_ms` (a redone frame, with the state it keeps) and `rb_save_ms` (a state kept).
-  `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window over the network and from the
-  browser's disc cache (`web/diag.js` DiscWatch, the game's worker threads' synchronous reads included). A match
-  start whose first frames came late with a large `disc_net_mb` waited on its download.
+  `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window that the browser's disc cache
+  did not serve (the HTTP cache may have answered them) and that it served (`web/diag.js` DiscWatch, the game's worker threads'
+  synchronous reads included). A match start whose first frames came late with a large `disc_net_mb` waited on its download.
+  `disc_stored_mb` and `disc_refused_mb`: the megabytes the disc cache kept and left out in the window (the whole-game prefetch's
+  included); `disc_free_mb`: the room it saw under 90% of the quota at its last refusal for space (none after a failed put or a
+  worker's put of another file version).
 - **What the server adds.** Every 5 s of a started match, one line per player: `transport` (ws or enet), `hz`, `delay`, `rtt_ms`,
   `rtt_high_ms`, `rtt_level_ms` (the round trip the delay covers: what the ping stays at or under 4/5 of the last 8 s), `in_pkts`
   (input packets since the last line), `out_pkts` (the input packets the server sent the player since then), `in_gap_avg_ms` and `in_gap_max_ms` (how far apart the player's input packets arrived),

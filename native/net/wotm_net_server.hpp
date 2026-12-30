@@ -1112,8 +1112,9 @@ namespace wotm_net
         // whose game never ran its first frame is taken out clockStartTimeoutMs after the start. A world fight with one human waits for
         // it instead (ServerConfig::loneLoadMs)
         void tickClock(Match &m, Lobby &l);
-        // the seat of a world fight's one human, while no other human is seated in it and nobody watches it (the server's copy is
-        // nobody): -1 otherwise, and for a seat on the copy's stream (a thin player runs no game to wait for)
+        // the seat of a world fight's one human, while no other human is seated in it, nobody watches it (the server's copy is nobody)
+        // and no member waits it out for the next fight (a 64 MB game during a big-map fight: a world standing still holds it
+        // back): -1 otherwise, and for a seat on the copy's stream (a thin player runs no game to wait for)
         int loneSeat(const Match &m, const Lobby &l) const;
         // whether a match still waiting for its games lets go of the ones not connected yet (ServerConfig::joinTimeoutMs, loneLoadMs)
         bool joinTimedOut(Match &m, const Lobby &l, Clock::time_point now);

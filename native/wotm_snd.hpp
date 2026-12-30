@@ -650,18 +650,20 @@ public:
         std::shared_ptr<StreamLoad> load;
         const StreamName place{lsn, hd.start, hd.perCh, hd.inter, hd.nch};
         for (const auto &l : loads_)   // a stream started again while it loads (a frame run again by a rollback) shares the samples being loaded
-            if (samePlace(l->place(), place)) load = l;
+            if (samePlace(l->place(), place)) { load = l; break; }   // the newest
+        if (load) unpark(load);
         if (!load) {
             load = std::make_shared<StreamLoad>();
             load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
             load->read = rd;
-            if (!readAtOnce && size_t(hd.perCh) * hd.nch >= kMusicBytes) {
+            load->music = size_t(hd.perCh) * hd.nch >= kMusicBytes;
+            if (!readAtOnce && load->music) {
                 load->stageSeq = stageSeq_.load() + 1;
                 if (frameLocked_) { if (musicLoadFrames_) load->startFrame = frames_ + musicLoadFrames_; }
                 else if (musicLoadDelayMs_) load->notBefore = std::chrono::steady_clock::now() + std::chrono::milliseconds(musicLoadDelayMs_);
             }
             for (u32 c = 0; c < hd.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(hd.perCh, u8(0));
-            while (loads_.size() >= kStreamLoads && loads_.back()->done) loads_.pop_back();   // the oldest finished ones make room
+            makeRoom();
             loads_.insert(loads_.begin(), load);
             {
                 std::lock_guard<std::mutex> lg(loadM_);
@@ -680,6 +682,36 @@ public:
     void setMusicLoadDelay(u32 frames, u32 ms) { musicLoadFrames_ = frames; musicLoadDelayMs_ = ms; }
     // The native layer calls it when a stage is first drawn: music that started before then (the stage's own) loads now, whatever its delay
     void stageOnScreen() { stageSeq_.fetch_add(1); loadCv_.notify_all(); }
+    // While held, music (kMusicBytes or more) loads only for waitStreams: a joiner that watches the stream first keeps the line for it. Only
+    // the samples wait; the stream plays on, silent, in step with everyone's. Released, the music that waited loads paced (loaderMain), so
+    // it does not fill the line again at once, and without the stage or frames it would otherwise wait for: it already waited, and a page
+    // that stays on the copy's stream never draws the stage. Music no sound plays any more (a round that ended while it was held) leaves
+    // the queue unread until a sound plays it again (unpark). Returns how many music loads wait in the queue
+    size_t holdMusic(bool on) {
+        size_t held = 0;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            std::lock_guard<std::mutex> lk(loadM_);
+            if (!on && !musicHeld_) return 0;   // nothing held: a release changes nothing
+            musicHeld_ = on;
+            for (auto it = loadQueue_.begin(); it != loadQueue_.end();) {
+                const std::shared_ptr<StreamLoad> &s = *it;
+                if (s->music && !on) {
+                    s->paced = true; s->stageSeq = 0; s->startFrame = 0; s->notBefore = {};
+                    if (!played(*s)) {
+                        log("[snd] stream at LSN %u: no sound plays it at its release, not read until one does\n", s->lsn);
+                        s->parked = true;
+                        it = loadQueue_.erase(it);
+                        continue;
+                    }
+                }
+                if (s->music) ++held;
+                ++it;
+            }
+        }
+        loadCv_.notify_all();
+        return held;
+    }
     // Waits until every stream's samples are in (tests and the tools that record a stream to a file)
     void waitStreams() {
         std::unique_lock<std::mutex> lk(loadM_);
@@ -902,6 +934,13 @@ private:
         u32 startFrame = 0;   // music, frame locked: the engine frame from which it loads
         std::chrono::steady_clock::time_point notBefore{};   // music, not frame locked: the time from which it loads whatever happens
         u32 stageSeq = 0;     // music: it loads once the stage on screen count (stageOnScreen) has reached this, 0: no such wait
+        bool music = false;   // kMusicBytes or more: holdMusic holds it
+        bool paced = false;   // held music, released: loads a run at a time, each download followed by a pause as long (loaderMain)
+        bool parked = false;  // held music no sound played at its release: out of the queue until one plays it (unpark; under m_)
+        std::chrono::steady_clock::time_point resumeAt{};   // paced: the end of its pause, before which other loads go first
+        u32 nextSector = 0;   // where its fill goes on (0: not begun)
+        size_t doneBytes = 0; // bytes of the data region dealt so far
+        std::chrono::steady_clock::time_point begunAt{};
     };
     static constexpr size_t kStreamLoads = 4;
     // Music (a stream of 2 MB or more) on the page build is read once the stage is on screen: its downloads would otherwise be in the line
@@ -1414,46 +1453,87 @@ private:
         if (nch < 1 || nch > 2 || perCh == 0 || perCh > kMax / nch || start > kMax) return false;
         return inter != 0 && inter <= kMax / nch && (nch == 1 || inter % 16 == 0);
     }
+    // Whether a sound plays this load's samples (under m_)
+    bool played(const StreamLoad &l) const {
+        for (int s = 0; s < kMaxSounds; ++s)
+            if (st_.sounds[size_t(s)].kind == 2 && streamData_[size_t(2 * s)] == l.bytes[0]) return true;
+        return false;
+    }
+    // The oldest loads that may go make room for a new one: finished ones, and parked ones whose samples nothing else holds (no sound,
+    // no snapshot a rollback could restore). One that must stay (loading, or parked and held) is passed over (under m_)
+    void makeRoom() {
+        for (size_t i = loads_.size(); i > 0 && loads_.size() >= kStreamLoads; --i) {
+            const StreamLoad &l = *loads_[i - 1];
+            if (l.done || (l.parked && l.bytes[0].use_count() == 1)) loads_.erase(loads_.begin() + ptrdiff_t(i - 1));
+        }
+    }
+    // A parked load that a sound plays again (the game starts it, a rollback restores a state playing it) goes back in the queue (under m_)
+    void unpark(const std::shared_ptr<StreamLoad> &l) {
+        if (!l->parked) return;
+        l->parked = false;
+        {
+            std::lock_guard<std::mutex> lg(loadM_);
+            loadQueue_.push_back(l);
+            if (!loadThread_.joinable()) loadThread_ = std::thread([this] { loaderMain(); });
+        }
+        loadCv_.notify_all();
+    }
     // The loader thread: one stream at a time, in runs of kLoadRunSectors, each run's bytes dealt to the channels and the filled marks
     // published after it. A read that fails leaves the rest of the stream silent (what was in plays on)
     static constexpr u32 kLoadRunSectors = 512;   // 1 MiB: the browser's disc comes in 1 MiB chunks
     void loaderMain() {
         for (;;) {
             std::shared_ptr<StreamLoad> l;
+            bool oneRun = false;
             {
                 std::unique_lock<std::mutex> lk(loadM_);
                 for (;;) {   // the first stream that may load now: music waits for frames, a voice behind it does not
                     if (loadStop_) return;
+                    const auto now = std::chrono::steady_clock::now();
                     const auto ready = std::find_if(loadQueue_.begin(), loadQueue_.end(), [&](const std::shared_ptr<StreamLoad> &s) {
-                        return loadNow_ || (s->stageSeq && stageSeq_.load() >= s->stageSeq) || (s->startFrame ? framesRun_.load(std::memory_order_relaxed) >= s->startFrame : std::chrono::steady_clock::now() >= s->notBefore);
+                        if (loadNow_) return true;
+                        if (s->music && musicHeld_) return false;
+                        if (s->nextSector) return now >= s->resumeAt;   // a paced load under way: its pause, then it goes on
+                        return (s->stageSeq && stageSeq_.load() >= s->stageSeq) || (s->startFrame ? framesRun_.load(std::memory_order_relaxed) >= s->startFrame : std::chrono::steady_clock::now() >= s->notBefore);
                     });
                     if (ready != loadQueue_.end()) { l = *ready; loadQueue_.erase(ready); break; }
                     if (loadQueue_.empty()) loadCv_.wait(lk);
                     else loadCv_.wait_for(lk, std::chrono::milliseconds(20));
                 }
                 loadBusy_ = true;
+                oneRun = l->paced && !loadNow_;
             }
-            fillStream(*l);
-            l->done.store(true);
+            const auto runFrom = std::chrono::steady_clock::now();
+            const bool finished = fillStream(*l, oneRun);
+            if (finished) l->done.store(true);
             {
                 std::lock_guard<std::mutex> lk(loadM_);
                 loadBusy_ = false;
+                if (!finished) {   // as long again off the line after a download; a run that came at once (cached) goes on at once
+                    const auto runEnd = std::chrono::steady_clock::now();
+                    l->resumeAt = runEnd - runFrom >= std::chrono::milliseconds(kAtOnceMs) ? runEnd + (runEnd - runFrom) : runEnd;
+                    loadQueue_.push_front(l);
+                }
             }
             loadCv_.notify_all();
         }
     }
-    static void fillStream(StreamLoad &l) {
+    // Reads the rest of the stream's samples, or only its next run with `oneRun`; true once all are in (or a read failed: the rest stays
+    // silent)
+    static bool fillStream(StreamLoad &l, bool oneRun = false) {
         // the data region ends with the last channel's last piece: each channel's piece of the last turn is padded to a whole turn
         const size_t pair = size_t(l.inter) * l.nch, turns = (size_t(l.perCh) + l.inter - 1) / l.inter;
         const size_t total = (turns - 1) * pair + size_t(l.nch - 1) * l.inter + (size_t(l.perCh) - (turns - 1) * l.inter);
         const u32 firstSector = l.start / 2048, skip = l.start % 2048;
         const u32 sectors = u32((size_t(l.start) + total + 2047) / 2048);
         std::vector<u8> buf(size_t(kLoadRunSectors) * 2048);
-        size_t done = 0;   // bytes of the data region dealt so far
-        const auto t0 = std::chrono::steady_clock::now();
-        for (u32 s = firstSector; s < sectors && done < total; ) {
+        size_t done = l.doneBytes;   // bytes of the data region dealt so far
+        if (!l.nextSector) l.begunAt = std::chrono::steady_clock::now();
+        u32 s = l.nextSector ? l.nextSector : firstSector;
+        bool failed = false;
+        for (unsigned runs = 0; s < sectors && done < total && !(oneRun && runs == 1); ++runs) {
             const u32 n = std::min<u32>(kLoadRunSectors, sectors - s);
-            if (!l.read || !l.read(l.lsn + s, n, buf.data())) { log("[snd] stream at LSN %u: read failed at sector %u, the rest is silent\n", l.lsn, s); break; }
+            if (!l.read || !l.read(l.lsn + s, n, buf.data())) { log("[snd] stream at LSN %u: read failed at sector %u, the rest is silent\n", l.lsn, s); failed = true; break; }
             const size_t from = s == firstSector ? skip : 0;
             size_t take = std::min<size_t>(size_t(n) * 2048 - from, total - done);
             const u8 *src = buf.data() + from;
@@ -1470,7 +1550,13 @@ private:
             }
             s += n;
         }
-        log("[snd] stream at LSN %u: %zu KiB in %.0f ms\n", l.lsn, done >> 10, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        l.nextSector = s;
+        l.doneBytes = done;
+        const bool finished = failed || s >= sectors || done >= total;
+        if (finished)
+            log("[snd] stream at LSN %u: %zu KiB in %.0f ms%s\n", l.lsn, done >> 10,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - l.begunAt).count(), l.paced ? " (paced)" : "");
+        return finished;
     }
     u32 startStream(const StreamData &sd, s32 vol, s32 pan, int group) {
         const int s = allocSound();
@@ -1623,6 +1709,7 @@ private:
     std::condition_variable loadCv_;
     std::thread loadThread_;
     bool loadStop_ = false, loadBusy_ = false, loadNow_ = false;   // loadNow_: every queued stream loads, whatever frame it is (waitStreams)
+    bool musicHeld_ = false;                                       // under loadM_: holdMusic
 #ifdef __EMSCRIPTEN__
     u32 musicLoadFrames_ = kMusicLoadFrames, musicLoadDelayMs_ = 20000;   // the page build: a download; the stage on screen opens it sooner
 #else
@@ -1989,6 +2076,7 @@ inline void Engine::loadState(rollback::Reader &r) {
         auto load = std::make_shared<StreamLoad>();
         load->lsn = n.lsn; load->start = n.start; load->perCh = n.perCh; load->inter = n.inter; load->nch = n.nch;
         load->read = reader_;
+        load->music = size_t(n.perCh) * n.nch >= kMusicBytes;
         for (u32 c = 0; c < n.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(n.perCh, u8(0));
         newLoads.push_back(std::move(load));
     }
@@ -2041,8 +2129,10 @@ inline void Engine::loadState(rollback::Reader &r) {
         streamData_[size_t(2 * s + 1)] = std::move(blobs[size_t(2 * s + 1)]);
         streamName_[size_t(s)] = names[size_t(s)];
     }
+    for (const auto &l : loads_)   // a held load parked at its release that this state plays again: it loads after all
+        if (l->parked && played(*l)) unpark(l);
     for (auto &load : newLoads) {
-        while (loads_.size() >= kStreamLoads && loads_.back()->done) loads_.pop_back();   // the oldest finished ones make room
+        makeRoom();
         loads_.insert(loads_.begin(), load);
         {
             std::lock_guard<std::mutex> lg(loadM_);

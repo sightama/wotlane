@@ -818,10 +818,18 @@ static bool wotmDrawNative(const uint8_t *rdram)
             // same deterministic fight (WOTM_FIXEDSTEP, WOTM_INTERP=0) can be compared pixel for pixel
             static wotm::FrameShots frameShots(std::getenv("WOTM_FRAMESHOTS"));
             if (frameShots.any()) {
-                const uint32_t frame = ram.u32(wotm::sym::g_frame);
+                // the scene this draw used (the local view's when it was drawn, as chosen above), which can lag the game's live counter
+                const wotm::Snapshot &drawn = own ? *own : S.snap;
+                const uint32_t live = ram.u32(wotm::sym::g_frame);
+                const uint32_t frame = drawn.g;
                 const uint32_t want = frameShots.take(frame);
                 if (want != wotm::FrameShots::kNone)
-                    std::fprintf(stderr, "[frameshot] %u at g_frame %u: %s\n", want, frame, wotm_live::frameShot(want, frame) ? "taken" : "failed");
+                {   // its camera too, so two runs' pictures can be checked for the same view
+                    const wotm::GameCamera &c = drawn.cam;
+                    std::fprintf(stderr, "[frameshot] %u at drawn frame %u (live g_frame %u), camera %.9g %.9g %.9g fwd %.9g %.9g %.9g: %s\n",
+                                 want, frame, live, c.pos[0], c.pos[1], c.pos[2], c.fwd[0], c.fwd[1], c.fwd[2],
+                                 wotm_live::frameShot(want, frame) ? "taken" : "failed");
+                }
             }
         }
     }
