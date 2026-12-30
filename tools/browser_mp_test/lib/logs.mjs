@@ -126,11 +126,25 @@ export function copyServedJoin(serverLog, name) {
   const lines = serverLog.split('\n');
   const at = lines.findIndex((l) => l.includes(`lobby WRLD: ${name} joins the fight in seat `));
   if (at < 0) return { ok: false, why: `${name} never joined the fight in the server's log` };
-  const sent = lines.slice(at + 1).find((l) => /lobby WRLD: .+ sends? the fight's state at frame \d+ for \d+ joiner/.test(l));
-  if (!sent) return { ok: false, why: `no state was sent after ${name} joined` };
-  const donors = /lobby WRLD: (.+) sends? the fight's state/.exec(sent)[1];
-  if (donors !== '(server)') return { ok: false, why: `${name}'s state came from ${donors}, not the copy: ${sent}` };
-  return { ok: true, why: `the copy sent ${name} its state: ${sent}` };
+  // the join ends when the joiner takes its seat (classic) or runs the game itself (stream-first); the server asks other senders
+  // in between when one fails, so every state sent in that span counts
+  const end = lines.findIndex((l, i) => i > at &&
+    (l.includes(`lobby WRLD: ${name} takes seat `) || new RegExp(`lobby WRLD: ${name} in seat \\d+ runs the game from frame`).test(l)));
+  const sent = lines.slice(at + 1, end < 0 ? lines.length : end)
+    .filter((l) => /lobby WRLD: .+ sends? the fight's state at frame \d+ for \d+ joiner/.test(l));
+  if (!sent.length) return { ok: false, why: `no state was sent after ${name} joined` };
+  for (const l of sent) {
+    const donors = /lobby WRLD: (.+) sends? the fight's state/.exec(l)[1];
+    if (donors !== '(server)') return { ok: false, why: `${name}'s state came from ${donors}, not the copy: ${l}` };
+  }
+  return { ok: true, why: `the copy sent ${name} its state: ${sent.join(' | ')}` };
+}
+
+// the server's log from the line that lets `name` (this run's first member) into the world on; '' before that line is there
+export function fromRunStart(serverLog, name) {
+  const lines = serverLog.split('\n');
+  const at = lines.findIndex((l) => l.includes(`lobby WRLD: ${name} joined (`));
+  return at < 0 ? '' : lines.slice(at).join('\n');
 }
 
 // wotm_server's line that lets `name` into the global world (lobby WRLD) with a monster, a fighter and not a watcher; null if none

@@ -18,9 +18,24 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve } from 'node:path';
 import { drawsAsAsked, launchBrowsers, loadPlaywright, webglRenderer } from './lib/infra.mjs';
-import { copyReferees, copyServedJoin, dropInLost, dropInSeat, joinerChecked, membersStayed, seatKept } from './lib/logs.mjs';
+import { copyReferees, copyServedJoin, dropInLost, dropInSeat, fromRunStart, joinerChecked, membersStayed, seatKept } from './lib/logs.mjs';
 
-const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
+// an option's value; a missing value, or the next option in its place (--server-log --copy), stops the run
+function arg(name, d) {
+  const at = process.argv.indexOf(name);
+  if (at < 0) return d;
+  const v = process.argv[at + 1];
+  if (v === undefined || v.startsWith('--')) stop(`${name} needs a value${v === undefined ? '' : `, not ${v}`}`);
+  return v;
+}
+function stop(why) {
+  console.log(`stopped: ${why}`);
+  console.log('FAILED');
+  process.exit(2);
+}
+const serverLog = arg('--server-log', '');
+const copy = process.argv.includes('--copy');
+if (copy && !serverLog) stop("--copy needs --server-log (the server's journal shows which copy or member sent the joiner its state)");
 const site = new URL(arg('--url', 'https://playwotm.com/'));
 site.searchParams.set('world', '1');
 const joinAfter = Number(arg('--join-after', '25')), runAfter = Number(arg('--run-after', '40'));
@@ -32,23 +47,15 @@ const pw = await loadPlaywright();
 const browserName = arg('--browser', 'firefox');
 const [browser] = await launchBrowsers(pw, { n: 3, browser: browserName, unlockFrames: true });   // headless, muted; firefox: the GPU, so a joiner can catch up
 const pages = [];
-const serverLog = arg('--server-log', '');
-const copy = process.argv.includes('--copy');
-if (copy && !serverLog) {
-  console.log('stopped: --copy needs --server-log (the server\'s journal shows which copy or member sent the joiner its state)');
-  console.log('FAILED');
-  process.exit(2);
-}
-// the server's log from this run's start on: --copy reads only what this run's fight wrote
-const serverFrom = serverLog ? readFileSync(serverLog, 'utf8').length : 0;
-const serverText = () => readFileSync(serverLog, 'utf8').slice(serverFrom);
+// --copy: the server's log from this run's first member joining the world on, so an earlier fight's copy lines do not count
+const serverText = () => fromRunStart(readFileSync(serverLog, 'utf8'), `M1-${tag}`);
 // --copy: each member presses Up and Space about once a second until the run ends (real input: the server wakes the copy VM for it)
-let pressing = false;
+let pressing = false, pressed = Promise.resolve();
 async function press(entries) {
-  pressing = true;
   while (pressing) {
     for (const { page } of entries) {
       for (const key of ['ArrowUp', 'Space']) {
+        if (!pressing) return;
         await page.keyboard.down(key).catch(() => {});
         await sleep(150);
         await page.keyboard.up(key).catch(() => {});
@@ -102,7 +109,8 @@ try {
     (copy ? ', once the server\'s copy referees the fight' : ''));
   const joinAt = Date.now() + joinAfter * 1000;
   if (copy) {
-    press(pages.slice());   // runs beside the rest; stopped in finally
+    pressing = true;
+    pressed = press(pages.slice());   // runs beside the rest; stopped and awaited in finally, before the browser closes
     const refereeBy = Date.now() + 240000;
     let referees = null;
     while (Date.now() < refereeBy && !(referees = copyReferees(serverText()))) await sleep(1000);
@@ -154,6 +162,7 @@ try {
   console.log(`stopped: ${e.message}`);
 } finally {
   pressing = false;
+  await pressed;
   // every page's log, pass or fail: a run that fails on a live site can't be run again the same way
   for (const p of pages) writeFileSync(joinPath(out, `${p.name}.log`), [await logOf(p.page), ...p.errors].join('\n') + '\n');
   console.log(`page logs: ${out}`);
