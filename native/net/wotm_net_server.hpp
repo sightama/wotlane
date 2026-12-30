@@ -233,6 +233,9 @@ namespace wotm_net
         // tests only (--test-step-at <frame>): a private match on the clock that can switch (#124) drops to 30 Hz once its sealed frames
         // reach this one, whatever its members' rate (the native determinism check of the switch); 0: never
         uint32_t testStepAt = 0;
+        // --no-step-switch: a private match on the clock keeps 60 Hz even when a member's game cannot hold it (#124 off; the browser A/B
+        // that measures what the switch does, with the clock on in both arms)
+        bool stepSwitch = true;
     };
 
     // ServerConfig::stateAtFight: what a stream-first joiner whose game reached the fight does about its state (Server::askStateAtFight),

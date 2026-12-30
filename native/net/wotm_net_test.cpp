@@ -13507,6 +13507,21 @@ namespace
         CHECK(ms[0]->client.stepFrom(step) == MatchClient::kNoFrame && ms[1]->client.stepFrom(step) == MatchClient::kNoFrame);
     }
 
+    // ServerConfig::stepSwitch off (--no-step-switch): the private clock runs, Bia cannot hold 60, and the match stays at 60 Hz (the
+    // browser A/B that measures what the switch itself does)
+    TEST(step_switch_none_when_the_server_turns_it_off)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.stepSwitch = false;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startSlowBia(cfg, lobby);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10000));
+        uint8_t step = 0;
+        CHECK(ms[0]->client.stepFrom(step) == MatchClient::kNoFrame && ms[1]->client.stepFrom(step) == MatchClient::kNoFrame);
+        CHECK(ms[0]->frame > 120u);   // the match ran meanwhile
+    }
+
     // a member that has not said StepSeen gets no input it could run the switch frame with: Bia's inputs stop short of it (by her rollback
     // window, none here) while Ana's run past it
     TEST(step_switch_holds_back_a_member_that_has_not_seen_it)

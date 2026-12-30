@@ -61,7 +61,7 @@ namespace
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
                     "                    [--server-clock [--rollback-defer <1-3>] [--clock-own-start] [--private-clock]] [--thin-stream [--thin-pace]] [--copy-stall-keeps-seats]\n"
-                    "                    [--copy-restart] [--state-at-fight] [--test-drop-promote] [--test-step-at <frame>]]\n"
+                    "                    [--copy-restart] [--state-at-fight] [--test-drop-promote] [--test-step-at <frame>] [--no-step-switch]]\n"
                     "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779] [--copy-wake <script> [--copy-wake-idle <minutes>]]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
@@ -125,6 +125,8 @@ namespace
                     "              copy (--server-clock alone does)\n"
                     "  --test-step-at <frame>  tests only: a private match on the clock that can drop to 30 Hz does so once its sealed\n"
                     "              frames reach this one, whatever its members' rate\n"
+                    "  --no-step-switch  a private match on the clock keeps 60 Hz even when a member's game cannot hold it (the A/B of the\n"
+                    "              30 Hz switch)\n"
                     "  --copy-stall-keeps-seats  a copy late with its hashes is only late (judged without it, still drawing) until it catches\n"
                     "              up or 20 s pass; when it leaves, the seats whose game runs (stream-first, demoted) stay and run it\n"
                     "  --copy-restart  when the copy leaves a world fight and another can start (its copy host connected), one starts at\n"
@@ -276,6 +278,8 @@ int main(int argc, char **argv)
             cfg.dropPromote = true;
         else if (a == "--test-step-at" && hasValue)
             cfg.testStepAt = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+        else if (a == "--no-step-switch")
+            cfg.stepSwitch = false;
         else if (a == "--turn-secret-file" && hasValue)
         {
             if (!readSecret(argv[++i], cfg.turnSecret))
