@@ -872,7 +872,8 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   them as before.
 - **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching; the server's copy is
   nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
-  while its page lives, up to `loneLoadMs`, 5 minutes, after the start (a phone on a slow line loads a whole city that long). No frame is sealed before
+  while its page lives, up to `loneLoadMs`, 5 minutes, after the start (a phone on a slow line loads a whole city that long); a game
+  whose lobby link has no pings has its match connection as its sign of life. No frame is sealed before
   the member's proposal for it: it never falls behind, the fight runs at its pace, and after a stall the frames go on at the fight's
   pace from then (the deadlines move by the wait, so nothing comes in a burst). Nobody is taken out for being behind; a game that sends
   nothing for `loneGoneMs`, 60 s (a hidden tab, a frozen page), is ("your game stopped", `event=dropped reason=lone_gone`). A second
@@ -887,8 +888,8 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   same check while the clock waits for its first fight frame) (the browser answers pings
   by itself even while busy, so silence is a page that died without closing its link; the lobby pings nobody during a fight, so the
   silence counts from the wait's beginning at the latest, as at a city change). A lobby link without pings (a native game's TCP line)
-  keeps `joinTimeoutMs`. The world's time stands still while its only human loads, before the start and until its game ran its
-  first fight frame, even when the frames moved for a second human who came and went meanwhile (`Server::loneWaitedFor`): no vote
+  gets no such wait: it keeps `joinTimeoutMs`, and the world's time runs. The world's time stands still while its only human loads, before the start and until its game ran its
+  first fight frame, even when the frames moved for a second human who came and went meanwhile (one answer for all of these, each poll: `Server::updateLoneWait`): no vote
   opens, no rotation comes, no frame is sealed ahead of it, and the fight then has its whole time. A second human ends that wait
   too: the member still downloading gets `clockStartTimeoutMs` from the arrival, whenever it comes, within `loneLoadMs`. A member
   whose lobby link closed is no lone member waited for: anyone else in the world (a fighter, a watcher) is a second human for it.

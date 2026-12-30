@@ -13327,9 +13327,15 @@ namespace
             CHECK(link.connect(wsUrl(cfg, "/lobby"), 2000, err));
             link.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1 wire=" + std::to_string(p::kWire));
             CHECK(readUntil(link, "WELCOME").rfind("WELCOME", 0) == 0u);
+            join(cfg, name, monster);
+        }
+        // sends JOIN, reads its MATCH line, then keeps the link answered on its own thread
+        void join(const ServerConfig &cfg, const std::string &name, int monster)
+        {
             link.sendLine("JOIN WRLD " + name + " " + std::to_string(monster));
-            CHECK(readUntil(link, "") == "JOINED WRLD");
+            CHECK(readUntil(link, "JOINED") == "JOINED WRLD");
             match = worldMatch(link, worldMatchDue(cfg));
+            live = true;
             reader = std::thread([this] {
                 while (live)
                 {
@@ -13339,6 +13345,12 @@ namespace
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             });
+        }
+        // the world took everyone out at a city change (LEFT WRLD): the page joins it again on the same link, as web/world.js does
+        void rejoin(const ServerConfig &cfg, const std::string &name, int monster)
+        {
+            stop();
+            join(cfg, name, monster);
         }
         void stop()
         {
@@ -13531,6 +13543,7 @@ namespace
         auto ana = page.play(cfg);
         CHECK(waitFor([&] { return ana->frame > 1; }, 10000));
         CHECK(waitFor([&] { return ana->client.status() != MatchClient::Status::Running; }, cfg.worldRotateMs + 8000));
+        page.rejoin(cfg, "Ana", 3);
         const auto matchStarts = [&] {
             const std::string diag = readDiagDir(dir / "diag");
             size_t n = 0;
@@ -13637,7 +13650,7 @@ namespace
     }
 
     // a watcher who came and went while the only human loads the stage (the frames moved for it) leaves the wait as it was: the world's
-    // time stands still again, no vote opens, nothing rotates, and the fight then has its whole time
+    // time stands still again, no vote opens, nothing rotates, and the fight then has its whole time but the time he watched
     TEST(lone_member_loading_after_a_watcher_came_and_went_keeps_its_city)
     {
         const fs::path dir = tempDir("loneloadwatch");
@@ -13651,17 +13664,18 @@ namespace
         LivePage page(cfg, "Ana", 3);
         auto ana = page.play(cfg, std::chrono::milliseconds(cfg.worldRotateMs + 3000));
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // past clockStartWaitMs: with a watcher the frames move
+        const auto watched = std::chrono::milliseconds(1500);   // the world's time runs while he watches
         {
             LineSocket w;
             CHECK(watchWorld(w, cfg.port, "Wes").rfind("JOINED", 0) == 0u);
-            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            std::this_thread::sleep_for(watched);
         }   // Wes closes his link: he left
         CHECK(waitFor([&] { return ana->frame > 1; }, cfg.worldRotateMs + 8000));
         const auto drawn = std::chrono::steady_clock::now();
         CHECK(readDiagDir(dir / "diag").find("event=world_rotate") == std::string::npos);
         CHECK(!page.voteSeen);
         CHECK(waitFor([&] { return ana->client.status() != MatchClient::Status::Running; }, cfg.worldRotateMs + 8000));
-        CHECK(std::chrono::steady_clock::now() - drawn >= std::chrono::milliseconds(cfg.worldRotateMs - 1000));
+        CHECK(std::chrono::steady_clock::now() - drawn >= std::chrono::milliseconds(cfg.worldRotateMs) - watched - std::chrono::milliseconds(1500));
     }
 
     // a member whose lobby link closed before its game connected is no lone member to wait for: a watcher who comes then waits

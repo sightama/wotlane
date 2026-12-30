@@ -521,6 +521,10 @@ namespace wotm_net
             Clock::time_point lonePingAt{}, loneWaitSince{}, secondHumanAt{};
             // the last poll that pushed the world's time back while its only human loads (Server::tickWorldRotation)
             Clock::time_point loneWaitTick{};
+            // the wait for a world match's only human while it loads (Server::updateLoneWait, each poll): none applies, it is waited
+            // for (the world's time stands still, no vote, the clock holds), or it is over (its page went silent, or loneLoadMs passed)
+            enum class LoneWait : uint8_t { none, waited, over };
+            LoneWait loneWait = LoneWait::none;
             Holdback holdback;             // takes out a member who holds the started match back (away, or the one everyone waits on)
             PaceWatch paceWatch;           // who holds the match back right now, for a note on the pages (never changes the match)
             PaceWatch::Note held;          // what the pages were last told
@@ -1116,9 +1120,12 @@ namespace wotm_net
         // nothing for lobbySilenceMs since the later of its last pong and this wait's start (Match::loneWaitSince); nullopt for a link
         // without pings (a native game's TCP line says nothing of its life)
         std::optional<bool> lonePageSilent(Match &m, const Lobby &l, int seat, Clock::time_point now);
-        // whether a world fight's only human is still loading it (its game not connected, or its first fight frame not drawn while the
-        // clock waits for it): the world's time does not run then, no vote and no rotation
-        bool loneWaitedFor(const Lobby &l) const;
+        // Match::loneWait, each poll, for the one question every lone rule asks (joinTimedOut, tickClock, the vote and the rotation):
+        // is the world's only human, still loading, waited for? Before the start, while its game is not connected and nobody else is
+        // in the world, if its lobby link answers pings (a link without pings keeps joinTimeoutMs: no wait); after it, while its
+        // first fight frame has not run (loneSeat), on the clock. Waited for while its page lives (lonePageSilent; after the start a
+        // link without pings has its match connection as its sign of life) up to loneLoadMs from that phase's start
+        void updateLoneWait(Match &m, const Lobby &l, Clock::time_point now);
         // the seat of a match's only human seat while that seat's game has not connected yet (Slot::joined); -1 otherwise
         int unconnectedLoneSeat(const Match &m) const;
         // the humans in a world besides `name`: its other fighters (one waiting out a big-map fight included) and its watchers
