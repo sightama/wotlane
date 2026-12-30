@@ -2887,6 +2887,29 @@ namespace
         settleStreams(e, 3000);
         CHECK(e.streamsLoaded() && sectorsOf(log, 850) == 1500 && sectorsOf(log, 2850) == 1500);
         e.stopAll();
+        // a parked load whose samples nothing holds (no sound, no snapshot) makes room like a finished one: the loads after it are not
+        // all kept, so the first of five short streams is read again when it plays again
+        const std::vector<uint8_t> shortOne = testStream();
+        e.setReader(discReader({{860, &oldTrack}, {6000, &newTrack}, {2860, &shortOne}, {2861, &shortOne}, {2862, &shortOne},
+                                {2863, &shortOne}, {2864, &shortOne}}, log));
+        e.holdMusic(true);
+        CHECK(e.playStream(860, 0x400, 0, 1) != 0);
+        e.stopAll();
+        CHECK(e.playStream(6000, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        e.waitStreams();
+        e.stopAll();
+        for (uint32_t lsn = 2860; lsn < 2865; ++lsn)
+        {
+            CHECK(e.playStream(lsn, 0x400, 0, 1) != 0);
+            e.waitStreams();
+            e.stopAll();
+        }
+        CHECK(sectorsOf(log, 2860) == 3);
+        CHECK(e.playStream(2860, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        CHECK(sectorsOf(log, 2860) == 6 && sectorsOf(log, 860) == 0);
+        e.stopAll();
         e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.setFrameLocked(false);
         e.setReader(nullptr);
