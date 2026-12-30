@@ -205,7 +205,7 @@ export function takeWorldRejoin(storage, now) {
                                : { name: kept.name, monster: kept.monster, watch: kept.watch === true };
 }
 
-// The server takes a member out of a world fight when its game falls 7 s behind the server's clock, and a joiner that can't catch up
+// The server takes a member out of a world fight when its game falls 5 s behind the server's clock, and a joiner that can't catch up
 // gives up. The page then rejoins the running fight once (a fresh state from the server's copy), at most once a minute per tab, and
 // otherwise says what helps. `text`: the reason the match stopped. { rejoin, line }, or null when it stopped for another reason
 const BEHIND_KEY = 'wotlane.worldFellBehind';
@@ -218,6 +218,24 @@ export function fellBehind(storage, text, now) {
     return { rejoin: false, line: 'Your device fell behind the fight again. Close other apps and tabs, then join again (an empty world starts with bots off).' };
   try { storage?.setItem(BEHIND_KEY, String(now)); } catch { /* storage refused: no cap, a minute's rejoins at most */ }
   return { rejoin: true, line: 'Your device fell behind the fight. Rejoining.' };
+}
+
+// The server lets a seat go when its game does not connect in time (a first visit on a slow line still downloading the game), and the
+// game then finds its match gone ("unknown token"). By then its files are cached, so the page joins the world again by itself, at most
+// SEAT_TRIES times in SEAT_TRIES_MS per tab, and otherwise says what happened. `text`: the reason the match stopped. { rejoin, line },
+// or null when it stopped for another reason
+const SEAT_KEY = 'wotlane.worldSeatLetGo';
+const SEAT_TRIES = 3;
+const SEAT_TRIES_MS = 600000;
+export function seatLetGo(storage, text, now) {
+  if (!/unknown token/.test(String(text))) return null;
+  let tries = [];
+  try { tries = JSON.parse(storage?.getItem(SEAT_KEY) ?? '[]'); } catch { /* storage refused or garbled: no tries kept */ }
+  tries = (Array.isArray(tries) ? tries : []).filter((t) => Number.isFinite(t) && now - t < SEAT_TRIES_MS);
+  if (tries.length >= SEAT_TRIES)
+    return { rejoin: false, line: 'The game took too long to load again, so the server let your seat go. Join the world again when you are ready.' };
+  try { storage?.setItem(SEAT_KEY, JSON.stringify([...tries, now])); } catch { /* storage refused: no cap */ }
+  return { rejoin: true, line: 'The game took too long to load, so the server let your seat go. It is loaded now: joining the world again.' };
 }
 
 // the monster ids four other members already play (all four stock costumes taken): the picker greys those out
