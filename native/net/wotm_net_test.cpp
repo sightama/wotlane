@@ -13722,6 +13722,31 @@ namespace
         CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(cfg.loneLoadMs - 1500));
     }
 
+    // the limit counts from the wait's own beginning: a member alone again after a watcher stayed longer than loneLoadMs, its first
+    // fight frame still to come, is waited for loneLoadMs from then, not taken out at once for the fight's age
+    TEST(lone_member_alone_again_late_in_its_load_has_the_whole_limit_from_then)
+    {
+        const fs::path dir = tempDir("loneloadlate");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.clockStartWaitMs = 500;
+        cfg.clockStartTimeoutMs = 20000;   // the watcher's stay does not take her out
+        cfg.loneLoadMs = 3000;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        auto ana = page.play(cfg, std::chrono::milliseconds(120000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        {
+            LineSocket w;
+            CHECK(watchWorld(w, cfg.port, "Wes").rfind("JOINED", 0) == 0u);
+            std::this_thread::sleep_for(std::chrono::milliseconds(cfg.loneLoadMs + 1000));
+        }   // Wes closes his link: Ana is alone again
+        const auto alone = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.loneLoadMs / 2));
+        CHECK(!takenOutBeforeItsFirstFrame(dir, "Ana"));
+        CHECK(waitFor([&] { return takenOutBeforeItsFirstFrame(dir, "Ana"); }, cfg.loneLoadMs + 4000));
+        CHECK(std::chrono::steady_clock::now() - alone >= std::chrono::milliseconds(cfg.loneLoadMs - 1000));
+    }
+
     // and the same life check: a page that died while it loads the stage answers no ping, and goes at the lobby's ping limit
     TEST(lone_member_whose_page_died_while_loading_the_stage_goes_at_the_ping_limit)
     {
