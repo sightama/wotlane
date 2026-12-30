@@ -1121,6 +1121,8 @@ namespace wotm_net
         // nothing for lobbySilenceMs since the later of its last pong and this wait's start (Match::loneWaitSince); nullopt for a link
         // without pings (a native game's TCP line says nothing of its life)
         std::optional<bool> lonePageSilent(Match &m, const Lobby &l, int seat, Clock::time_point now);
+        // the lobby connection of the member in `seat` (by name, not a watcher's); null once it closed
+        const Conn *lobbyConn(const Match &m, const Lobby &l, int seat) const;
         // Match::loneWait, each poll, for the one question every lone rule asks (joinTimedOut, tickClock, the vote and the rotation):
         // is the world's only human, still loading, waited for? Before the start, while its game is not connected and nobody else is
         // in the world, if its lobby link answers pings (a link without pings keeps joinTimeoutMs: no wait); after it, while its

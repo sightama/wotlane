@@ -13728,6 +13728,7 @@ namespace
     {
         const fs::path dir = tempDir("loneloadlate");
         ServerConfig cfg = loneJoinConfig(dir);
+        cfg.joinTimeoutMs = 20000;   // the watcher, whose game never connects, stays as long as the test keeps him
         cfg.clockStartWaitMs = 500;
         cfg.clockStartTimeoutMs = 20000;   // the watcher's stay does not take her out
         cfg.loneLoadMs = 3000;

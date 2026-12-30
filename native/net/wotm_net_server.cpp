@@ -5896,6 +5896,12 @@ namespace wotm_net
         }
         if (humansBesides(l, m.slots[static_cast<size_t>(waiting)].name) > 0)   // a second human: it waits for nobody's download
         {
+            const Conn *c = lobbyConn(m, l, waiting);
+            if (!c || !dynamic_cast<const WsLink *>(c->link.get()))   // no lone wait applies to a link without pings: joinTimeoutMs
+            {
+                m.secondHumanAt = {};
+                return late;
+            }
             if (m.secondHumanAt == Clock::time_point{})
                 m.secondHumanAt = now;
             return now - m.created > std::chrono::milliseconds(cfg_.loneLoadMs) ||
@@ -5939,12 +5945,18 @@ namespace wotm_net
                                                                                                          : Match::LoneWait::waited;
     }
 
-    std::optional<bool> Server::lonePageSilent(Match &m, const Lobby &l, int seat, Clock::time_point now)
+    const Server::Conn *Server::lobbyConn(const Match &m, const Lobby &l, int seat) const
     {
-        Conn *c = nullptr;
+        const Conn *c = nullptr;
         for (int mi : l.members)
             if (conns_[static_cast<size_t>(mi)]->name == m.slots[static_cast<size_t>(seat)].name && !conns_[static_cast<size_t>(mi)]->watcher)
                 c = conns_[static_cast<size_t>(mi)].get();
+        return c;
+    }
+
+    std::optional<bool> Server::lonePageSilent(Match &m, const Lobby &l, int seat, Clock::time_point now)
+    {
+        const Conn *c = lobbyConn(m, l, seat);
         const WsLink *ws = c ? dynamic_cast<const WsLink *>(c->link.get()) : nullptr;
         if (!ws)   // a link without pings (a native game's TCP line) says nothing of its life
             return std::nullopt;
