@@ -22,6 +22,10 @@ namespace rb = wotm::rollback;
 // (Snapshot::remade: the sound engine's, named by their place on the disc in the engine's own bytes) travels as nothing but that mark,
 // and the joiner's engine starts its own load of it: what a donor sends never depends on how far its own load of a stream got, or
 // whether it failed. Any other blob the first frame held travels as its place there, and one it did not as its bytes.
+// A donor that holds the first frame's bytes too (the server's copy of the fight) sends each changed chunk and page XORed with its
+// counterpart there (xorHeldPage, xorHeldPiece): most of a changed chunk is as it was, so the XOR is mostly zeros, which zstd packs
+// far smaller. The state names the first frame it was built on (Baseline::firstFrameHash), and a joiner whose own differs
+// refuses it: the chunks that did not travel, and the XORed ones that did, are rebuilt from the joiner's own first frame.
 constexpr uint32_t kChunkBytes = rb::kPageBytes;
 constexpr uint32_t kMaxPieceBytes = 64u << 20, kMaxPagedBytes = 128u << 20, kMaxRanges = 64, kMaxBlobs = 4096;
 
@@ -70,7 +74,29 @@ struct Baseline
     std::vector<uint64_t> pages;                   // the hash of each page of the paged bytes, in range order
     std::vector<rb::Blob> blobs;                   // the streams (those not remade hashed when a state is encoded)
     std::vector<uint8_t> remade;                   // per stream, Snapshot::remade
+    // the first frame's name, from the hashes above: its layout, piece sizes, chunks, paged ranges and pages. Not its streams: their
+    // samples may still be loading at the first frame (a state names them by place, never by their samples)
+    uint64_t firstFrameHash = 0;
 };
+
+namespace detail
+{
+inline uint64_t mix(uint64_t h, const void *p, size_t n) { return hashOf(static_cast<const uint8_t *>(p), n) ^ (h * 31u); }
+}   // namespace detail
+
+inline uint64_t firstFrameHashOf(const Baseline &b)
+{
+    uint64_t h = detail::mix(0u, &b.layout, sizeof b.layout);
+    for (size_t i = 0; i < b.sizes.size(); ++i)
+    {
+        const uint64_t size = b.sizes[i];
+        h = detail::mix(h, &size, sizeof size);
+        h = detail::mix(h, b.chunks[i].data(), b.chunks[i].size() * sizeof(uint64_t));
+    }
+    for (const auto &[from, to] : b.pagedRanges)
+        h = detail::mix(h, &from, sizeof from), h = detail::mix(h, &to, sizeof to);
+    return detail::mix(h, b.pages.data(), b.pages.size() * sizeof(uint64_t));
+}
 
 // the donor's record of the fight's first frame (`s`, saved by `st`)
 inline Baseline baselineOf(const rb::State &st, const rb::Snapshot &s)
@@ -91,7 +117,46 @@ inline Baseline baselineOf(const rb::State &st, const rb::Snapshot &s)
         b.pages.push_back(hashOf(s.paged.data() + at, std::min<size_t>(kChunkBytes, s.paged.size() - at)));
     b.blobs = s.blobs;
     b.remade = s.remade;
+    b.firstFrameHash = firstFrameHashOf(b);
     return b;
+}
+
+// XORs `n` bytes at `dst` with `with`
+inline void xorWith(uint8_t *dst, const uint8_t *with, size_t n)
+{
+    for (size_t i = 0; i < n; ++i)
+        dst[i] ^= with[i];
+}
+
+// A changed page at guest address `a` (`n` bytes, at `dst`) XORed with the first frame's page there (`first`: that frame's snapshot):
+// the bytes of [a, a + n) inside the first frame's range that holds `a`. A page outside its ranges (RAM in use that grew) has no
+// counterpart and stays as it is, as does the part of one past the end of that range. The donor applies it to what it sends and the
+// joiner to what it gets, over the same first frame (the state's first-frame hash), so both pick the same bytes
+inline void xorHeldPage(const rb::Snapshot &first, uint32_t a, uint8_t *dst, size_t n)
+{
+    size_t at = 0;
+    for (const auto &[from, to] : first.pagedRanges)
+    {
+        if (a >= from && a < to)
+        {
+            const size_t off = at + (a - from);
+            if (off < first.paged.size())
+                xorWith(dst, first.paged.data() + off, std::min<size_t>({n, to - a, first.paged.size() - off}));
+            return;
+        }
+        at += to - from;
+    }
+}
+
+// A changed chunk of piece `i` (`n` bytes at offset `off` in the piece, at `dst`) XORed with the first frame's: only when the first
+// frame's piece has the same size (one whose size changed travels as it is). The same rule on both sides, as xorHeldPage
+inline void xorHeldPiece(const rb::Snapshot &first, size_t i, size_t size, size_t off, uint8_t *dst, size_t n)
+{
+    if (i >= first.ends.size())
+        return;
+    const auto [from, to] = pieceSpan(first, i);
+    if (to - from == size && off + n <= size)
+        xorWith(dst, first.bytes.data() + from + off, n);
 }
 
 namespace detail
@@ -135,18 +200,23 @@ struct In
 };
 }   // namespace detail
 
-constexpr char kMagic[4] = {'W', 'D', 'I', '2'};
+constexpr char kMagic[4] = {'W', 'D', 'I', '3'};
 constexpr uint8_t kBlobBytes = 0, kBlobHeld = 1, kBlobRemade = 2;   // how a stream travels (encode)
+constexpr uint8_t kPlain = 0, kXored = 1;                            // how the changed chunks and pages travel (encode)
 
-// "WDI2", frame, layout, then per piece: a plain piece's size and its changed chunks (index, bytes), or the paged RAM's ranges and its
-// changed pages (guest address, bytes); then each stream: its hash, its size and how it travels (kBlobBytes: its bytes follow,
-// kBlobHeld: its place in the first frame follows, kBlobRemade: nothing, and hash 0)
-inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, const Baseline &base)
+// "WDI3", frame, layout, the first frame's hash (Baseline::firstFrameHash), kPlain or kXored, then per piece: a plain piece's size and
+// its changed chunks (index, bytes), or the paged RAM's ranges and its changed pages (guest address, bytes), with kXored each XORed
+// with its counterpart in the first frame where it has one (xorHeldPage, xorHeldPiece); then each stream: its hash, its size and how
+// it travels (kBlobBytes: its bytes follow, kBlobHeld: its place in the first frame follows, kBlobRemade: nothing, and hash 0).
+// `first`: the first frame's snapshot `base` was made from, to send kXored; null sends kPlain
+inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, const Baseline &base, const rb::Snapshot *first = nullptr)
 {
     detail::Out o;
     o.bytes(kMagic, sizeof kMagic);
     o.pod<uint32_t>(s.frame);
     o.pod<uint64_t>(layoutOf(st));
+    o.pod<uint64_t>(base.firstFrameHash);
+    o.pod<uint8_t>(first ? kXored : kPlain);
     o.pod<uint32_t>(static_cast<uint32_t>(s.ends.size()));
     for (size_t i = 0; i < s.ends.size(); ++i)
     {
@@ -171,8 +241,11 @@ inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, c
             {
                 const long long off = pagedOffset(s.pagedRanges, a);
                 const auto range = std::find_if(s.pagedRanges.begin(), s.pagedRanges.end(), [a](const auto &r) { return a >= r.first && a < r.second; });
+                const size_t n = std::min<size_t>(kChunkBytes, range->second - a);
                 o.pod<uint32_t>(a);
-                o.bytes(s.paged.data() + off, std::min<size_t>(kChunkBytes, range->second - a));
+                o.bytes(s.paged.data() + off, n);
+                if (first)
+                    xorHeldPage(*first, a, o.b.data() + o.b.size() - n, n);
             }
             continue;
         }
@@ -187,9 +260,11 @@ inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, c
         o.pod<uint32_t>(static_cast<uint32_t>(changed.size()));
         for (uint32_t c : changed)
         {
-            const size_t at = static_cast<size_t>(c) * kChunkBytes;
+            const size_t at = static_cast<size_t>(c) * kChunkBytes, n = std::min<size_t>(kChunkBytes, size - at);
             o.pod<uint32_t>(c);
-            o.bytes(s.bytes.data() + from + at, std::min<size_t>(kChunkBytes, size - at));
+            o.bytes(s.bytes.data() + from + at, n);
+            if (first)
+                xorHeldPiece(*first, i, size, at, o.b.data() + o.b.size() - n, n);
         }
     }
     o.pod<uint32_t>(static_cast<uint32_t>(s.blobs.size()));
@@ -223,11 +298,13 @@ inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, c
     return std::move(o.b);
 }
 
-// Rebuilds the donor's snapshot over `base` (this PC's own snapshot of the fight's first frame, saved by `st`) into `out`, for st.load.
-// False, with `why`, for a state another build wrote or one that is damaged: every count, size, index and address is checked, and the
-// paged ranges (where st.load writes the paged memory) start at 0 and end within `pagedLimit`, the bytes of this PC's paged memory
-inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t pagedLimit, const uint8_t *data, size_t n, rb::Snapshot &out,
-                   std::string &why)
+// Rebuilds the donor's snapshot over `base` (this PC's own snapshot of the fight's first frame, saved by `st`, whose
+// Baseline::firstFrameHash is `firstFrameHash`) into `out`, for st.load. False, with `why`, for a state another build wrote, one built
+// on another first frame or one that is damaged: every count, size, index and address is checked, and the paged ranges (where st.load
+// writes the paged memory) start at 0 and end within `pagedLimit`, the bytes of this PC's paged memory. A kXored state's chunks and
+// pages are XORed again with `base` by the donor's rule (xorHeldPage, xorHeldPiece), which reads only what `base` holds
+inline bool decode(const rb::State &st, const rb::Snapshot &base, uint64_t firstFrameHash, uint32_t pagedLimit, const uint8_t *data,
+                   size_t n, rb::Snapshot &out, std::string &why)
 {
     auto fail = [&why](const char *w) {
         why = w;
@@ -242,6 +319,12 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
     out.frame = in.pod<uint32_t>();
     if (in.pod<uint64_t>() != layoutOf(st))
         return fail("the state comes from another build (its pieces differ)");
+    if (in.pod<uint64_t>() != firstFrameHash)
+        return fail("the state was built on another first frame");
+    const uint8_t kind = in.pod<uint8_t>();
+    if (!in.ok || kind > kXored)
+        return fail("bad state kind");
+    const bool xored = kind == kXored;
     if (in.pod<uint32_t>() != st.size() || base.ends.size() != st.size())
         return fail("the state comes from another build (its piece count differs)");
     for (size_t i = 0; i < st.size(); ++i)
@@ -285,7 +368,10 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
                 const uint8_t *src = in.skip(len);
                 if (!src)
                     return fail("cut short");
-                std::memcpy(out.paged.data() + pagedOffset(out.pagedRanges, a), src, len);
+                uint8_t *dst = out.paged.data() + pagedOffset(out.pagedRanges, a);
+                std::memcpy(dst, src, len);
+                if (xored)
+                    xorHeldPage(base, a, dst, len);
             }
             out.ends.push_back(out.bytes.size());
             continue;
@@ -312,6 +398,8 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
             if (!src)
                 return fail("cut short");
             std::memcpy(out.bytes.data() + at + off, src, len);
+            if (xored)
+                xorHeldPiece(base, i, size, off, out.bytes.data() + at + off, len);
         }
         out.ends.push_back(out.bytes.size());
     }

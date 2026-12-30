@@ -119,7 +119,9 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   makes way for the game: from the game's start it holds until the runtime is up (the wasm download is no disc read), and any game
   read pauses it until the disc has been quiet for 5 s; a read says so as it starts and again as it ends (`{want}` on the
   `wotlane-disc` channel, from `cachingFetch`'s `onRead` and the Firefox XHR path: a slow read is no quiet disc), the first before the cache is asked, so a load the cache serves pauses it too (it wants
-  the page's thread); a download goes on the channel as it ends (a number) and a cache hit as `{hit}`; the prefetch's own downloads
+  the page's thread); a read the disc cache did not serve goes on the channel as it ends (a number: the HTTP cache may have answered it),
+  a cache hit as `{hit}`, a chunk the cache keeps as `{stored}`, and bytes it leaves out (90% of the quota reached, a failed put, a
+  worker's put of another file version) as `{refused, free}`, `free` being the room under 90% of the quota when that was the reason; the prefetch's own downloads
   go as `{prefetch: bytes}`, which the loading text, the streaming note and the diag leave out. It stops for good when an online
   match starts (the bandwidth is the match's), spares a phone's data plan where it can tell (`prefetchAllowed`: nothing with Save-Data on or on a
   cellular or wimax link, which `navigator.connection` gives on Chrome for Android; a touch-first device that does not say what link
@@ -491,6 +493,19 @@ each kind of request (page, mods, wasm, disc). The `[boot] disc: LSN ...` lines 
 host code (`native/wotm_zip.hpp`), so the game does not decompress between reads, in the browser and natively alike.
 A direct fight on stage 9 reads 22.0 MiB from 40 disc chunks before its first frame; about 7.6 MiB of what those chunks bring over the
 line are sectors it never reads, which is what disc chunks smaller than 1 MiB would save.
+
+The page's first WebGL context is part of the start: `front.js` calls `readSoftwareGl` (`web/diag.js`) as it loads, which creates one or
+two WebGL2 contexts on the page's thread. On a software rasterizer (headless Chromium, SwiftShader) the first context of a new browser
+session blocks that thread about 3.3 s, so the wasm is asked for only after it; on a graphics card (Chromium on Metal) it takes 6 to 17 ms
+and the wasm is asked for at about 0.26 s. Firefox shows no block. `readSoftwareGl` runs first so that `pageenv.js` and `boot.js` have
+its answer before the game starts.
+
+A return visit reads its disc from the disc cache, the game workers' synchronous reads included (through the helper worker). A direct
+fight on stage 11 at 10 Mbit/s downloads about 27 MiB before the stage is on screen; a second visit in the same profile reads 62 MiB from
+the disc cache (`disc_hit_mb`) and 1 MiB past it (`disc_net_mb`), whether or not the browser restarted between the visits. A build
+whose workers skip the helper shows about 36 MiB of `disc_net_mb` beside 27 MiB of hits on the same visit, with under 1 MiB on the line:
+the browser's HTTP cache answers those reads, so `disc_net_mb` counts reads the disc cache did not serve, not downloads. A refusal to
+store (`disc_refused_mb`, with `disc_free_mb`) is what makes a later visit download again.
 
 ## The loading screen and the look of the front page
 While the disc streams in, `#loading` (over the canvas, under the boot movie and the streaming note) shows a card: the headline, a

@@ -119,6 +119,33 @@ test('no Cache API, a full quota or a failing put: the bytes still come from the
   }
 });
 
+// what the diag reports (web/diag.js DiscWatch): bytes stored, bytes refused, and the room left when the quota was the reason
+test('onStored hears each chunk kept; onRefused hears what a full quota or a failing put left out, with the room left', async () => {
+  const heard = (extra) => {
+    const out = { stored: [], refused: [] };
+    const f = make(fakeNetwork(), fakeCaches(), { onStored: (n) => out.stored.push(n), onRefused: (n, free) => out.refused.push([n, free]), ...extra });
+    return { f, out };
+  };
+  const plenty = heard({});
+  await plenty.f('data/game.iso', { method: 'HEAD' });
+  await plenty.f('data/game.iso', range(0, 19));
+  await plenty.f('data/game.iso', range(0, 19));   // from the cache: nothing stored again
+  assert.deepEqual(plenty.out, { stored: [8, 8, 4], refused: [] });
+
+  const full = heard({ estimate: async () => ({ usage: 85, quota: 100 }) });
+  await full.f('data/game.iso', { method: 'HEAD' });
+  await full.f('data/game.iso', range(0, 15));
+  assert.deepEqual(full.out.stored, []);
+  assert.equal(full.out.refused.length, 1);
+  assert.equal(full.out.refused[0][0], 16);
+  assert.ok(Math.abs(full.out.refused[0][1] - 5) < 1e-9, 'free: 90% of the quota less the usage');
+
+  const failing = heard({ caches: fakeCaches({ putFails: true }) });
+  await failing.f('data/game.iso', { method: 'HEAD' });
+  await failing.f('data/game.iso', range(0, 15));
+  assert.deepEqual(failing.out, { stored: [], refused: [[16, undefined]] });
+});
+
 test('requests that are not disc ranges pass through untouched', async () => {
   const net = fakeNetwork();
   const f = make(net, fakeCaches());
@@ -442,6 +469,16 @@ test('bytes a worker fetched of another version than the helper\'s are not kept'
   assert.equal(await get(serve, 0, 16), null);
   await serve({ op: 'put', url, start: 0, bytes: FILE.slice(0, 16), etag: '"v1"' });
   assert.deepEqual(await get(serve, 0, 16), [...FILE.slice(0, 16)]);
+});
+
+test('the helper reports the bytes it kept, and a put of another version as refused', async () => {
+  const stored = [], refused = [];
+  const serve = syncReadHelper(fakeNetwork('"v1"'), { ...helperOpts(fakeCaches()), onStored: (n) => stored.push(n), onRefused: (n, free) => refused.push([n, free]) });
+  const url = 'http://x/data/game.iso';
+  await serve({ op: 'put', url, start: 0, bytes: FILE.slice(0, 16), etag: '"v2"' });
+  await serve({ op: 'put', url, start: 0, bytes: FILE.slice(0, 16), etag: '"v1"' });
+  assert.deepEqual(refused, [[16, undefined]]);
+  assert.deepEqual(stored, [8, 8]);
 });
 
 // the page's Worker for givePorts: records what it was made with and every message posted to it

@@ -19,7 +19,8 @@
 //   kWatchBehind frames behind catches up again unpaced. From the first frame (no join=1) it needs no state at all.
 //   The server's own copy of the fight (WOTM_NETSIM=1 with WOTM_NETWATCH=1, headless; docs/investigacoes/2026-12-05/server-sim) is a
 //   spectator from the first frame that plays the member's part otherwise: it keeps the first frame's hashes and sends its state when
-//   asked (the server asks it first), and it reports every seat's kills and deaths from the fight book whenever they change (Score).
+//   asked (the server asks it first; it keeps the whole first frame too and sends the state XORed with it, wotm_dropin.hpp), and it
+//   reports every seat's kills and deaths from the fight book whenever they change (Score).
 namespace wotm_dropin
 {
     namespace rb = wotm::rollback;
@@ -50,6 +51,7 @@ namespace wotm_dropin
     uint32_t g_firstFrameMax = 0;            // the fight's starting delay: the frames before it are neutral for everyone
     wotm::dropin::Baseline g_baseline;       // a member's: the first frame's hashes
     rb::Snapshot g_firstFrame;               // a joiner's: the whole first frame, until it rebuilt the room's state on it
+    rb::Snapshot g_donorFirst;               // the server's copy's: the whole first frame, to send its states XORed with it
     // a member's state on its way out; joined when the program ends (a finished thread never joined would end it with std::terminate),
     // while the baseline and the network it uses still exist (both are defined before it)
     struct Encoder
@@ -155,7 +157,9 @@ namespace wotm_dropin
         g_encoder.busy = true;
         g_encoder.thread = std::thread([k = std::move(g_pending)] {
             const auto t1 = clk::now();
-            const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *k.state, g_baseline);
+            // the copy holds the first frame and sends the state XORed with it (it packs far smaller); a member sends it plain
+            const rb::Snapshot *first = g_donorFirst.ends.empty() ? nullptr : &g_donorFirst;
+            const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *k.state, g_baseline, first);
             wotm_sync::g_net->sendSnapshot(k.state->frame, bytes);
             std::fprintf(stderr, "[dropin] sent the state of frame %u: %zu bytes (save %.1f ms, encode %.1f ms)\n", k.state->frame, bytes.size(),
                          k.saveMs, ms(t1, clk::now()));
@@ -384,7 +388,8 @@ namespace wotm_dropin
                 return stayThin(rdram, "first-frame base for demotion retry could not be unpacked");
             rb::Snapshot s;
             std::string err;
-            if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, err) ||
+            if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, g_baseline.firstFrameHash, PS2_RAM_SIZE, bytes.data(), bytes.size(),
+                                      s, err) ||
                 s.frame != stateFrame)
                 return stayThin(rdram, "fresh copy state for demotion retry can't be read (" + err + ")");
             const uint32_t pc = wotm_rollback::g_ctx->pc;
@@ -434,7 +439,8 @@ namespace wotm_dropin
         const auto t1 = clk::now();
         rb::Snapshot s;
         std::string why;
-        if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
+        if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, g_baseline.firstFrameHash, PS2_RAM_SIZE, bytes.data(), bytes.size(), s,
+                                  why))
             return giveUp("the copy's repair state can't be read (" + why + "); join again");
         if (s.frame != stateFrame)
             return giveUp("the copy's repair state frame did not match; join again");
@@ -499,14 +505,14 @@ namespace wotm_dropin
         const auto t1 = clk::now();
         rb::Snapshot s;
         std::string why;
-        if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
+        if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, g_baseline.firstFrameHash, PS2_RAM_SIZE, bytes.data(), bytes.size(), s,
+                                  why))
         {
             if (g_streamFirst)
                 return stayThin(rdram, "the fight's state can't be read (" + why + ")");
             return giveUp("the fight's state can't be read (" + why + "); " + (g_watcher ? "watch again" : "join again"));
         }
         const auto t2 = clk::now();
-        g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
         const uint32_t pc = wotm_rollback::g_ctx->pc;
         if (!wotm_rollback::g_state.load(s))
         {   // a piece refused midway leaves the ones before it written: this PC's own first frame comes back before it stops
@@ -523,6 +529,8 @@ namespace wotm_dropin
             return giveUp("the fight's state has values this game can't use (" + bad + "); join again");
         }
         packRepairBase(g_firstFrame);
+        if (g_referee)   // the server's copy started mid-fight sends its states XORed with it, as one started with the fight does
+            g_donorFirst = std::move(g_firstFrame);
         g_firstFrame = rb::Snapshot{};   // 49 MB no longer needed
         g_restoredAt = clk::now();
         g_restoredFrame = s.frame;
@@ -728,12 +736,15 @@ namespace wotm_dropin
             const auto t0 = clk::now();
             rb::Snapshot s;
             wotm_rollback::g_state.save(s, frame);
+            // a member's base to send from; a joiner's first-frame hash, which the state it waits for must name (and its base once seated)
+            g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
             if (g_joiner)
                 g_firstFrame = std::move(s);
             else
             {
-                g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
                 packRepairBase(s);
+                if (g_referee)   // the server's copy keeps the whole first frame (49 MB) to send its states XORed with it
+                    g_donorFirst = std::move(s);
             }
             g_firstFrameAt = clk::now();
             std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, g_firstFrameAt));

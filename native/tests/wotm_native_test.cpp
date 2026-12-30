@@ -1680,6 +1680,9 @@ namespace
 
     constexpr uint32_t kDropInRam = PagedRam::kPages * rb::kPageBytes;   // the paged memory a joiner's restore may write
 
+    // the first-frame hash a joiner checks a state against: its own first frame's (wotm::dropin::Baseline::firstFrameHash)
+    uint64_t firstHash(const rb::State &st, const rb::Snapshot &firstFrame) { return wotm::dropin::baselineOf(st, firstFrame).firstFrameHash; }
+
     // One PC's state: paged RAM, a fixed piece, a piece whose size changes and a stream's samples (a blob). Two PCs that booted the same
     // fight start equal: a joiner's baseline (its own fight's first frame) is the donor's
     struct DropInPc
@@ -1729,7 +1732,7 @@ namespace
         const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, data.data(), data.size(), got, why));
         CHECK(why.empty() && got.frame == 900u);
         CHECK(!p.joiner.sameAs(p.donor));
         CHECK(p.joiner.st.load(got));
@@ -1775,7 +1778,7 @@ namespace
         CHECK(fromA.size() < 600u);   // the stream is held: its hash travels, not its 5000 bytes
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, fromA.data(), fromA.size(), got, why));
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, fromA.data(), fromA.size(), got, why));
         CHECK(joiner.st.load(got) && joiner.sameAs(a));
     }
 
@@ -1797,7 +1800,7 @@ namespace
         CHECK(data.size() < 600u);   // the stream is held: it does not travel
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, data.data(), data.size(), got, why));
         CHECK(why.empty() && joiner.st.load(got));
         CHECK(joiner.stream.get() == joinerBytes.get());   // its own buffer, still loading
         std::fill(joinerBytes->begin(), joinerBytes->end(), 9);   // the loader finishes
@@ -1840,7 +1843,7 @@ namespace
             joiner.a = joiner.b = joiner.c = {};
             rb::Snapshot got;
             std::string why;
-            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && joiner.st.load(got));
             CHECK(sent.back().size() < 600u);   // no samples travel
             CHECK(joiner.a && joiner.b && joiner.c && (*joiner.a)[0] == 9 && (*joiner.b)[0] == 9 && (*joiner.c)[0] == 4);   // each sound's own
@@ -1901,7 +1904,7 @@ namespace
             joiner.playing.clear();
             rb::Snapshot got;
             std::string why;
-            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && joiner.st.load(got) && joiner.playing.size() == 4u);
             if (joiner.playing.size() != 4u)
                 continue;
@@ -1952,7 +1955,7 @@ namespace
             CHECK(sent.back().size() < 600u);   // no samples travel, not even the new stream's
             rb::Snapshot got;
             std::string why;
-            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && got.blobs.size() == 2u && got.remade == std::vector<uint8_t>({1, 1}));
             CHECK(!got.blobs[0] && !got.blobs[1]);   // for the joiner's piece to make again
             CHECK(joiner.st.load(got) && joiner.place == 77u && !joiner.held && !joiner.started);
@@ -1977,47 +1980,137 @@ namespace
         CHECK(data.size() < 2u * rb::kPageBytes + 600u);   // page 6 (outside the first frame's ranges) and the one written
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, data.data(), data.size(), got, why));
         CHECK(got.pagedRanges == now.pagedRanges && got.paged == now.paged);
     }
 
+    // a donor that holds the first frame itself sends each changed chunk and page XORed with it: the joiner rebuilds the same snapshot
+    // as from the plain state, and a page with one byte written travels as almost all zeros
+    TEST(dropin_state_xored_with_the_first_frame_rebuilds_the_same_snapshot)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> plain = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        const std::vector<uint8_t> xored = wotm::dropin::encode(p.donor.st, p.now, p.baseline, &p.donorBase);
+        CHECK(xored.size() == plain.size() && xored != plain);
+        const auto zeros = [](const std::vector<uint8_t> &v) { return std::count(v.begin(), v.end(), uint8_t(0)); };
+        CHECK(zeros(xored) > zeros(plain) + 2 * rb::kPageBytes - 100);   // the 2 pages written, a byte each
+        rb::Snapshot fromPlain, fromXored;
+        std::string why;
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, plain.data(), plain.size(), fromPlain, why));
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, xored.data(), xored.size(), fromXored, why));
+        CHECK(why.empty() && fromXored.frame == 900u);
+        CHECK(fromXored.bytes == fromPlain.bytes && fromXored.ends == fromPlain.ends && fromXored.paged == fromPlain.paged &&
+              fromXored.pagedRanges == fromPlain.pagedRanges);
+        CHECK(p.joiner.st.load(fromXored) && p.joiner.sameAs(p.donor));
+    }
+
+    // a piece whose size changed since the first frame has no counterpart there: in a XORed state its chunks travel as they are
+    TEST(dropin_state_xored_carries_a_piece_whose_size_changed_as_it_is)
+    {
+        DropInPc donor, joiner;
+        rb::Snapshot donorBase, joinerBase, now;
+        donor.st.save(donorBase, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+        donor.items = {4, 5, 6, 7, 8};
+        donor.st.save(now, 900);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, baseline, &donorBase);
+        const std::vector<uint8_t> asItIs = {5, 0, 0, 0, 4, 5, 6, 7, 8};   // the piece's bytes: its count, then the list
+        CHECK(std::search(data.begin(), data.end(), asItIs.begin(), asItIs.end()) != data.end());
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && joiner.st.load(got) && joiner.sameAs(donor));
+    }
+
+    // a page outside the first frame's ranges (RAM in use that grew) has no counterpart there: it travels as it is, the pages beside it
+    // XORed, and the joiner rebuilds the donor's ranges and bytes
+    TEST(dropin_state_xored_carries_pages_outside_the_baseline_ranges)
+    {
+        DropInPc donor, joiner;
+        donor.ram.ranges = {{0u, 6u * rb::kPageBytes}, {7u * rb::kPageBytes, 8u * rb::kPageBytes}};
+        joiner.ram.ranges = donor.ram.ranges;
+        rb::Snapshot base, joinerBase, now;
+        donor.st.save(base, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline b = wotm::dropin::baselineOf(donor.st, base);
+        donor.ram.ranges = {{0u, 8u * rb::kPageBytes}};
+        donor.ram.write(6u * rb::kPageBytes + 1, 33);
+        donor.ram.write(5u * rb::kPageBytes + 9, 34);
+        donor.st.save(now, 950);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, b, &base);
+        const auto travels = [&data, &now](uint32_t page) {   // the page's bytes as they are, somewhere in the state
+            const auto at = now.paged.begin() + std::ptrdiff_t(page * rb::kPageBytes);
+            return std::search(data.begin(), data.end(), at, at + rb::kPageBytes) != data.end();
+        };
+        CHECK(travels(6));    // outside the first frame's ranges: as it is
+        CHECK(!travels(5));   // inside them: XORed
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && got.pagedRanges == now.pagedRanges && got.paged == now.paged);
+    }
+
+    // a joiner whose own first frame differs from the donor's would rebuild the wrong state (the chunks that did not travel, and with
+    // XOR the ones that did, come from its own first frame): the state names the donor's first frame and such a joiner refuses it
+    TEST(dropin_state_built_on_another_first_frame_is_refused)
+    {
+        DropInPair p;
+        DropInPc other;
+        other.ram.write(2 * rb::kPageBytes + 7, 99);
+        rb::Snapshot otherBase;
+        other.st.save(otherBase, 0);
+        for (const rb::Snapshot *first : {static_cast<const rb::Snapshot *>(nullptr), static_cast<const rb::Snapshot *>(&p.donorBase)})
+        {
+            const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline, first);
+            rb::Snapshot got;
+            std::string why;
+            CHECK(!wotm::dropin::decode(other.st, otherBase, firstHash(other.st, otherBase), kDropInRam, data.data(), data.size(), got, why));
+            CHECK(why == "the state was built on another first frame");
+        }
+    }
+
     // the state comes from another player's machine: a build with other pieces, any cut and any damaged byte is refused or yields a
-    // snapshot, never a crash or a read out of bounds
+    // snapshot, never a crash or a read out of bounds, whether it travels plain or XORed with the first frame
     TEST(dropin_state_from_another_build_or_damaged_is_refused)
     {
         DropInPair p;
-        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
-        rb::Snapshot got;
-        std::string why;
-        uint32_t extra = 0;
-        rb::State other;
-        p.joiner.ram.add(other);
-        other.add(rb::memoryPiece("something else", &extra, sizeof extra));
-        CHECK(!wotm::dropin::decode(other, p.joinerBase, kDropInRam, data.data(), data.size(), got, why) && !why.empty());
-        for (size_t n = 0; n < data.size(); n += 7)
-            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), n, got, why));
-        // a paged range whose end is not a page boundary (the snapshot's ranges always are)
-        std::vector<uint8_t> unaligned = data;
-        const size_t rangeEnd = 4 + 4 + 8 + 4 + 4 + 4;   // magic, frame, layout, piece count, range count, the first range's start
-        const uint32_t odd = 8u * rb::kPageBytes - 100u;
-        std::memcpy(unaligned.data() + rangeEnd, &odd, sizeof odd);
-        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
-        // a range past this PC's paged memory (its restore would write beyond the RAM), or a first range that doesn't start at 0
-        std::vector<uint8_t> past = data;
-        const uint32_t far = kDropInRam + rb::kPageBytes;
-        std::memcpy(past.data() + rangeEnd, &far, sizeof far);
-        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, past.data(), past.size(), got, why) && why == "bad paged ranges");
-        std::vector<uint8_t> offset = data;
-        const uint32_t page = rb::kPageBytes;
-        std::memcpy(offset.data() + rangeEnd - 4, &page, sizeof page);
-        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, offset.data(), offset.size(), got, why) && why == "bad paged ranges");
-        std::mt19937 rng(5);
-        for (int i = 0; i < 300; ++i)
+        for (const rb::Snapshot *first : {static_cast<const rb::Snapshot *>(nullptr), static_cast<const rb::Snapshot *>(&p.donorBase)})
         {
-            std::vector<uint8_t> bad = data;
-            for (int k = 0; k < 3; ++k)
-                bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
-            wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, bad.data(), bad.size(), got, why);
+            const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline, first);
+            rb::Snapshot got;
+            std::string why;
+            uint32_t extra = 0;
+            rb::State other;
+            p.joiner.ram.add(other);
+            other.add(rb::memoryPiece("something else", &extra, sizeof extra));
+            CHECK(!wotm::dropin::decode(other, p.joinerBase, firstHash(other, p.joinerBase), kDropInRam, data.data(), data.size(), got, why) && !why.empty());
+            for (size_t n = 0; n < data.size(); n += 7)
+                CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, data.data(), n, got, why));
+            // a paged range whose end is not a page boundary (the snapshot's ranges always are)
+            std::vector<uint8_t> unaligned = data;
+            // magic, frame, layout, first-frame hash, XORed flag, piece count, range count, the first range's start
+            const size_t rangeEnd = 4 + 4 + 8 + 8 + 1 + 4 + 4 + 4;
+            const uint32_t odd = 8u * rb::kPageBytes - 100u;
+            std::memcpy(unaligned.data() + rangeEnd, &odd, sizeof odd);
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
+            // a range past this PC's paged memory (its restore would write beyond the RAM), or a first range that doesn't start at 0
+            std::vector<uint8_t> past = data;
+            const uint32_t far = kDropInRam + rb::kPageBytes;
+            std::memcpy(past.data() + rangeEnd, &far, sizeof far);
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, past.data(), past.size(), got, why) && why == "bad paged ranges");
+            std::vector<uint8_t> offset = data;
+            const uint32_t page = rb::kPageBytes;
+            std::memcpy(offset.data() + rangeEnd - 4, &page, sizeof page);
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, offset.data(), offset.size(), got, why) && why == "bad paged ranges");
+            std::mt19937 rng(5);
+            for (int i = 0; i < 300; ++i)
+            {
+                std::vector<uint8_t> bad = data;
+                for (int k = 0; k < 3; ++k)
+                    bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+                wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, bad.data(), bad.size(), got, why);
+            }
         }
     }
 
