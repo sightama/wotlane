@@ -573,7 +573,15 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. A sound
      stream (the stage's music, a voice) travels as its place on the disc, never as its samples: the joiner's sound engine starts its
      own load of that place and plays the stream silent, in step with the fight, until its samples are in (they are only what the
-     fight sounds like; the room's hashes cover the game's RAM). A donor's own loads (how far they got, or a read that failed) never
+     fight sounds like; the room's hashes cover the game's RAM). A stream-first joiner holds the samples of its music (streams of 2 MiB
+     or more, `Engine::holdMusic`) from its start until, once promoted, it is level with the fight (3 sealed frames or fewer to run and
+     its round trip within max(1.5 x, + 30 ms) of the lowest it measured, both for 2 s: `wotm_net::MusicReleaseWatch`), 30 s after its
+     promotion at the latest, or until it stays on the stream or leaves, so that the copy's stream and then its catch-up have the line.
+     The music plays on silent meanwhile, its place in the game unchanged: a stream's voice reads no loop or end marks, so where it is,
+     when it ends and `snd_SoundIsStillPlaying` do not depend on its samples, and `snd_IsVAGStreamBuffered` always answers 1. Once
+     released the music loads paced: after each 1 MiB run that was a download the loader leaves the line as long again (other streams go
+     first meanwhile), and runs that come at once (cached) follow at once. It no longer waits for the stage on screen or the page
+     build's music delay: it already waited, and a page that stays on the stream never draws the stage. A later demotion does not hold it again. A donor's own loads (how far they got, or a read that failed) never
      change what it sends, and it does not wait for them. It
      travels packed with zstd (`wotm_net_statezip.hpp`, level 3, a quarter of its size or less): the donor's `MatchClient::sendSnapshot`
      packs it on the game's encoder thread, the receiver's network thread unpacks it a step at a time between its polls, never on the

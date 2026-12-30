@@ -18405,6 +18405,70 @@ namespace
         CHECK(w95.update(557u, 558u, 0u, 2000.0, frameMs));
     }
 
+    // The held music of a promoted stream-first joiner (wotm_promote.hpp MusicReleaseWatch): it loads once the joiner is level with the
+    // fight (at most 3 sealed frames it has not run) and its round trip is back near the lowest it measured, both for 2 s in a row, or
+    // 30 s after its first promotion whatever the line does
+    TEST(music_release_watch_lets_go_after_two_level_seconds)
+    {
+        wotm_net::MusicReleaseWatch w;
+        w.sampleRtt(80u);
+        w.sampleRtt(50u);   // the base is the lowest
+        w.sampleRtt(900u);
+        CHECK(w.baseRtt() == 50u);
+        CHECK(w.update(0.0, true, 0u, 60u) == wotm_net::MusicReleaseWatch::Release::Hold);   // not promoted yet: it holds
+        w.promoted(1000.0);
+        const double frameMs = 1000.0 / 30.0;
+        bool early = false;
+        for (int i = 0; i < 60; ++i)   // 59 intervals: 1966.7 ms
+            early = early || w.update(1000.0 + i * frameMs, true, 2u, 79u) != wotm_net::MusicReleaseWatch::Release::Hold;
+        CHECK(!early);
+        CHECK(w.update(3000.0, true, 3u, 80u) == wotm_net::MusicReleaseWatch::Release::Level);
+    }
+
+    TEST(music_release_watch_starts_over_when_behind_slow_or_not_playing)
+    {
+        using R = wotm_net::MusicReleaseWatch::Release;
+        auto levelAfter = [](auto spoil) {   // when it lets go, with one boundary spoiled at 1500 ms
+            wotm_net::MusicReleaseWatch w;
+            w.sampleRtt(50u);
+            w.promoted(0.0);
+            for (int i = 0; i <= 300; ++i)
+            {
+                const double t = i * 25.0;
+                const bool bad = t == 1500.0;
+                if (w.update(t, bad ? spoil.playing : true, bad ? spoil.behind : 0u, bad ? spoil.rtt : 50u) != R::Hold)
+                    return t;
+            }
+            return -1.0;
+        };
+        struct Spoil { bool playing; uint32_t behind, rtt; };
+        CHECK(levelAfter(Spoil{true, 0u, 50u}) == 2000.0);    // nothing spoiled
+        CHECK(levelAfter(Spoil{true, 4u, 50u}) == 3525.0);    // 4 frames behind
+        CHECK(levelAfter(Spoil{true, 0u, 81u}) == 3525.0);    // past max(1.5 x 50, 50 + 30) = 80 ms
+        CHECK(levelAfter(Spoil{false, 0u, 50u}) == 3525.0);   // demoted: not running the game
+    }
+
+    TEST(music_release_watch_round_trip_bound_is_the_larger_of_one_and_a_half_times_and_thirty_ms_over)
+    {
+        using W = wotm_net::MusicReleaseWatch;
+        CHECK(W::rttNearBase(150u, 100u) && !W::rttNearBase(151u, 100u));
+        CHECK(W::rttNearBase(50u, 20u) && !W::rttNearBase(51u, 20u));
+        CHECK(W::rttNearBase(4000u, 0u));   // nothing measured yet: nothing to compare with
+    }
+
+    TEST(music_release_watch_lets_go_at_the_cap_counted_from_the_first_promotion)
+    {
+        using R = wotm_net::MusicReleaseWatch::Release;
+        wotm_net::MusicReleaseWatch w;
+        w.sampleRtt(50u);
+        w.promoted(10000.0);
+        CHECK(w.update(20000.0, true, 0u, 900u) == R::Hold);
+        CHECK(w.update(25000.0, false, 0u, 900u) == R::Hold);   // demoted
+        w.promoted(30000.0);                                    // promoted back: the cap stays where it was
+        CHECK(w.update(39999.0, true, 0u, 900u) == R::Hold);
+        CHECK(w.update(40000.0, false, 50u, 900u) == R::Cap);   // whatever the line and the game do
+    }
+
     TEST(promote_watch_resets_when_falling_behind_sealed_frames)
     {
         wotm_net::PromoteWatch w;
