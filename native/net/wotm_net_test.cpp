@@ -13316,6 +13316,7 @@ namespace
     {
         wotm_net::WsLink link;
         std::atomic<bool> live{true};
+        std::atomic<bool> voteSeen{false};   // a WORLD line with the vote open came
         std::thread reader;
         std::map<std::string, std::string> match;
 
@@ -13332,8 +13333,10 @@ namespace
             reader = std::thread([this] {
                 while (live)
                 {
-                    link.pump();
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    std::string line;
+                    if (link.readLine(line, 20) && line.rfind("WORLD ", 0) == 0u && line.find(" vote=1") != std::string::npos)
+                        voteSeen = true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             });
         }
@@ -13597,6 +13600,7 @@ namespace
         std::this_thread::sleep_for(std::chrono::milliseconds(cfg.worldRotateMs + 2000));
         CHECK(!leftTheMatch(dir, "Ana"));
         CHECK(readDiagDir(dir / "diag").find("event=world_rotate") == std::string::npos);
+        CHECK(!page.voteSeen);
         auto ana = page.play(cfg);
         CHECK(waitFor([&] { return ana->frame > 1; }, 10000));
         const auto drawn = std::chrono::steady_clock::now();
@@ -13629,6 +13633,56 @@ namespace
         std::string err;
         CHECK(early.start(c, err));
         CHECK(waitFor([&] { return leftTheMatch(dir, "Ana"); }, cfg.clockStartTimeoutMs + 2000));
+        CHECK(std::chrono::steady_clock::now() - arrived < std::chrono::milliseconds(cfg.joinTimeoutMs / 2));
+    }
+
+    // a watcher who came and went while the only human loads the stage (the frames moved for it) leaves the wait as it was: the world's
+    // time stands still again, no vote opens, nothing rotates, and the fight then has its whole time
+    TEST(lone_member_loading_after_a_watcher_came_and_went_keeps_its_city)
+    {
+        const fs::path dir = tempDir("loneloadwatch");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.clockStartWaitMs = 500;
+        cfg.clockStartTimeoutMs = 4000;
+        cfg.loneLoadMs = 30000;
+        cfg.worldRotateMs = 6000;
+        cfg.worldVoteMs = 1500;
+        RunningServer rs(cfg);
+        LivePage page(cfg, "Ana", 3);
+        auto ana = page.play(cfg, std::chrono::milliseconds(cfg.worldRotateMs + 3000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // past clockStartWaitMs: with a watcher the frames move
+        {
+            LineSocket w;
+            CHECK(watchWorld(w, cfg.port, "Wes").rfind("JOINED", 0) == 0u);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        }   // Wes closes his link: he left
+        CHECK(waitFor([&] { return ana->frame > 1; }, cfg.worldRotateMs + 8000));
+        const auto drawn = std::chrono::steady_clock::now();
+        CHECK(readDiagDir(dir / "diag").find("event=world_rotate") == std::string::npos);
+        CHECK(!page.voteSeen);
+        CHECK(waitFor([&] { return ana->client.status() != MatchClient::Status::Running; }, cfg.worldRotateMs + 8000));
+        CHECK(std::chrono::steady_clock::now() - drawn >= std::chrono::milliseconds(cfg.worldRotateMs - 1000));
+    }
+
+    // a member whose lobby link closed before its game connected is no lone member to wait for: a watcher who comes then waits
+    // clockStartTimeoutMs for its game, not joinTimeoutMs
+    TEST(watcher_does_not_wait_the_join_limit_for_a_member_whose_lobby_link_closed)
+    {
+        const fs::path dir = tempDir("lonejoinclosed");
+        ServerConfig cfg = loneJoinConfig(dir);
+        cfg.joinTimeoutMs = 20000;
+        cfg.clockStartTimeoutMs = 2000;
+        RunningServer rs(cfg);
+        {
+            LineSocket a;
+            CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+            worldMatch(a, worldMatchDue(cfg));
+        }   // Ana's lobby link closes, her game never connects
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        LineSocket w;
+        const auto arrived = std::chrono::steady_clock::now();
+        CHECK(watchWorld(w, cfg.port, "Wes").rfind("JOINED", 0) == 0u);
+        CHECK(waitFor([&] { return leftTheMatch(dir, "Ana"); }, cfg.clockStartTimeoutMs + 3000));
         CHECK(std::chrono::steady_clock::now() - arrived < std::chrono::milliseconds(cfg.joinTimeoutMs / 2));
     }
 
