@@ -227,5 +227,100 @@ class TcpProxyTest(unittest.TestCase):
         self.assertLess(took, 1500)
 
 
+class TcpHalfCloseTest(unittest.TestCase):
+    """A server that refuses as wotm_server does: its last bytes, then FIN, reading on until the client's EOF or, past its drain time
+    (wsCloseGraceMs), closing outright. Through the proxy the client gets the last bytes and EOF as with no proxy, never a reset that
+    would throw them away, and it sees the connection end once the server has closed it."""
+
+    def setUp(self):
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind(('127.0.0.1', 0))
+        self.server.listen()
+        self.drain_s = 5.0   # how long the server reads on after its FIN before it closes
+        self.thread = threading.Thread(target=self.refuse, daemon=True)
+        free = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        free.bind(('127.0.0.1', 0))
+        self.listen = free.getsockname()[1]
+        free.close()
+        self.proxy = None
+
+    def tearDown(self):
+        self.server.close()   # an accept still waiting ends here
+        if self.proxy:
+            self.proxy.terminate()
+            self.proxy.wait()
+            self.proxy.stdout.close()
+        self.thread.join(5)
+
+    def refuse(self):
+        try:
+            conn, _ = self.server.accept()
+        except OSError:
+            return
+        with conn:
+            conn.recv(1)   # the client's first byte: it is there
+            conn.sendall(b'REFUSED')
+            conn.shutdown(socket.SHUT_WR)
+            until = time.monotonic() + self.drain_s
+            try:
+                while (left := until - time.monotonic()) > 0:   # drains until the client's EOF (WsLink::closeGracefully)
+                    conn.settimeout(left)
+                    if not conn.recv(4096):
+                        return
+            except OSError:
+                pass
+
+    def connect(self):
+        self.thread.start()
+        self.proxy = subprocess.Popen([sys.executable, str(PROXY), '--tcp', '--to', f'127.0.0.1:{self.server.getsockname()[1]}',
+                                       '--link', f'{self.listen}:20:0'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertIn('listening', self.proxy.stdout.readline())
+        c = socket.create_connection(('127.0.0.1', self.listen), timeout=5)
+        self.addCleanup(c.close)
+        c.sendall(b'x')
+        return c
+
+    def read_to_eof(self, c):
+        got = b''
+        while more := c.recv(4096):   # a reset raises ConnectionResetError here, the refusal lost
+            got += more
+        return got
+
+    def sends_fail_within(self, c, secs):
+        """Whether the client's sends (an input every 10 ms) fail within `secs`: the connection has ended."""
+        until = time.monotonic() + secs
+        while time.monotonic() < until:
+            try:
+                c.sendall(b'input')
+            except OSError:
+                return True
+            time.sleep(0.01)
+        return False
+
+    def test_last_bytes_and_eof_reach_a_client_still_sending(self):
+        c = self.connect()
+        # a busy page: it goes on sending its inputs and reads only later
+        until = time.monotonic() + 0.3
+        while time.monotonic() < until:
+            c.sendall(b'input')
+            time.sleep(0.005)
+        self.assertEqual(self.read_to_eof(c), b'REFUSED')
+
+    def test_client_still_sending_sees_the_end_once_the_server_closed(self):
+        self.drain_s = 0.3
+        c = self.connect()
+        self.assertEqual(self.read_to_eof(c), b'REFUSED')
+        self.assertTrue(self.sends_fail_within(c, 3.0))
+
+    def test_client_eof_ends_the_server_drain_and_the_connection(self):
+        c = self.connect()
+        self.assertEqual(self.read_to_eof(c), b'REFUSED')
+        c.shutdown(socket.SHUT_WR)
+        self.thread.join(2)
+        self.assertFalse(self.thread.is_alive())   # the server saw the client's EOF
+        self.assertTrue(self.sends_fail_within(c, 2.0))   # the proxy closed both sides once both ways had ended
+
+
 if __name__ == '__main__':
     unittest.main()
