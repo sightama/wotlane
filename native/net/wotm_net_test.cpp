@@ -13134,6 +13134,33 @@ namespace
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 
+    // a 64 MB member who comes while the only human's big-map fight starts has no seat in it, but waits for the next fight, which a
+    // world standing still for a slow loader holds back: a second human, as before the start (Server::humansBesides). The clock stops
+    // waiting for Ana, and her game, still loading, goes clockStartTimeoutMs after Bia came
+    TEST(lone_state_ends_when_a_64_mb_member_waits_out_the_big_map_fight)
+    {
+        const fs::path dir = tempDir("lonebigwait");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.worldStages = "9,4";
+        cfg.bigMapStages = "9";
+        cfg.clockStartWaitMs = 1000;
+        cfg.clockStartTimeoutMs = 3000;
+        cfg.loneLoadMs = 20000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false, {"ram=128"});
+        WorldMember *ana = ms[0].get();
+        ana->firstFrameDelay = std::chrono::milliseconds(9000);
+        ana->play();
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
+        CHECK(readUntil(b, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
+        const auto arrived = std::chrono::steady_clock::now();
+        CHECK(waitFor([&] { return ana->client.status() == MatchClient::Status::Rejected; }, 7000));
+        CHECK(std::chrono::steady_clock::now() - arrived >= std::chrono::milliseconds(cfg.clockStartTimeoutMs - 500));
+        CHECK(ana->client.message().find("did not start the fight in time") != std::string::npos);
+    }
+
     // a lone member whose game never runs its first fight frame is taken out at loneLoadMs, with the message of today's limit
     TEST(lone_member_whose_game_never_starts_is_taken_out_at_the_lone_limit)
     {

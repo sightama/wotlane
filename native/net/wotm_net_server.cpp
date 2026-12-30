@@ -5854,7 +5854,7 @@ namespace wotm_net
 
     int Server::loneSeat(const Match &m, const Lobby &l) const
     {
-        if (!l.world || humanSeats(m) != 1 || watcherCount(l) > 0)
+        if (!l.world || humanSeats(m) != 1 || watcherCount(l) > 0 || bigMapWaiters(l) > 0)
             return -1;
         for (size_t i = 0; i < m.slots.size(); ++i)
             if (m.slots[i].peer && !m.slots[i].gone)
@@ -5980,12 +5980,12 @@ namespace wotm_net
         const Clock::time_point now = Clock::now();
         Match::ClockState &c = m.clock;
         // A world fight's one human holds up nobody: the clock waits for it (ServerConfig::loneLoadMs). A second human (a joiner's seat,
-        // a watcher) ends that: the formerly lone member gets its grace from then, and with no copy to stream it if it cannot keep up, the
+        // a watcher, a member waiting out a big-map fight for the next one) ends that: the formerly lone member gets its grace from then, and with no copy to stream it if it cannot keep up, the
         // copy is asked for now and a take-out waits copyChanceMs for it. Back to one human (the joiner left): waited for again
         const int lone = loneSeat(m, l);
         if (lone != c.lone)
         {
-            if (c.lone >= 0 && humanSeats(m) + watcherCount(l) > 1)
+            if (c.lone >= 0 && humanSeats(m) + watcherCount(l) + bigMapWaiters(l) > 1)
             {
                 const size_t was = static_cast<size_t>(c.lone);
                 if (c.ranSince[was] != Clock::time_point{})
