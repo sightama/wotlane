@@ -220,3 +220,85 @@ test('membersStayed: the loads before a member\'s join (the entry page moving to
   assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: 2, loadsNow: 2 }]), { ok: true, lines: ['M1 stayed in the fight'] });
   assert.deepEqual(membersStayed([{ name: 'M1', log: start(1), loadsAtJoin: 2, loadsNow: 3 }]), { ok: false, lines: ['M1\'s page loaded again after its join'] });
 });
+
+// wotm_server's lines for a fight that began with no copy host: the copy wakes, takes a member's state, then serves a joiner
+const copyJoin = [
+  "[server] lobby WRLD: the server's copy of the fight did not start (no-host): the fight goes on without it",
+  '[server] a copy host connected: the world\'s fights get their copy there',
+  "[server] lobby WRLD: the server's copy of the fight starts on the copy host in the fight in progress, from a member's state",
+  "[server] lobby WRLD: M1-1e0c sends the fight's state at frame 639 for 1 joiner(s)",
+  "[server] lobby WRLD: the server's copy holds the fight's state: it referees from frame 703",
+  '[server] lobby WRLD: J1e0c joined (monster 1), 2 player(s)',
+  "[server] lobby WRLD: J1e0c joins the fight in seat 2 (a bot's, monster 1)",
+  "[server] lobby WRLD: (server) sends the fight's state at frame 818 for 1 joiner(s)",
+  '[server] lobby WRLD: J1e0c takes seat 2 over from frame 877 (2790 ms after joining)',
+].join('\n');
+
+test('copyReferees finds the copy refereeing the world\'s fight, mid-fight or from its start, and not before', async () => {
+  const { copyReferees } = await import('../lib/logs.mjs');
+  assert.equal(copyReferees(copyJoin), "[server] lobby WRLD: the server's copy holds the fight's state: it referees from frame 703");
+  assert.equal(copyReferees(copyJoin.split('\n').slice(0, 4).join('\n')), null);   // started on the host, no state yet
+  assert.equal(copyReferees("[server] lobby WRLD: the server's copy of the fight starts on the copy host\n"),
+    "[server] lobby WRLD: the server's copy of the fight starts on the copy host");   // a fight that began with its copy
+  assert.equal(copyReferees("[server] lobby ABCD: the server's copy holds the fight's state: it referees from frame 9\n"), null);   // not the world
+  assert.equal(copyReferees(''), null);
+});
+
+test('copyServedJoin passes only when the state sent after the join came from the copy alone', async () => {
+  const { copyServedJoin } = await import('../lib/logs.mjs');
+  assert.deepEqual(copyServedJoin(copyJoin, 'J1e0c'),
+    { ok: true, why: "the copy sent J1e0c its state: [server] lobby WRLD: (server) sends the fight's state at frame 818 for 1 joiner(s)" });
+  const members = copyJoin.replace("(server) sends the fight's state at frame 818", "M2-1e0c,M1-1e0c send the fight's state at frame 818");
+  assert.equal(copyServedJoin(members, 'J1e0c').ok, false);
+  assert.match(copyServedJoin(members, 'J1e0c').why, /from M2-1e0c,M1-1e0c, not the copy/);
+  const mixed = copyJoin.replace('(server) sends', '(server),M1-1e0c send');
+  assert.equal(copyServedJoin(mixed, 'J1e0c').ok, false);
+  assert.equal(copyServedJoin(copyJoin.split('\n').slice(0, 7).join('\n'), 'J1e0c').ok, false);   // no state sent yet
+  assert.match(copyServedJoin(copyJoin.split('\n').slice(0, 7).join('\n'), 'J1e0c').why, /no state was sent/);
+  assert.equal(copyServedJoin(copyJoin, 'J1e0').ok, false);   // a name is matched whole
+  assert.match(copyServedJoin(copyJoin, 'J1e0').why, /never joined the fight/);
+  // the member's state sent to the copy before the join is not the joiner's
+  assert.equal(copyServedJoin(copyJoin.split('\n').filter((l) => !l.includes('(server) sends')).join('\n'), 'J1e0c').ok, false);
+});
+
+test('copyServedJoin fails when the copy failed and the server asked the members again before the joiner took its seat', async () => {
+  const { copyServedJoin } = await import('../lib/logs.mjs');
+  const retried = copyJoin.replace("[server] lobby WRLD: J1e0c takes seat", [
+    "[server] lobby WRLD: the server's copy did not send the fight's state; asking again without it",
+    "[server] lobby WRLD: M2-1e0c,M1-1e0c send the fight's state at frame 860 for 1 joiner(s)",
+    '[server] lobby WRLD: J1e0c takes seat'].join('\n'));
+  assert.equal(copyServedJoin(retried, 'J1e0c').ok, false);
+  assert.match(copyServedJoin(retried, 'J1e0c').why, /from M2-1e0c,M1-1e0c, not the copy/);
+  // a state sent after the joiner took its seat (to the next joiner) is not the joiner's
+  const later = copyJoin + "\n[server] lobby WRLD: M1-1e0c sends the fight's state at frame 990 for 1 joiner(s)";
+  assert.equal(copyServedJoin(later, 'J1e0c').ok, true);
+  // a stream-first joiner ends its join when it runs the game itself
+  const streamFirst = copyJoin.replace('J1e0c takes seat 2 over from frame 877 (2790 ms after joining)',
+    'J1e0c in seat 2 runs the game from frame 877 (2790 ms after joining on the stream)') +
+    "\n[server] lobby WRLD: M1-1e0c sends the fight's state at frame 990 for 1 joiner(s)";
+  assert.equal(copyServedJoin(streamFirst, 'J1e0c').ok, true);
+});
+
+test('copyServedJoin needs the joiner\'s takeover and fails when the copy did not send the state', async () => {
+  const { copyServedJoin } = await import('../lib/logs.mjs');
+  const noTakeover = copyJoin.split('\n').filter((l) => !l.includes('J1e0c takes seat')).join('\n');
+  assert.equal(copyServedJoin(noTakeover, 'J1e0c').ok, false);
+  assert.match(copyServedJoin(noTakeover, 'J1e0c').why, /never took its seat over/);
+  const copyFailed = copyJoin.replace("[server] lobby WRLD: J1e0c takes seat",
+    "[server] lobby WRLD: the server's copy did not send the fight's state; asking again without it\n[server] lobby WRLD: J1e0c takes seat");
+  assert.equal(copyServedJoin(copyFailed, 'J1e0c').ok, false);
+  assert.match(copyServedJoin(copyFailed, 'J1e0c').why, /did not send the fight's state/);
+});
+
+test('fromRunStart keeps the server log from this run\'s own first member joining the world', async () => {
+  const { fromRunStart } = await import('../lib/logs.mjs');
+  const log = [
+    "[server] lobby WRLD: the server's copy holds the fight's state: it referees from frame 40",   // an earlier fight's copy
+    '[server] lobby WRLD: M1-aaaa joined (monster 3), 1 player(s)',
+    '[server] lobby WRLD: M1-1e0c joined (monster 3), 2 player(s)',
+    "[server] lobby WRLD: the server's copy holds the fight's state: it referees from frame 703",
+  ].join('\n');
+  assert.equal(fromRunStart(log, 'M1-1e0c'), log.split('\n').slice(2).join('\n'));
+  assert.equal(fromRunStart(log.split('\n').slice(0, 2).join('\n'), 'M1-1e0c'), '');   // not joined yet: nothing of this run
+  assert.equal(fromRunStart(log, 'M1-1e0'), '');   // a name is matched whole
+});

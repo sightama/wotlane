@@ -113,6 +113,43 @@ export function joinerChecked(serverLog, name) {
   return serverLog.includes(` ${name}'s state matches the fight's`);
 }
 
+// wotm_server's line that says the server's copy referees the world's fight: one that began with no host holds a member's state
+// ("holds the fight's state: it referees from frame N"), one that began with its copy started on the host; null before either
+export function copyReferees(serverLog) {
+  return /^.*lobby WRLD: the server's copy (holds the fight's state: it referees from frame \d+|of the fight starts on the copy host)$/m
+    .exec(serverLog)?.[0] ?? null;
+}
+
+// whether the state wotm_server sent `name` after it joined the world's fight came from the server's copy alone ("(server) sends the
+// fight's state at frame N for ..."), the path a real joiner takes once the copy referees; {ok, why}
+export function copyServedJoin(serverLog, name) {
+  const lines = serverLog.split('\n');
+  const at = lines.findIndex((l) => l.includes(`lobby WRLD: ${name} joins the fight in seat `));
+  if (at < 0) return { ok: false, why: `${name} never joined the fight in the server's log` };
+  // the join ends when the joiner takes its seat (classic) or runs the game itself (stream-first); the server asks other senders
+  // in between when one fails, so every state sent in that span counts, and a sender that failed there fails the check
+  const end = lines.findIndex((l, i) => i > at &&
+    (l.includes(`lobby WRLD: ${name} takes seat `) || new RegExp(`lobby WRLD: ${name} in seat \\d+ runs the game from frame`).test(l)));
+  const span = lines.slice(at + 1, end < 0 ? lines.length : end);
+  const sent = span.filter((l) => /lobby WRLD: .+ sends? the fight's state at frame \d+ for \d+ joiner/.test(l));
+  if (!sent.length) return { ok: false, why: `no state was sent after ${name} joined` };
+  if (end < 0) return { ok: false, why: `${name} never took its seat over in the server's log` };
+  for (const l of sent) {
+    const donors = /lobby WRLD: (.+) sends? the fight's state/.exec(l)[1];
+    if (donors !== '(server)') return { ok: false, why: `${name}'s state came from ${donors}, not the copy: ${l}` };
+  }
+  const failed = span.find((l) => /lobby WRLD: .+ did not send the fight's state/.test(l));
+  if (failed) return { ok: false, why: `a sender failed during ${name}'s join: ${failed}` };
+  return { ok: true, why: `the copy sent ${name} its state: ${sent.join(' | ')}` };
+}
+
+// the server's log from the line that lets `name` (this run's first member) into the world on; '' before that line is there
+export function fromRunStart(serverLog, name) {
+  const lines = serverLog.split('\n');
+  const at = lines.findIndex((l) => l.includes(`lobby WRLD: ${name} joined (`));
+  return at < 0 ? '' : lines.slice(at).join('\n');
+}
+
 // wotm_server's line that lets `name` into the global world (lobby WRLD) with a monster, a fighter and not a watcher; null if none
 export function worldJoinLine(serverLog, name) {
   return serverLog.split('\n').find((l) => l.includes(`lobby WRLD: ${name} joined (monster `)) ?? null;
