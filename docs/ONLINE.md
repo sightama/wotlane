@@ -751,12 +751,14 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   files, the only donor, the referee settling two members, the copy alone out, the score per holder, the configuration check, the
   spectate delay, a copy that falls behind, exits or never comes, the end with its fight) and `wotm_net_test child_process`. End to end:
   `sh tools/copy_selftest.sh` (native) and `node tools/browser_mp_test/server_copy.mjs` (browsers and a native member). On a live
-  site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full` (headless, muted
+  site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full --url <site>` (headless, muted
   pages against the site's server and copy: a stream-first join, a slow member demoted and promoted back, a desync repaired, a second
   one taken out, a bots-off join restarting the fight, a fifth joiner refused; `--defaults` uses the site's switches, `--vm` reads
   the server's own logs back; `--shot <png>` with `join` saves the thin spectator's page once it has drawn 300 of the copy's frames,
-  to look at the monsters on the server's stream). Its `--url` defaults to the live site, whose public world it then plays in;
-  against any other server, `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
+  to look at the monsters on the server's stream). `--url` is required: `https://playwotm.com/` plays in the live site's public
+  world, a local page names its server (`http://127.0.0.1:<port>/?server=ws://127.0.0.1:<ws port>`); without it, or with an
+  unknown option or a missing value, the run stops (exit 2) before any browser starts. Against any other server, `seats-full`
+  needs `--lobby`. `dropin_live.mjs --url <site>` checks the donor-state join, with the same rules for its options.
 
 ### The copy on another machine
 

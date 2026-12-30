@@ -1,7 +1,10 @@
 // ABOUTME: Drop-in on a live site: two headless, muted members join the global world (?world=1), and once their fight runs a third page
 // ABOUTME: joins it; passes only when the joiner restored a donor's state and took its seat over, no desync, and both members stayed in.
-// Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser firefox|chromium|chromium-gpu|chrome]
+// Usage: node tools/browser_mp_test/dropin_live.mjs --url <site> [--join-after 25] [--run-after 40] [--browser firefox|chromium|chromium-gpu|chrome]
 //                                                   [--out <folder>] [--server-log <file>] [--copy [--no-press]]
+//   --url (required): the site, https://playwotm.com/ for the live one (its public world, beside anyone in it) or a local page with its
+//   server (http://127.0.0.1:<port>/?server=ws://127.0.0.1:<ws port>). Without it, or with an unknown option, a missing value or the next
+//   option in a value's place, the run stops (exit 2) before any browser starts.
 //   --browser: firefox (default, Playwright's), chromium-gpu (Playwright's Chromium on the graphics card) and chrome (the installed one,
 //   WOTM_LANE_AWAY=1) draw on the real GPU, so a joiner can catch up; chromium (Playwright's) draws with SwiftShader. Every page prints its
 //   WebGL renderer, and a chromium-gpu page that draws in software stops the run (FAILED)
@@ -20,35 +23,34 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve } from 'node:path';
 import { drawsAsAsked, launchBrowsers, loadPlaywright, webglRenderer } from './lib/infra.mjs';
+import { liveOptions } from './lib/live_cli.mjs';
 import { copyReferees, copyServedJoin, dropInLost, dropInSeat, fromRunStart, joinerChecked, membersStayed, seatKept } from './lib/logs.mjs';
 
-// an option's value; a missing value, or the next option in its place (--server-log --copy), stops the run
-function arg(name, d) {
-  const at = process.argv.indexOf(name);
-  if (at < 0) return d;
-  const v = process.argv[at + 1];
-  if (v === undefined || v.startsWith('--')) stop(`${name} needs a value${v === undefined ? '' : `, not ${v}`}`);
-  return v;
-}
 function stop(why) {
   console.log(`stopped: ${why}`);
   console.log('FAILED');
   process.exit(2);
 }
-const serverLog = arg('--server-log', '');
-const copy = process.argv.includes('--copy');
-const noPress = process.argv.includes('--no-press');
+const { values: opts, error } = liveOptions(process.argv.slice(2), {
+  'join-after': { type: 'string', default: '25' }, 'run-after': { type: 'string', default: '40' }, browser: { type: 'string', default: 'firefox' },
+  out: { type: 'string', default: '' }, 'server-log': { type: 'string', default: '' }, copy: { type: 'boolean', default: false },
+  'no-press': { type: 'boolean', default: false },
+});
+if (error) stop(error);
+const serverLog = opts['server-log'];
+const copy = opts.copy;
+const noPress = opts['no-press'];
 if (noPress && !copy) stop('--no-press needs --copy');
 if (copy && !serverLog) stop("--copy needs --server-log (the server's journal shows which copy or member sent the joiner its state)");
-const site = new URL(arg('--url', 'https://playwotm.com/'));
+const site = new URL(opts.url);
 site.searchParams.set('world', '1');
-const joinAfter = Number(arg('--join-after', '25')), runAfter = Number(arg('--run-after', '40'));
+const joinAfter = Number(opts['join-after']), runAfter = Number(opts['run-after']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tag = Math.random().toString(16).slice(2, 6);
-const out = resolve(arg('--out', '') || mkdtempSync(joinPath(tmpdir(), 'dropin-live-')));
+const out = resolve(opts.out || mkdtempSync(joinPath(tmpdir(), 'dropin-live-')));
 mkdirSync(out, { recursive: true });
 const pw = await loadPlaywright();
-const browserName = arg('--browser', 'firefox');
+const browserName = opts.browser;
 const [browser] = await launchBrowsers(pw, { n: 3, browser: browserName, unlockFrames: true });   // headless, muted; firefox: the GPU, so a joiner can catch up
 const pages = [];
 // --copy: the server's log from this run's first member joining the world on, so an earlier fight's copy lines do not count
