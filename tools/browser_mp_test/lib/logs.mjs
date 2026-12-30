@@ -113,6 +113,26 @@ export function joinerChecked(serverLog, name) {
   return serverLog.includes(` ${name}'s state matches the fight's`);
 }
 
+// wotm_server's line that says the server's copy referees the world's fight: one that began with no host holds a member's state
+// ("holds the fight's state: it referees from frame N"), one that began with its copy started on the host; null before either
+export function copyReferees(serverLog) {
+  return /^.*lobby WRLD: the server's copy (holds the fight's state: it referees from frame \d+|of the fight starts on the copy host)$/m
+    .exec(serverLog)?.[0] ?? null;
+}
+
+// whether the state wotm_server sent `name` after it joined the world's fight came from the server's copy alone ("(server) sends the
+// fight's state at frame N for ..."), the path a real joiner takes once the copy referees; {ok, why}
+export function copyServedJoin(serverLog, name) {
+  const lines = serverLog.split('\n');
+  const at = lines.findIndex((l) => l.includes(`lobby WRLD: ${name} joins the fight in seat `));
+  if (at < 0) return { ok: false, why: `${name} never joined the fight in the server's log` };
+  const sent = lines.slice(at + 1).find((l) => /lobby WRLD: .+ sends? the fight's state at frame \d+ for \d+ joiner/.test(l));
+  if (!sent) return { ok: false, why: `no state was sent after ${name} joined` };
+  const donors = /lobby WRLD: (.+) sends? the fight's state/.exec(sent)[1];
+  if (donors !== '(server)') return { ok: false, why: `${name}'s state came from ${donors}, not the copy: ${sent}` };
+  return { ok: true, why: `the copy sent ${name} its state: ${sent}` };
+}
+
 // wotm_server's line that lets `name` into the global world (lobby WRLD) with a monster, a fighter and not a watcher; null if none
 export function worldJoinLine(serverLog, name) {
   return serverLog.split('\n').find((l) => l.includes(`lobby WRLD: ${name} joined (monster `)) ?? null;
