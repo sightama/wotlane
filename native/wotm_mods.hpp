@@ -382,8 +382,44 @@ struct File {
     mutable bool logged = false;     // the game's first lookup has already been logged
 };
 
-// Digest of the enabled mods in `dir` (subfolders not starting with '_' or '.'): path and contents of every file, in name order.
-// Network play puts it in the config hash (every PC with the same mods). 0 = no mod files.
+// A PNG texture's name (wotm_texmods.hpp, MODS.md): "lizard0_t0004.png" -> (LIZARD0, false, 4); "shell_rtx_t0012.png" -> (SHELL, true, 12)
+inline bool textureName(const std::string &file, std::string &stem, bool &rtx, uint32_t &id) {
+    std::string n = file;
+    for (char &c : n) c = char(std::toupper(static_cast<unsigned char>(c)));
+    if (n.size() < 7 || n.compare(n.size() - 4, 4, ".PNG") != 0) return false;
+    n.resize(n.size() - 4);
+    static const std::string kGray = "_SEMPALETA";   // tools/tex.py export without the palette found (comes out gray); the name works the same
+    if (n.size() > kGray.size() && n.compare(n.size() - kGray.size(), kGray.size(), kGray) == 0) n.resize(n.size() - kGray.size());
+    const size_t t = n.rfind("_T");
+    if (t == std::string::npos || t == 0 || t + 2 >= n.size()) return false;
+    uint32_t v = 0;
+    for (size_t i = t + 2; i < n.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(n[i])) || v > 99999) return false;
+        v = v * 10 + uint32_t(n[i] - '0');
+    }
+    stem = n.substr(0, t);
+    rtx = stem.size() > 4 && stem.compare(stem.size() - 4, 4, "_RTX") == 0;
+    if (rtx) stem.resize(stem.size() - 4);
+    id = v;
+    return !stem.empty();
+}
+
+// A mod file that only changes pixels: a PNG named as a texture (textureName) outside the folders the registry reads another way
+// (skins/, monsters/, stages/, levels/, props/). `rel`: its path inside the mod, any case, '/'. The digest and the fake sectors leave it out.
+inline bool isTextureFile(const std::string &rel) {
+    std::string up = rel;
+    for (char &c : up) c = char(std::toupper(static_cast<unsigned char>(c)));
+    for (const char *other : {"SKINS/", "MONSTERS/", "STAGES/", "LEVELS/", "PROPS/"})
+        if (up.rfind(other, 0) == 0) return false;
+    std::string stem;
+    bool rtx = false;
+    uint32_t id = 0;
+    return textureName(up.substr(up.find_last_of('/') + 1), stem, rtx, id);
+}
+
+// Digest of the enabled mods in `dir` (subfolders not starting with '_' or '.'): path and contents of every file, in name order,
+// except PNG textures (isTextureFile), which never reach the simulation. Network play puts it in the config hash (every PC with
+// the same mods). 0 = no mod files.
 inline uint64_t digest(const std::filesystem::path &dir) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -393,7 +429,8 @@ inline uint64_t digest(const std::filesystem::path &dir) {
         const std::string n = e.path().filename().string();
         if (!e.is_directory(ec) || n.empty() || n[0] == '_' || n[0] == '.') continue;
         for (auto it = fs::recursive_directory_iterator(e.path(), ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
-            if (it->is_regular_file(ec))   // lexically: fs::relative looks the paths up and gives "" in the browser's OPFS folder
+            if (it->is_regular_file(ec) && !isTextureFile(it->path().lexically_relative(e.path()).generic_string()))
+                // lexically: fs::relative looks the paths up and gives "" in the browser's OPFS folder
                 files.emplace_back(it->path().lexically_relative(dir).generic_string(), it->path());
     }
     if (files.empty()) return 0;
@@ -461,7 +498,8 @@ public:
                 if (rel.rfind("LEVELS/", 0) == 0) continue;   // levels/<STAGE>.json: level patches, read by path (wotm_levelpatch.inc), never a disc file
                 if (rel.rfind("PROPS/", 0) == 0) continue;    // props/<MODEL>/: level patch props, read by path (wotm_levelpatch.inc), never a disc file
                 if (size > kMaxSize) { std::fprintf(stderr, "[mods] %s/%s ignored: larger than 256 MB\n", m_mods.back().c_str(), rel.c_str()); continue; }
-                File &f = m_files[rel];
+                // a PNG texture is no disc file the game asks for: the texture index finds it by name, with no fake sectors
+                File &f = (isTextureFile(rel) ? m_textures : m_files)[rel];
                 if (!f.mod.empty()) std::fprintf(stderr, "[mods] %s: %s beats %s\n", rel.c_str(), m_mods.back().c_str(), f.mod.c_str());
                 f.rel = rel;
                 f.host = it->path();
@@ -493,7 +531,7 @@ public:
             m_byLsn.push_back(&f);
         }
         m_ready = true;
-        return m_files.size() + m_alias.size();
+        return m_files.size() + m_alias.size() + m_textures.size();
     }
 
     bool ready() const { return m_ready; }
@@ -501,6 +539,8 @@ public:
     const std::vector<std::string> &modNames() const { return m_mods; }
     size_t count() const { return m_files.size(); }
     const std::map<std::string, File> &files() const { return m_files; }
+    // the PNG textures (isTextureFile) found by the scan, by path inside their mod: no fake sectors (lsn 0)
+    const std::map<std::string, File> &textures() const { return m_textures; }
 
     const File *find(const std::string &rel) const {
         if (!m_ready || m_files.empty()) return nullptr;
@@ -705,6 +745,7 @@ private:
     std::filesystem::path m_dir;
     std::vector<std::string> m_mods;
     std::map<std::string, File> m_files;
+    std::map<std::string, File> m_textures;   // PNG textures (isTextureFile): the texture index's, never the game's
     std::vector<const File *> m_byLsn;   // in LSN order (the map is already in name order, and the LSNs follow that order)
     std::map<std::string, std::string> m_alias;   // "MON/LIZARD4.NGP" -> "MON/LIZARD1.NGP", or custom stage disc aliases
     std::set<std::string> m_discAlias;            // custom stage aliases that always read from disc
