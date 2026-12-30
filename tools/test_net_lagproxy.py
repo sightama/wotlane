@@ -227,5 +227,61 @@ class TcpProxyTest(unittest.TestCase):
         self.assertLess(took, 1500)
 
 
+class TcpHalfCloseTest(unittest.TestCase):
+    """A server that refuses as wotm_server does (its last bytes, then FIN, reading on until the client's EOF) while the client is
+    still sending: the client gets the last bytes and then EOF, as with no proxy, never a reset that would throw them away."""
+
+    def setUp(self):
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind(('127.0.0.1', 0))
+        self.server.listen()
+        self.thread = threading.Thread(target=self.refuse, daemon=True)
+        self.thread.start()
+        free = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        free.bind(('127.0.0.1', 0))
+        self.listen = free.getsockname()[1]
+        free.close()
+
+    def tearDown(self):
+        self.proxy.terminate()
+        self.proxy.wait()
+        self.thread.join(5)
+        self.server.close()
+
+    def refuse(self):
+        conn, _ = self.server.accept()
+        with conn:
+            conn.recv(1)   # the client's first byte: it is there
+            conn.sendall(b'REFUSED')
+            conn.shutdown(socket.SHUT_WR)
+            conn.settimeout(5)
+            try:
+                while conn.recv(4096):   # drains until the client's EOF (WsLink::closeGracefully)
+                    pass
+            except OSError:
+                pass
+
+    def test_last_bytes_and_eof_reach_a_client_still_sending(self):
+        self.proxy = subprocess.Popen([sys.executable, str(PROXY), '--tcp', '--to', f'127.0.0.1:{self.server.getsockname()[1]}',
+                                       '--link', f'{self.listen}:20:0'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertIn('listening', self.proxy.stdout.readline())
+        c = socket.create_connection(('127.0.0.1', self.listen), timeout=5)
+        self.addCleanup(c.close)
+        c.sendall(b'x')
+        # a busy page: it goes on sending its inputs and reads only later
+        until = time.monotonic() + 0.3
+        while time.monotonic() < until:
+            c.sendall(b'input')
+            time.sleep(0.005)
+        got = b''
+        while True:
+            more = c.recv(4096)   # a reset raises ConnectionResetError here, the refusal lost
+            if not more:
+                break
+            got += more
+        self.assertEqual(got, b'REFUSED')
+
+
 if __name__ == '__main__':
     unittest.main()
