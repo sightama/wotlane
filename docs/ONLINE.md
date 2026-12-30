@@ -581,7 +581,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      when it ends and `snd_SoundIsStillPlaying` do not depend on its samples, and `snd_IsVAGStreamBuffered` always answers 1. Once
      released the music loads paced: after each 1 MiB run that was a download the loader leaves the line as long again (other streams go
      first meanwhile), and runs that come at once (cached) follow at once. It no longer waits for the stage on screen or the page
-     build's music delay: it already waited, and a page that stays on the stream never draws the stage. A later demotion does not hold it again. A donor's own loads (how far they got, or a read that failed) never
+     build's music delay: it already waited, and a page that stays on the stream never draws the stage. Held music that no sound plays any
+     more at the release (a round that ended meanwhile) is not read; it loads once a sound plays it again (the game, or a rollback into
+     that round). A later demotion does not hold it again. A donor's own loads (how far they got, or a read that failed) never
      change what it sends, and it does not wait for them. It
      travels packed with zstd (`wotm_net_statezip.hpp`, level 3, a quarter of its size or less): the donor's `MatchClient::sendSnapshot`
      packs it on the game's encoder thread, the receiver's network thread unpacks it a step at a time between its polls, never on the
