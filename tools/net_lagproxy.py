@@ -125,17 +125,22 @@ def end_writing(writer):
     can throw away bytes it has not read yet)."""
     if writer.is_closing():
         return
-    if writer.can_write_eof():
+    if not writer.can_write_eof():
+        writer.close()
+        return
+    try:
         writer.write_eof()
-    else:
+    except OSError:   # the far side's socket is gone already
         writer.close()
 
 
 async def pump(reader, writer, direction):
     """Copies a byte stream, each chunk after the direction's delay; when the near side ends, the far side gets EOF after the same delay
-    (or a close, when the near side was reset)."""
+    (or a close, when the near side was reset). It stops when the far side is lost: what it would copy there could never arrive."""
     try:
         while data := await reader.read(65536):
+            if writer.is_closing():
+                return
             direction.send(lambda data=data: writer.write(data), len(data))
     except ConnectionError:
         direction.send(writer.close)
@@ -152,11 +157,24 @@ async def tcp_link(loop, server, listen, rtt, jitter, rng, spike, t0, loss=0.0, 
             return
         up = Direction(loop, rtt, jitter, rng, spike, t0, loss, tcp=True, kbps=kbps)
         down = Direction(loop, rtt, jitter, rng, spike, t0, loss, tcp=True)
+
+        # one side lost (the server closes outright after its drain, or a reset): the other side closes after what is still on its way
+        # to it, so it sees the end as it would with no proxy (a write to a lost transport raises nothing, so the pumps cannot tell)
+        async def close_other_when_lost(lost, other):
+            try:
+                await lost.wait_closed()
+            except Exception:   # lost with an error: the same end
+                pass
+            loop.call_at(max(up.last, down.last, loop.time()) + 1e-6, other.close)
+
+        watchers = [asyncio.create_task(close_other_when_lost(client_writer, server_writer)),
+                    asyncio.create_task(close_other_when_lost(server_writer, client_writer))]
         await asyncio.gather(pump(client_reader, server_writer, up), pump(server_reader, client_writer, down))
         # both ways have ended: each side's last EOF or bytes go out after their delay, then the connection closes
         last = max(up.last, down.last)
         loop.call_at(last + 1e-6, client_writer.close)
         loop.call_at(last + 1e-6, server_writer.close)
+        await asyncio.gather(*watchers)
 
     return await asyncio.start_server(accepted, '127.0.0.1', listen)
 
