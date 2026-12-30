@@ -1019,6 +1019,26 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
 {
     if (!recording())
         return;
+    static bool diagCs = false;   // diag (not for merge): CsPool lists and each slot's _cs, once at frame 300
+    if (!diagCs && ram.u32(wotm::sym::g_frame) >= 300u)
+    {
+        diagCs = true;
+        auto count = [&](uint32_t head) {
+            unsigned n = 0;
+            for (uint32_t node = ram.u32(head + 4u); node != head && node && ram.ok(node, 8) && ram.u32(node) && n < 5000; node = ram.u32(node + 4u))
+                ++n;
+            return n;
+        };
+        const uint32_t game = wotm::sym::shellGame, base = wotm::sym::x_6CsPool_m_csPool;
+        std::fprintf(stderr, "[diag] cspool free %u active %u hp %u of 1024; numSlots %u\n", count(wotm::sym::x_6CsPool_m_inactiveList),
+                     count(wotm::sym::x_6CsPool_m_activeList), count(wotm::sym::x_6CsPool_m_HPActiveList), ram.u32(game + 0x1203D4u));
+        for (uint32_t i = 0; i < ram.u32(game + 0x1203D4u) && i < 30; ++i)
+        {
+            const uint32_t m = ram.u32(wotm::bigfight::monsterEntryAddr(game, i));
+            const uint32_t cs = ram.ok(m, 0x10) ? ram.u32(m + 0xC) : 0u;
+            std::fprintf(stderr, "[diag] slot %u m_cs 0x%08X pool index %d\n", i, cs, cs ? int((cs - base) / 176u) : -1);
+        }
+    }
     static unsigned frames = 0, bad = 0;
     static double bytesSum = 0, bytesMax = 0, recordMs = 0, playMs = 0, packedSum = 0, packMs = 0;
     static double partRaw[Sections::kParts] = {}, partPacked[Sections::kParts] = {}, partCount[Sections::kParts] = {};
