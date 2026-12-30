@@ -498,7 +498,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   plays the big version only when every fighter seated in it can play that (a 128 MB game, and a 30 Hz device only on the copy's stream);
   otherwise it plays the city's stock version, with no `bigmap=1` for anyone and no `WOTM_BIGMAP` for the copy (`startMatch`,
   `Match::bigMap`). So no player is refused for a big map: one that comes while a fight runs on the big version joins the world without a seat
-  (its `WORLD` lines say `wait=bigmap`, and the page says it waits for the next fight), then joins the next one after the rotation; the rotation
+  (its `WORLD` lines say `wait=bigmap`, and the page says it waits for the next fight), then joins the next one after the rotation
+  (`node tools/browser_mp_test/bigmap_wait.mjs --mods <folder> --browser chromium|firefox` checks it in a browser); the rotation
   and the vote go to a big-map city like any other. A fight on the big version whose last fighter that can play it leaves rotates at once
   (a watcher's game does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
   that said `ram=128` or more: only builds that know big maps say `ram=`, so the field needs no wire level, and the page warms its 128 MB
