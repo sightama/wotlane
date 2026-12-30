@@ -2440,7 +2440,7 @@ namespace wotm_net
     // the last worldVoteMs of a world fight that rotates
     bool Server::voteOpen(const Lobby &l) const
     {
-        return l.world && l.match && !l.worldRotating && cfg_.worldRotateMs > 0 && cfg_.worldVoteMs > 0 &&
+        return l.world && l.match && !l.worldRotating && cfg_.worldRotateMs > 0 && cfg_.worldVoteMs > 0 && l.match->loneWait != Match::LoneWait::waited &&
                Clock::now() >= l.worldEndsAt - std::chrono::milliseconds(std::min(cfg_.worldVoteMs, cfg_.worldRotateMs));
     }
 
@@ -2453,6 +2453,15 @@ namespace wotm_net
             Lobby &l = lobbies_[li];
             if (!l.open || !l.world || !l.match || cfg_.worldRotateMs <= 0)
                 continue;
+            // its only human still loading: the fight's time is not taken from it (ServerConfig::loneLoadMs)
+            if (l.match->loneWait != Match::LoneWait::waited)
+                l.match->loneWaitTick = {};
+            else if (l.worldEndsAt != Clock::time_point{})
+            {
+                if (l.match->loneWaitTick != Clock::time_point{})
+                    l.worldEndsAt += now - l.match->loneWaitTick;
+                l.match->loneWaitTick = now;
+            }
             // a fight on a big-map city with no fighter whose game can play it left: it rotates now, not at its end (the 64 MB
             // players it refuses would wait for that)
             const std::vector<int> seated = fighters(l);
@@ -5480,6 +5489,8 @@ namespace wotm_net
                 return false;
         log("lobby %s: match over; lobby waiting again with %zu member(s)", l.code.c_str(), l.members.size());
         const bool waiters = bigMapWaiters(l) > 0;   // members that waited out a big fight: the next fight is theirs
+        // its seats went before the start (ServerConfig::joinTimeoutMs): a joiner that waited in it fights the next one
+        const bool neverStarted = !l.match->started;
         writeSummaries(*l.match, l);
         diagEvent(l, "event=match_over members=" + std::to_string(l.members.size()));
         clearHold(*l.match);
@@ -5488,7 +5499,7 @@ namespace wotm_net
         l.match.reset();
         if (l.world)
         {
-            if ((!l.worldQueuedJoiners.empty() || waiters) && !fighters(l).empty())
+            if ((!l.worldQueuedJoiners.empty() || waiters || neverStarted) && !fighters(l).empty())
             {
                 l.worldQueuedJoiners.clear();
                 l.diagFile = archive_.begin(l.code, "lobby");
@@ -5541,14 +5552,16 @@ namespace wotm_net
                     sendMembers(li);
                 continue;
             }
+            updateLoneWait(*m, l, now);
             if (!m->started)
             {
                 bool all = true;
                 for (Slot &s : m->slots)
                     all = all && (s.joined || s.gone);
-                if (!all && now - m->created > std::chrono::milliseconds(cfg_.joinTimeoutMs))
+                // a joiner's seat reserved in it (still the bot's) waits for the start with its member, who stays in the world
+                if (!all && joinTimedOut(*m, l, now))
                     for (size_t i = 0; i < m->slots.size(); ++i)
-                        if (!m->slots[i].joined)
+                        if (!m->slots[i].joined && !(m->slots[i].gone && m->slots[i].joiner))
                             dropSlot(*m, static_cast<int>(i));
                 if (all && !m->allJoinedSet)
                     m->allJoinedSet = true, m->allJoined = now;
@@ -5595,6 +5608,7 @@ namespace wotm_net
                     }
                     m->started = true;
                     m->startedAt = now;
+                    m->loneWaitSince = {};   // the wait for the first fight frame starts (lonePageSilent)
                     std::string pings;
                     for (uint32_t r : rtt)
                         pings += (pings.empty() ? "" : ",") + std::to_string(r);
@@ -5833,10 +5847,167 @@ namespace wotm_net
             w.dirty = true;
     }
 
-    void Server::tickClock(Match &m, const Lobby &l)
+    int Server::humanSeats(const Match &m) const
+    {
+        return static_cast<int>(std::count_if(m.slots.begin(), m.slots.end(), [](const Slot &s) { return s.peer && !s.gone; }));
+    }
+
+    int Server::loneSeat(const Match &m, const Lobby &l) const
+    {
+        if (!l.world || humanSeats(m) != 1 || watcherCount(l) > 0)
+            return -1;
+        for (size_t i = 0; i < m.slots.size(); ++i)
+            if (m.slots[i].peer && !m.slots[i].gone)
+                return m.slots[i].thin ? -1 : static_cast<int>(i);
+        return -1;
+    }
+
+    int Server::unconnectedLoneSeat(const Match &m) const
+    {
+        int waiting = -1, humans = 0;
+        for (size_t i = 0; i < m.slots.size(); ++i)
+            if (!m.slots[i].bot && !m.slots[i].gone)
+            {
+                ++humans;
+                if (!m.slots[i].joined)
+                    waiting = static_cast<int>(i);
+            }
+        return humans == 1 ? waiting : -1;
+    }
+
+    size_t Server::humansBesides(const Lobby &l, const std::string &name) const
+    {
+        const std::vector<int> seated = fighters(l);
+        return static_cast<size_t>(std::count_if(seated.begin(), seated.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->name != name; })) +
+               static_cast<size_t>(watcherCount(l));
+    }
+
+    bool Server::joinTimedOut(Match &m, const Lobby &l, Clock::time_point now)
+    {
+        const bool late = now - m.created > std::chrono::milliseconds(cfg_.joinTimeoutMs);
+        if (!l.world)
+            return late;
+        // the world's only human, its game not connected yet: a page still downloading it
+        const int waiting = unconnectedLoneSeat(m);
+        if (waiting < 0)
+        {
+            m.secondHumanAt = {};
+            return late;
+        }
+        if (humansBesides(l, m.slots[static_cast<size_t>(waiting)].name) > 0)   // a second human: it waits for nobody's download
+        {
+            const Conn *c = lobbyConn(m, l, waiting);
+            // no lone wait applies to an open link without pings: joinTimeoutMs; a closed one (its page gone) gets the countdown
+            if (c && !dynamic_cast<const WsLink *>(c->link.get()))
+            {
+                m.secondHumanAt = {};
+                return late;
+            }
+            if (m.secondHumanAt == Clock::time_point{})
+                m.secondHumanAt = now;
+            return now - m.created > std::chrono::milliseconds(cfg_.loneLoadMs) ||
+                   now - m.secondHumanAt > std::chrono::milliseconds(cfg_.clockStartTimeoutMs);
+        }
+        m.secondHumanAt = {};
+        // waited for while its page lives (updateLoneWait); a link without pings (a native game's TCP line) keeps joinTimeoutMs
+        return m.loneWait == Match::LoneWait::over || (m.loneWait == Match::LoneWait::none && late);
+    }
+
+    void Server::updateLoneWait(Match &m, const Lobby &l, Clock::time_point now)
+    {
+        int seat = -1;
+        if (l.world && !m.started)   // its game not connected, nobody else in the world
+        {
+            seat = unconnectedLoneSeat(m);
+            if (seat >= 0 && humansBesides(l, m.slots[static_cast<size_t>(seat)].name) > 0)
+                seat = -1;
+        }
+        else if (l.world && m.clock.on)   // its first fight frame not run, whether the frames moved meanwhile (a second human came and went) or not
+        {
+            seat = loneSeat(m, l);
+            if (seat >= 0 && (static_cast<size_t>(seat) >= m.clock.ranSince.size() || m.clock.ranSince[static_cast<size_t>(seat)] != Clock::time_point{}))
+                seat = -1;
+        }
+        if (seat < 0)
+        {
+            m.loneWaitSince = {};
+            m.loneWait = Match::LoneWait::none;
+            return;
+        }
+        if (m.loneWaitSince == Clock::time_point{})   // this wait begins: loneLoadMs and the page's silence count from now
+            m.loneWaitSince = now;
+        const std::optional<bool> silent = lonePageSilent(m, l, seat, now);
+        if (!silent && !m.started)   // a link without pings says nothing of a page still downloading: no wait
+        {
+            m.loneWait = Match::LoneWait::none;
+            return;
+        }
+        m.loneWait = silent.value_or(false) || now - m.loneWaitSince >= std::chrono::milliseconds(cfg_.loneLoadMs) ? Match::LoneWait::over
+                                                                                                         : Match::LoneWait::waited;
+    }
+
+    const Server::Conn *Server::lobbyConn(const Match &m, const Lobby &l, int seat) const
+    {
+        const Conn *c = nullptr;
+        for (int mi : l.members)
+            if (conns_[static_cast<size_t>(mi)]->name == m.slots[static_cast<size_t>(seat)].name && !conns_[static_cast<size_t>(mi)]->watcher)
+                c = conns_[static_cast<size_t>(mi)].get();
+        return c;
+    }
+
+    std::optional<bool> Server::lonePageSilent(Match &m, const Lobby &l, int seat, Clock::time_point now)
+    {
+        const Conn *c = lobbyConn(m, l, seat);
+        const WsLink *ws = c ? dynamic_cast<const WsLink *>(c->link.get()) : nullptr;
+        if (!ws)   // a link without pings (a native game's TCP line) says nothing of its life
+            return std::nullopt;
+        if (now - m.lonePingAt >= std::chrono::seconds(1))   // the lobby's own pings stop while its world has a match
+        {
+            c->link->ping();
+            m.lonePingAt = now;
+        }
+        // the browser answers pings by itself, busy or not: silence is a page that died without closing its link. The lobby pings
+        // nobody during a fight, so a pong older than this wait (from before a city change, or before a second human came and went)
+        // is no silence of the page's: the silence counts from the wait's beginning at the latest
+        Clock::time_point heard = m.loneWaitSince;
+        if (ws->pongs() > 0)
+            heard = std::max(heard, Clock::time_point(std::chrono::microseconds(ws->lastPongSentUs())));
+        return now - heard > std::chrono::milliseconds(cfg_.lobbySilenceMs);
+    }
+
+    void Server::tickClock(Match &m, Lobby &l)
     {
         const Clock::time_point now = Clock::now();
         Match::ClockState &c = m.clock;
+        // A world fight's one human holds up nobody: the clock waits for it (ServerConfig::loneLoadMs). A second human (a joiner's seat,
+        // a watcher) ends that: the formerly lone member gets its grace from then, and with no copy to stream it if it cannot keep up, the
+        // copy is asked for now and a take-out waits copyChanceMs for it. Back to one human (the joiner left): waited for again
+        const int lone = loneSeat(m, l);
+        if (lone != c.lone)
+        {
+            if (c.lone >= 0 && humanSeats(m) + watcherCount(l) > 1)
+            {
+                const size_t was = static_cast<size_t>(c.lone);
+                if (c.ranSince[was] != Clock::time_point{})
+                    c.ranSince[was] = now, c.behindSince[was] = {};
+                c.loneEndedAt = now;
+                if (!refereeOf(m))
+                {
+                    worldPlayedAt_ = now;   // the copy VM is wanted from now (copyWanted)
+                    c.copyChanceUntil = now + std::chrono::milliseconds(cfg_.copyChanceMs);
+                }
+                log("lobby %s: %s is no longer the fight's only human: the clock keeps the fight's pace%s", l.code.c_str(),
+                    m.slots[was].name.c_str(), refereeOf(m) ? "" : " (the copy is asked for)");
+            }
+            if (lone >= 0)
+            {
+                c.loneNext = c.proposals[static_cast<size_t>(lone)].next();
+                c.loneMovedAt = now;
+                c.behindSince[static_cast<size_t>(lone)] = {};
+                log("lobby %s: %s is the fight's only human: the clock waits for its game", l.code.c_str(), m.slots[static_cast<size_t>(lone)].name.c_str());
+            }
+            c.lone = lone;
+        }
         // A member's game ran its first fight frame once it proposed the frames sampled at the end of its first two (one with a delay
         // of 1). The first goes out before the page has drawn that frame, and a page drawing in software can take seconds on its first
         // draw: a clock started on the first proposal alone, or a grace counted from it, takes that member out before it has drawn
@@ -5851,10 +6022,14 @@ namespace wotm_net
             else
                 all = false;
         }
+        // a lone member loading the stage is waited for while its page lives, up to loneLoadMs (updateLoneWait); only once that wait is
+        // over (not while it is undecided) is it taken out below
+        const bool loneOver = lone >= 0 && m.loneWait == Match::LoneWait::over;
         if (!c.moving)
         {
             // every member's game there, or clockStartWaitMs: one slow device holds nobody back, it catches up on the sealed frames
-            if (!all && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartWaitMs))
+            // (a lone member: as long as it is waited for, the time a phone on a slow line takes to load a whole city)
+            if (!all && (lone >= 0 ? !loneOver : now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartWaitMs)))
                 return;
             c.moving = true;
             c.movingSince = now;
@@ -5865,7 +6040,17 @@ namespace wotm_net
             diagEvent(l, "event=clock_start frame=" + std::to_string(c.sealed) + " ms=" + std::to_string(waited) + " all=" + (all ? "1" : "0"));
         }
         for (int n = 0; n < kClockSealsPerTick && now >= clockDeadline(m, c.sealed); ++n)
+        {
+            // alone, no frame is sealed before the member's proposal for it, its first fight frame included (the frames may have moved
+            // for a second human who came and went while it loaded): it never falls behind, and once the proposal comes the frames go
+            // on from then at the fight's pace (the deadlines move by the wait: no burst, now or when a second human comes)
+            if (lone >= 0 && c.proposals[static_cast<size_t>(lone)].next() <= c.sealed)
+            {
+                c.t0 += now - clockDeadline(m, c.sealed);
+                break;
+            }
             sealFrame(m);
+        }
         // A member whose inputs trail the sealed frames by more than clockBehindMs, and still do clockBehindMs later: its game fell behind
         // the clock (stopped, in the background, too slow) or it does not acknowledge what it gets. A member that catches up within that
         // time stays: after the server's own stall every member is behind until the burst of frames reaches it. Not in the first
@@ -5891,13 +6076,38 @@ namespace wotm_net
             }
             if (c.ranSince[i] == Clock::time_point{})
             {
-                if (now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
+                // alone: as long as it is waited for (updateLoneWait); one still loading when the lone state ended gets
+                // clockStartTimeoutMs from then
+                const bool alone = static_cast<int>(i) == lone;
+                const Clock::time_point from = std::max(m.startedAt, c.loneEndedAt);
+                if (alone ? !loneOver : now - from < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
                     continue;
                 send(s.peer, proto::kControl,
                      proto::encode(proto::Reject{"you were taken out of the match: your game did not start the fight in time (the others play on)"}), true);
-                log("lobby %s: %s's game did not run its first fight frame within %d ms: taken out", l.code.c_str(), s.name.c_str(),
-                    cfg_.clockStartTimeoutMs);
+                if (alone && now - m.loneWaitSince < std::chrono::milliseconds(cfg_.loneLoadMs))
+                    log("lobby %s: %s's page answered no ping for %d ms before its game ran its first fight frame: taken out", l.code.c_str(),
+                        s.name.c_str(), cfg_.lobbySilenceMs);
+                else
+                    log("lobby %s: %s's game did not run its first fight frame within %d ms: taken out", l.code.c_str(), s.name.c_str(),
+                        alone ? cfg_.loneLoadMs : cfg_.clockStartTimeoutMs);
                 diagEvent(l, "event=dropped player=" + s.name + " reason=no_first_frame");
+                dropSlot(m, static_cast<int>(i));
+                continue;
+            }
+            if (static_cast<int>(i) == lone)
+            {
+                // waited for, never behind: only a game that stopped for good (nothing proposed for loneGoneMs) is taken out
+                c.behindSince[i] = {};
+                if (const uint32_t next = c.proposals[i].next(); next != c.loneNext)
+                    c.loneNext = next, c.loneMovedAt = now;
+                if (now - c.loneMovedAt < std::chrono::milliseconds(cfg_.loneGoneMs))
+                    continue;
+                char why[160];
+                std::snprintf(why, sizeof why, "you were taken out of the match: your game stopped (nothing came from it for %d s)",
+                              cfg_.loneGoneMs / 1000);
+                send(s.peer, proto::kControl, proto::encode(proto::Reject{why}), true);
+                log("lobby %s: %s's game sent nothing for %d ms, alone in the fight: taken out", l.code.c_str(), s.name.c_str(), cfg_.loneGoneMs);
+                diagEvent(l, "event=dropped player=" + s.name + " reason=lone_gone");
                 dropSlot(m, static_cast<int>(i));
                 continue;
             }
@@ -5919,6 +6129,8 @@ namespace wotm_net
                 c.behindSince[i] = {};
                 continue;
             }
+            if (now < c.copyChanceUntil && !refereeOf(m))
+                continue;   // the copy asked for when the lone state ended may still come and stream it (a wake takes 17 to 19 s)
             char why[200];
             std::snprintf(why, sizeof why, "you were taken out of the match: your device or connection could not keep up (your game was %.1f s "
                           "behind the fight; the others play on)", behindS);

@@ -873,6 +873,32 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   first frame is taken out `clockStartTimeoutMs`, 20 s, after the start ("your game did not start the fight in time",
   `event=dropped reason=no_first_frame`). From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
+- **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching; the server's copy is
+  nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
+  while its page lives, up to `loneLoadMs`, 5 minutes, from the start or from the moment it is alone again (a phone on a slow line loads a whole city that long); a game
+  whose lobby link has no pings has its match connection as its sign of life. No frame is sealed before
+  the member's proposal for it: it never falls behind, the fight runs at its pace, and after a stall the frames go on at the fight's
+  pace from then (the deadlines move by the wait, so nothing comes in a burst). Nobody is taken out for being behind; a game that sends
+  nothing for `loneGoneMs`, 60 s (a hidden tab, a frozen page), is ("your game stopped", `event=dropped reason=lone_gone`). A second
+  human (a joiner's seat, a watcher) ends it: the frames keep the fight's pace from then, the formerly lone member gets its grace from
+  then and is judged as every member is, the copy VM is asked for at once (`copyWanted`), and a member behind with no copy to stream
+  it is taken out no sooner than `copyChanceMs`, 40 s, after the arrival (a wake takes 17 to 19 s). A member still loading then gets
+  `clockStartTimeoutMs` from the arrival. When the joiner leaves, the clock waits for the member again; both ways, as often as it
+  happens.
+  Before the start, the same member whose game has not connected yet (a first visit on a slow line downloads the game for minutes) is
+  waited for past `joinTimeoutMs` while its lobby link answers pings, up to `loneLoadMs`, 5 minutes (`Server::joinTimedOut`): the
+  server pings that link every second and lets the member go after `lobbySilenceMs`, 15 s, with no answer (`Server::lonePageSilent`, the
+  same check while the clock waits for its first fight frame) (the browser answers pings
+  by itself even while busy, so silence is a page that died without closing its link; the lobby pings nobody during a fight, so the
+  silence counts from the wait's beginning at the latest, as at a city change). A lobby link without pings (a native game's TCP line)
+  gets no such wait: it keeps `joinTimeoutMs`, and the world's time runs. The world's time stands still while its only human loads, before the start and until its game ran its
+  first fight frame, even when the frames moved for a second human who came and went meanwhile (one answer for all of these, each poll: `Server::updateLoneWait`): no vote
+  opens, no rotation comes, no frame is sealed ahead of it, and the fight then has its whole time. A second human ends that wait
+  too: the member still downloading gets `clockStartTimeoutMs` from the arrival, whenever it comes, within `loneLoadMs`. A member
+  whose lobby link closed is no lone member waited for: anyone else in the world (a fighter, a watcher) is a second human for it.
+  A second human who left leaves no countdown behind. Nothing wakes the copy VM meanwhile: nobody plays. A joiner
+  whose seat was reserved in a world fight that never started (its seats went at the join limit) stays in the world, which starts
+  the next fight for it.
 - **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its
   delay. At a frame's seal each seat gets: its proposal for that frame if it came in time; the proposals that came late (for frames
   already sealed) merged into this one (a button pressed in any is pressed, the mouse motion summed, the sticks of the newest); with
