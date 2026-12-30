@@ -683,7 +683,8 @@ public:
     void stageOnScreen() { stageSeq_.fetch_add(1); loadCv_.notify_all(); }
     // While held, music (kMusicBytes or more) loads only for waitStreams: a joiner that watches the stream first keeps the line for it. Only
     // the samples wait; the stream plays on, silent, in step with everyone's. Released, the music that waited loads paced (loaderMain), so
-    // it does not fill the line again at once. Returns how many music loads wait in the queue
+    // it does not fill the line again at once, and without the stage or frames it would otherwise wait for: it already waited, and a page
+    // that stays on the copy's stream never draws the stage. Returns how many music loads wait in the queue
     size_t holdMusic(bool on) {
         size_t held = 0;
         {
@@ -692,7 +693,7 @@ public:
             for (const auto &s : loadQueue_)
                 if (s->music) {
                     ++held;
-                    if (!on) s->paced = true;
+                    if (!on) { s->paced = true; s->stageSeq = 0; s->startFrame = 0; s->notBefore = {}; }
                 }
         }
         loadCv_.notify_all();
@@ -1444,6 +1445,7 @@ private:
     void loaderMain() {
         for (;;) {
             std::shared_ptr<StreamLoad> l;
+            bool oneRun = false;
             {
                 std::unique_lock<std::mutex> lk(loadM_);
                 for (;;) {   // the first stream that may load now: music waits for frames, a voice behind it does not
@@ -1460,8 +1462,8 @@ private:
                     else loadCv_.wait_for(lk, std::chrono::milliseconds(20));
                 }
                 loadBusy_ = true;
+                oneRun = l->paced && !loadNow_;
             }
-            const bool oneRun = l->paced && !loadNow_;
             const auto runFrom = std::chrono::steady_clock::now();
             const bool finished = fillStream(*l, oneRun);
             if (finished) l->done.store(true);
