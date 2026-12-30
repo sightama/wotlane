@@ -1,7 +1,7 @@
 // ABOUTME: Drop-in on a live site: two headless, muted members join the global world (?world=1), and once their fight runs a third page
 // ABOUTME: joins it; passes only when the joiner restored a donor's state and took its seat over, no desync, and both members stayed in.
 // Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser firefox|chromium|chromium-gpu|chrome]
-//                                                   [--out <folder>] [--server-log <file>] [--copy]
+//                                                   [--out <folder>] [--server-log <file>] [--copy [--no-press]]
 //   --browser: firefox (default, Playwright's), chromium-gpu (Playwright's Chromium on the graphics card) and chrome (the installed one,
 //   WOTM_LANE_AWAY=1) draw on the real GPU, so a joiner can catch up; chromium (Playwright's) draws with SwiftShader. Every page prints its
 //   WebGL renderer, and a chromium-gpu page that draws in software stops the run (FAILED)
@@ -14,6 +14,8 @@
 //   buttons through the fight, which wakes the copy VM (the server wants it only for real input); the joiner comes in once the server's
 //   copy referees the fight (and not before --join-after), and the run passes only if the copy alone sent the joiner its state
 //   ("(server) sends the fight's state"). With the copy VM asleep at the start this starts it: on the live site only in a release QA.
+//   --no-press (with --copy): the same run without the presses, a run that must fail when only real input wakes the copy
+//   (tools/browser_mp_test/dropin_copy_local.sh runs both against a local server and copy host)
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve } from 'node:path';
@@ -35,6 +37,8 @@ function stop(why) {
 }
 const serverLog = arg('--server-log', '');
 const copy = process.argv.includes('--copy');
+const noPress = process.argv.includes('--no-press');
+if (noPress && !copy) stop('--no-press needs --copy');
 if (copy && !serverLog) stop("--copy needs --server-log (the server's journal shows which copy or member sent the joiner its state)");
 const site = new URL(arg('--url', 'https://playwotm.com/'));
 site.searchParams.set('world', '1');
@@ -109,7 +113,8 @@ try {
     (copy ? ', once the server\'s copy referees the fight' : ''));
   const joinAt = Date.now() + joinAfter * 1000;
   if (copy) {
-    pressing = true;
+    pressing = !noPress;
+    if (noPress) console.log('the members press nothing (--no-press)');
     pressed = press(pages.slice());   // runs beside the rest; stopped and awaited in finally, before the browser closes
     const refereeBy = Date.now() + 240000;
     let referees = null;
