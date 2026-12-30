@@ -229,6 +229,15 @@ before_if() {   # <regex a> <regex b> <file>: 0 when a's first line comes before
     b=$(grep -nE "$2" "$3" 2>/dev/null | head -1 | cut -d: -f1)
     if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then echo 0; else echo 1; fi
 }
+held_loads_once() {   # <file>: 0 when each music load the release counted finished paced, and none of their LSNs loaded twice
+    n=$(grep -oE "^\[dropin\] stream-first: the stage's music loads now \(.*, [0-9]+ held load\(s\)\)$" "$1" 2>/dev/null | grep -oE '[0-9]+ held' | cut -d' ' -f1)
+    lsns=$(grep -E '^\[snd\] stream at LSN [0-9]+: [0-9]+ KiB in [0-9]+ ms \(paced\)$' "$1" 2>/dev/null | sed -E 's/^\[snd\] stream at LSN ([0-9]+):.*/\1/')
+    [ "$(echo "$n" | grep -c .)" -eq 1 ] && [ "$n" -gt 0 ] && [ "$(echo "$lsns" | grep -c .)" -eq "$n" ] || { echo 1; return; }
+    for l in $lsns; do
+        [ "$(grep -cE "^\[snd\] stream at LSN $l: " "$1")" -eq 1 ] || { echo 1; return; }
+    done
+    echo 0
+}
 
 echo "== members join the world"
 lobby Ana 3 ${repair:+--repair}
@@ -379,7 +388,7 @@ if [ "$join_after" -gt 0 ]; then
     check "Cy took the seat" "$(yes_if 'Cy takes seat .* over' "$out/server.log")"
     if [ -n "$stream_first" ]; then
         check "Cy drew the copy's stream first" "$(yes_if '^\[thin\] stream-first: first frame [0-9]+ drawn' "$out/Cy.err.log")"
-        check "Cy held the stage's music on the stream" "$(yes_if "^\\[dropin\\] stream-first: the stage's music waits for promotion$" "$out/Cy.err.log")"
+        check "Cy held the stage's music on the stream" "$(yes_if "^\\[dropin\\] stream-first: the stage's music waits until it is level with the fight$" "$out/Cy.err.log")"
         check "no member held its music" "$(no_if "the stage's music" "$out/Ana.err.log" "$out/Bia.err.log")"
         if [ -n "$stay_thin" ]; then
             if [ -n "$drop_promote" ]; then
@@ -387,9 +396,11 @@ if [ "$join_after" -gt 0 ]; then
                 check "Cy fell back to stream after PromoteRetry exhausted" "$(yes_if '^\[dropin\] stream-first: the server kept this seat on the stream after promote retries; staying on the stream$' "$out/Cy.err.log")"
                 # Cy runs the game on its side after its promotion until the server's refusal: its music loads once it is level, or on the stay
                 check "Cy's held music loaded once level or on the stay" "$(yes_if "^\\[dropin\\] stream-first: the stage's music loads now \\((level with the fight|stays on the stream), [1-9][0-9]* held load\\(s\\)\\)$" "$out/Cy.err.log")"
+                check "every held music load finished once, paced" "$(held_loads_once "$out/Cy.err.log")"
             else
                 check "Cy fell back to staying on the stream" "$(yes_if '^\[dropin\] stream-first: .*; staying on the stream$' "$out/Cy.err.log")"
                 check "Cy's held music loaded once it stayed on the stream" "$(yes_if "^\\[dropin\\] stream-first: the stage's music loads now \\(stays on the stream, [1-9][0-9]* held load\\(s\\)\\)$" "$out/Cy.err.log")"
+                check "every held music load finished once, paced" "$(held_loads_once "$out/Cy.err.log")"
             fi
             check "Cy stayed seated without promoting" "$(no_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
             check "Cy's fight did not stop on fallback" "$(no_if '^\[net\] stopped' "$out/Cy.err.log")"
@@ -397,7 +408,7 @@ if [ "$join_after" -gt 0 ]; then
             check "Cy promoted to the game" "$(yes_if '^\[dropin\] stream-first: promoted at frame [0-9]+' "$out/Cy.err.log")"
             if [ -n "$music_cap" ]; then why='30 s after promotion'; else why='level with the fight'; fi
             check "Cy's held music loaded after its promotion ($why)" "$(before_if '^\[dropin\] stream-first: promoted at frame [0-9]+' "^\\[dropin\\] stream-first: the stage's music loads now \\($why, [1-9][0-9]* held load\\(s\\)\\)$" "$out/Cy.err.log")"
-            check "Cy's held music loaded paced" "$(yes_if '^\[snd\] stream at LSN [0-9]+: [0-9]+ KiB in [0-9]+ ms \(paced\)$' "$out/Cy.err.log")"
+            check "every held music load finished once, paced" "$(held_loads_once "$out/Cy.err.log")"
             if [ -n "$kill_copy_at" ]; then   # the new copy's state from the members, Cy among them: its state is theirs
                 check "Cy (its music held while it caught up) sent the new copy the fight's state" "$(yes_if "lobby [A-Z0-9-]+: ([A-Za-z]+,)*Cy(,[A-Za-z]+)* sends? the fight's state at frame" "$out/server.log")"
                 check "the donors' states were alike" "$(yes_if "the fight's state at frame [0-9]+ arrived \\(.*(2 of 2|3 of 3) donor\\(s\\) alike\\)" "$out/server.log")"
@@ -409,7 +420,7 @@ if [ "$join_after" -gt 0 ]; then
             if [ -n "$lag_joiner" ]; then
                 check "Cy (slowed from frame $lag_joiner) was demoted to its seat's stream" "$(yes_if 'event=demoted player=Cy' "$out"/diag/*)"
                 check "Cy was not taken out" "$(no_if 'event=dropped player=Cy' "$out"/diag/*)"
-                check "Cy's music loaded once only, its demotion kept it" "$([ "$(grep -c "^\[dropin\] stream-first: the stage's music loads now" "$out/Cy.err.log")" -eq 1 ] && echo 0 || echo 1)"
+                check "Cy's music loaded once only, its demotion kept it" "$(held_loads_once "$out/Cy.err.log")"
                 [ -z "$music_cap" ] || check "Cy was demoted while its music was held" "$(before_if '^\[dropin\] demotion: server demoted seat' "^\\[dropin\\] stream-first: the stage's music loads now" "$out/Cy.err.log")"
                 grep -E '^\[dropin\] demotion:' "$out/Cy.err.log" | head -4 || true
             fi

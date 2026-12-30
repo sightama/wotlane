@@ -119,7 +119,7 @@ namespace wotm_dropin
             g_musicWatch.sampleRtt(wotm_sync::g_net->rttMs());   // the line before the stream fills it
             if (const char *lv = std::getenv("WOTM_MUSIC_LEVEL_MS"); lv && *lv)
                 g_musicLevelMs = std::max(0.0, std::atof(lv));
-            std::fprintf(stderr, "[dropin] stream-first: the stage's music waits for promotion\n");
+            std::fprintf(stderr, "[dropin] stream-first: the stage's music waits until it is level with the fight\n");
         }
         std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n",
                      g_referee ? "the server's copy" : g_watcher ? "watching" : g_streamFirst ? "joining on the stream first" : g_joiner ? "joining" : "a member",
