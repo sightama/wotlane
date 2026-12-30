@@ -881,6 +881,14 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   it is taken out no sooner than `copyChanceMs`, 40 s, after the arrival (a wake takes 17 to 19 s). A member still loading then gets
   `clockStartTimeoutMs` from the arrival. When the joiner leaves, the clock waits for the member again; both ways, as often as it
   happens.
+  Before the start, the same member whose game has not connected yet (a first visit on a slow line downloads the game for minutes) is
+  waited for past `joinTimeoutMs` while its lobby link answers pings, up to `loneJoinMs`, 5 minutes (`Server::joinTimedOut`): the
+  server pings that link every second and lets the member go after `lobbySilenceMs`, 15 s, with no answer (the browser answers pings
+  by itself even while busy, so silence is a page that died without closing its link). A lobby link without pings (a native game's
+  TCP line) keeps `joinTimeoutMs`. The rotation ends as much later as the wait lasted. A second human ends that wait too: the member
+  still downloading gets `clockStartTimeoutMs` from the arrival. Nothing wakes the copy VM meanwhile: nobody plays. A joiner
+  whose seat was reserved in a world fight that never started (its seats went at the join limit) stays in the world, which starts
+  the next fight for it.
 - **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its
   delay. At a frame's seal each seat gets: its proposal for that frame if it came in time; the proposals that came late (for frames
   already sealed) merged into this one (a button pressed in any is pressed, the mouse motion summed, the sticks of the newest); with

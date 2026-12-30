@@ -221,6 +221,11 @@ namespace wotm_net
         // human ends it: the frames keep the fight's pace from then, the formerly lone member is judged after its grace, the copy is
         // asked for at once, and a member behind with no copy to stream it is taken out no sooner than copyChanceMs after the arrival
         int loneStartMs = 120000, loneGoneMs = 60000, copyChanceMs = 40000;
+        // a world match whose only human has not connected its game yet (a page still downloading it on a slow line) keeps that seat past
+        // joinTimeoutMs while the member's lobby link answers pings (silent for lobbySilenceMs: a page that died without closing it), up to
+        // loneJoinMs; the rotation's end moves by that wait. A second human ends the wait: the member still downloading gets
+        // clockStartTimeoutMs from then
+        int loneJoinMs = 300000, lobbySilenceMs = 15000;
         // --private-clock: with serverClock, a private lobby's match runs on the clock too (its members all at proto::kWireClock), so one
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
         bool privateClock = false;
@@ -510,6 +515,9 @@ namespace wotm_net
             std::map<uint32_t, std::vector<std::optional<SlotHash>>> hashes;
             Clock::time_point created{}, allJoined{}, lastPace{}, lastDiag{}, lastBehind{}, lastHoldback{};
             Clock::time_point startedAt{};   // when the match started (the frames began), for its summaries
+            // while its games connect: the last ping to a world match's only human still downloading its game (Server::joinTimedOut), and
+            // when a second human came to that world
+            Clock::time_point lonePingAt{}, secondHumanAt{};
             Holdback holdback;             // takes out a member who holds the started match back (away, or the one everyone waits on)
             PaceWatch paceWatch;           // who holds the match back right now, for a note on the pages (never changes the match)
             PaceWatch::Note held;          // what the pages were last told
@@ -1099,6 +1107,8 @@ namespace wotm_net
         // the seat of a world fight's one human, while no other human is seated in it and nobody watches it (the server's copy is
         // nobody): -1 otherwise, and for a seat on the copy's stream (a thin player runs no game to wait for)
         int loneSeat(const Match &m, const Lobby &l) const;
+        // whether a match still waiting for its games lets go of the ones not connected yet (ServerConfig::joinTimeoutMs, loneJoinMs)
+        bool joinTimedOut(Match &m, const Lobby &l, Clock::time_point now);
         int humanSeats(const Match &m) const;   // the seats a connected human holds (a joiner's reserved one included)
         void sealFrame(Match &m);
         // a member's proposals (Input.own): kept for their frame's seal, each one's slack measured
