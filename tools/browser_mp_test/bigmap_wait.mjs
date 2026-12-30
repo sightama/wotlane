@@ -80,7 +80,17 @@ let browser, clickAt = 0;
 // what the harness saw, each with the time it saw it (ms): the lobby lines the server sent the page (WORLD, MATCH) and every line of the
 // page's log, across reloads (an init script hands each line to the harness as the page logs it)
 const consoleErrors = [], lines = [], pageLines = [];
-const timeline = () => waitTimeline({ serverLog: local.serverLog(), lines, pageLines, clickAt });
+// the server's log lines, each with the time the harness first saw it (read every 250 ms); frozen for the verdict before the cleanup
+// stops N1, so the cleanup can't supply the end of the big fight
+const serverLines = [];
+let frozenAt = Infinity;
+function readServer() {
+  if (frozenAt !== Infinity) return;
+  const done = local.serverLog().split('\n').slice(0, -1);   // whole lines only
+  for (let i = serverLines.length; i < done.length; i++) serverLines.push({ t: Date.now(), l: done[i] });
+}
+const serverReader = setInterval(readServer, 250);
+const timeline = () => { readServer(); return waitTimeline({ serverLines, lines, pageLines, clickAt, frozenAt }); };
 const result = { browser: o.browser, stage: pass.stage, wait: {}, next: {}, takenOut: 0 };
 let failed = '';
 try {
@@ -145,6 +155,9 @@ try {
 } catch (e) {
   failed = e.message;
 } finally {
+  readServer();
+  frozenAt = Date.now();
+  clearInterval(serverReader);
   world.stopNative();
   await browser?.close().catch(() => {});
   await world.stop();

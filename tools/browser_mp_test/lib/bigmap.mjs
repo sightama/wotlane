@@ -127,28 +127,38 @@ export const WAIT_PAGE_ENV = { WOTM_MUTE: '1', PS2X_STATS: '1' };
 const FRAME_LINE = /^[\d.]+s \[native\] frame \d+ redraws=/;
 const BOOT_LINE = /^[\d.]+s \[boot\]\s+[\d.]+ s\s+starting the runtime/;
 
-// A bigmap_wait.mjs run's timeline, from the server's log (in its order) and what the harness saw with the time it saw it (ms): `lines`,
-// the lobby lines the page got ({t, l}), and `pageLines`, the page's log lines ({t, l}, across reloads). The big fight is the first stage 1
-// match N1 is in; it ends at the server's "match over" or "the fight on stage 1 is over". wait: whether the server put P1 on the waiting
-// list, a WORLD line said wait=bigmap, the big fight ended, P1 got a seat or a match in it before it ended, and how many times the page
-// booted its game before its first MATCH. next (only once the big fight ended): that first MATCH whatever its stage, and the game frame
-// lines after it, the first one in seconds after `clickAt`
-export function waitTimeline({ serverLog, lines, pageLines, clickAt }) {
-  const log = serverLog.split('\n');
-  const big = log.findIndex((l) => /match with \d+ player\(s\) \([^)]*\bN1\b[^)]*\), stage 1,/.test(l));
-  const endAt = big < 0 ? -1 : log.findIndex((l, i) => i > big && /lobby \S+: (match over; lobby waiting again|the fight on stage 1 is over)/.test(l));
+// A bigmap_wait.mjs run's timeline, from what the harness saw with the time it saw it (ms): `serverLines`, the server's log lines ({t, l},
+// in order; those seen after `frozenAt`, when the harness took the log for its verdict, do not count), `lines`, the lobby lines the page
+// got ({t, l}), and `pageLines`, the page's log lines ({t, l}, across reloads). The big fight is the last stage 1 match with N1 before
+// P1's wait line ("P1 can't play the fight on the big map of stage 1"); it ends at the first "match over" or "the fight on stage 1 is
+// over" of the same lobby after that line. wait: whether the server put P1 on the waiting list, a WORLD line said wait=bigmap, the big
+// fight ended, P1 got a seat or a match in it, the page's first MATCH came before the end was seen, and how many game boots and game frame
+// lines the page logged before its first MATCH. next (only once the big fight ended): that first MATCH whatever its stage, and the game
+// frame lines after it and before the next MATCH, the first one in seconds after `clickAt`
+export function waitTimeline({ serverLines, lines, pageLines, clickAt, frozenAt = Infinity }) {
+  const log = serverLines.filter((x) => x.t <= frozenAt);
+  const waitAt = log.findIndex((x) => /P1 can't play the fight on the big map of stage 1: waits for the next fight/.test(x.l));
+  const lobby = waitAt < 0 ? null : /lobby (\S+): /.exec(log[waitAt].l)?.[1] ?? null;
+  const inLobby = (x) => lobby !== null && x.l.includes(`lobby ${lobby}: `);
+  const big = waitAt < 0 ? -1 : log.findLastIndex((x, i) => i < waitAt && inLobby(x) && /match with \d+ player\(s\) \([^)]*\bN1\b[^)]*\), stage 1,/.test(x.l));
+  const endAt = big < 0 ? -1 : log.findIndex((x, i) => i > waitAt && inLobby(x) && /: (match over; lobby waiting again|the fight on stage 1 is over)/.test(x.l));
   const during = big < 0 ? [] : log.slice(big + 1, endAt < 0 ? log.length : endAt);
-  const firstMatch = lines.find((x) => /^MATCH /.test(x.l)) ?? null;
+  const matches = lines.filter((x) => /^MATCH /.test(x.l));
+  const firstMatch = matches[0] ?? null;
+  const beforeMatch = (x) => !firstMatch || x.t < firstMatch.t;
   const wait = {
-    logged: log.some((l) => /P1 can't play the fight on the big map of stage 1: waits for the next fight/.test(l)),
+    logged: waitAt >= 0,
     worldWait: lines.some((x) => /^WORLD /.test(x.l) && /\bwait=bigmap\b/.test(x.l)),
     ended: endAt >= 0,
-    seatedInBigFight: during.some((l) => /P1 joins the fight in seat/.test(l)),
-    matchedInBigFight: during.some((l) => /match with \d+ player\(s\) \([^)]*\bP1\b[^)]*\)/.test(l)),
-    bootsBeforeMatch: pageLines.filter((x) => BOOT_LINE.test(x.l) && (!firstMatch || x.t < firstMatch.t)).length,
+    seatedInBigFight: during.some((x) => /P1 joins the fight in seat/.test(x.l)),
+    matchedInBigFight: during.some((x) => /match with \d+ player\(s\) \([^)]*\bP1\b[^)]*\)/.test(x.l)),
+    matchBeforeEnd: firstMatch !== null && (endAt < 0 || firstMatch.t <= log[endAt].t),
+    bootsBeforeMatch: pageLines.filter((x) => BOOT_LINE.test(x.l) && beforeMatch(x)).length,
+    framesBeforeMatch: pageLines.filter((x) => FRAME_LINE.test(x.l) && beforeMatch(x)).length,
   };
   if (!wait.ended || !firstMatch) return { wait, next: { match: null, stage: null, bigmap: false, frames: 0, firstFrameS: null } };
-  const frames = pageLines.filter((x) => FRAME_LINE.test(x.l) && x.t > firstMatch.t);
+  const nextMatchAt = matches[1]?.t ?? Infinity;
+  const frames = pageLines.filter((x) => FRAME_LINE.test(x.l) && x.t > firstMatch.t && x.t < nextMatchAt);
   return {
     wait,
     next: {
@@ -163,8 +173,8 @@ export function waitTimeline({ serverLog, lines, pageLines, clickAt }) {
 
 // A bigmap_wait.mjs result against the stage its next fight must play. {ok, why}: P1 (a 64 MB page) came into the big-map fight, the
 // server put it on the waiting list (its log, and a WORLD line with wait=bigmap), the page showed the waiting card with no refusal, and
-// until that fight ended P1 got no seat and no match and the page booted no game (waitTimeline); then the first MATCH it got is on `stage`
-// with no bigmap=1, and its game drew frames after it (on CENTRAL the copy logs the stock stage). A take-out after those first frames
+// until that fight ended P1 got no seat and no match, and before its first MATCH (after that end) the page booted no game and drew no
+// frame (waitTimeline); that first MATCH is on `stage` with no bigmap=1, and its game drew frames in that fight (on CENTRAL the copy logs the stock stage). A take-out after those first frames
 // passes and is reported: a software-drawn browser can't keep a fight's pace
 export function judgeWait(r, { stage }) {
   const errors = r.consoleErrors?.count ? `; ${r.consoleErrors.count} console error(s), first: ${r.consoleErrors.first[0]}` : '';
@@ -178,7 +188,9 @@ export function judgeWait(r, { stage }) {
   if (!w.ended) return fail('the big-map fight never ended in the server log');
   if (w.seatedInBigFight) return fail('P1 took a seat in the big-map fight');
   if (w.matchedInBigFight) return fail('P1 got a MATCH before the big-map fight ended');
+  if (w.matchBeforeEnd) return fail("P1's first MATCH came before the big-map fight ended");
   if (w.bootsBeforeMatch > 0) return fail(`the page booted its game during the wait (${w.bootsBeforeMatch} time(s) before its first MATCH)`);
+  if (w.framesBeforeMatch > 0) return fail(`the page drew ${w.framesBeforeMatch} game frame line(s) before its first MATCH`);
   if (!n.stage) return fail('P1 played no next fight');
   if (n.stage !== stage) return fail(`P1's first MATCH after the wait is on stage ${n.stage}, not stage ${stage}`);
   if (n.bigmap) return fail("P1's MATCH for the next fight says bigmap=1");
