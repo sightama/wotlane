@@ -87,7 +87,9 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   of other versions and fetches in parallel the chunks every boot reads (`web/boot_chunks.json`, written by
   `python3 tools/web_boot_chunks.py <boot log> <SCUS_971.97>` from a boot to the title); the game starts once they are in. For an online match
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
-  once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces; the
+  once the lobby's choices have held still for 1 s, four at a time in the order the fight's load reads them: the stage's and the
+  monsters' own files first, in the order of their first reads, then the sound banks, then the music (`kind` and `at` in
+  `match_chunks.json`), a new choice stopping the fetch of the one it replaces; the
   game's boot asks again at once for what is still missing. A fight of 3 fighters or more (a world fight) loads the low resolution
   sound banks (`SND/*_LS.BNK` whose names the game's ELF holds, `many` in `match_chunks.json`; the disc's `3MILE_LS` and `GENMN_LS` are
   loaded by nothing) in place of the 2-fighter `_S` ones, but for the first fighter of exactly 3 (`SoundManager::loadRTSoundBanks`), so its
@@ -106,7 +108,10 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   request while the main thread waits on one). `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
   in both seats on stage 1, one per stage) then `python3 tools/web_match_chunks.py <data>/game.iso runtime/match_logs`: a file read in
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
-  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name; `music` and `many` come from the disc alone, its directory and the bank names in its ELF (`--disc-lists` adds
+  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name, and `at` gives each stage's and
+  monster's chunks their first read in ms after the match line in that stage's or monster's own log (a costume no log wore takes the
+  times of the one its log wore); `music`, `many` and `kind` (a chunk's earliest kind of file: own files, `SND/*.BNK` banks, music)
+  come from the disc alone, its directory and the bank names in its ELF (`--disc-lists` adds
   them to an existing file without logs). A map of the player's own (a map id as the stage) prefetches its monsters
   only. Once the boot's chunks and the wasm are in, `web/game_prefetch.js` fetches the rest of the game in the background: every chunk
   of `match_chunks.json` (every stage, every monster with all its costumes, the banks of fights of 3 or more) and the boot's, about 270 MiB, two 2 MiB runs at a time
@@ -484,6 +489,8 @@ again in the same profile (warm), to the title (the front panel's Single player)
 (`?WOTM_MATCH=3,1,1&WOTM_AIVSAI=1`), on the real network and throttled (Chrome's DevTools network emulation), counting the bytes of
 each kind of request (page, mods, wasm, disc). The `[boot] disc: LSN ...` lines give each disc read's time. A load's 512 KB reads are about 19 ms apart: the stage unzip runs in
 host code (`native/wotm_zip.hpp`), so the game does not decompress between reads, in the browser and natively alike.
+A direct fight on stage 9 reads 22.0 MiB from 40 disc chunks before its first frame; about 7.6 MiB of what those chunks bring over the
+line are sectors it never reads, which is what disc chunks smaller than 1 MiB would save.
 
 ## The loading screen and the look of the front page
 While the disc streams in, `#loading` (over the canvas, under the boot movie and the streaming note) shows a card: the headline, a

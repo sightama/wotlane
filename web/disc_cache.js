@@ -122,14 +122,14 @@ async function cachedChunks(caches, file, etag) {
   return new Set((await cache.keys()).map((r) => r.url).filter((u) => u.startsWith(prefix)).map((u) => Number(u.slice(prefix.length))));
 }
 
-// Fetches the listed chunks of `url` (runs of neighbours as one range, at most `maxRun` chunks each, `concurrency` at a time) and
+// Fetches the listed chunks of `url` in the order given (runs of neighbours that follow each other in it as one range, at most
+// `maxRun` chunks each, `concurrency` at a time) and
 // reads them to the end, so that a caching fetch stores them; a failure just leaves that run to the game's own reads. `stop()` true: no
 // further run is asked for (the runs in flight finish). `background`: nothing waits for these chunks, so their downloads are reported
 // apart from the game's (see onBytes below). Returns how many runs were asked for
 async function prefetch(fetchFn, url, chunks, { chunkBytes = 1 << 20, maxRun = 8, concurrency = 4, stop = () => false, background = false } = {}) {
-  const sorted = [...new Set(chunks)].sort((a, b) => a - b);
   const runs = [];
-  for (const i of sorted) {
+  for (const i of new Set(chunks)) {
     const run = runs[runs.length - 1];
     if (run && i === run[1] + 1 && run[1] - run[0] + 1 < maxRun) run[1] = i;
     else runs.push([i, i]);

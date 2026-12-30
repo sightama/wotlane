@@ -57,19 +57,47 @@ def fight_of(lines):
     raise ValueError('no "[match] 1: monster ..." line in the log')
 
 
-def fight_files(lines, files):
-    """The disc files the fight's load read: successful reads from the match line to the stage on screen."""
-    reading, read = False, set()
+def fight_reads(lines):
+    """The fight's load reads as (ms after the match line, first sector, last sector): successful reads from the match line to the
+    stage on screen. A log line starts with its time in seconds ('3.88s [match] 1: ...')."""
+    start, out = None, []
     for line in lines:
         if FIGHT.search(line):
-            reading = True
+            start = float(line.split('s ', 1)[0])
         elif LOADED in line:
             break
-        m = READ.search(line) if reading else None
+        m = READ.search(line) if start is not None else None
         if m and int(m.group(2)) > 0:
-            first, last = int(m.group(1)), int(m.group(1)) + int(m.group(2)) - 1
-            read.update(name for lsn, size, name in files if lsn <= last and first <= lsn + max(size - 1, 0) // SECTOR)
+            out.append((round((float(line.split('s ', 1)[0]) - start) * 1000), int(m.group(1)), int(m.group(1)) + int(m.group(2)) - 1))
+    return out
+
+
+def fight_files(lines, files):
+    """The disc files the fight's load read (fight_reads)."""
+    read = set()
+    for _, first, last in fight_reads(lines):
+        read.update(name for lsn, size, name in files if lsn <= last and first <= lsn + max(size - 1, 0) // SECTOR)
     return read
+
+
+def file_times(lines, files):
+    """When the fight's load first reads each disc file: name to ms after the match line (fight_reads)."""
+    at = {}
+    for ms, first, last in fight_reads(lines):
+        for lsn, size, name in files:
+            if lsn <= last and first <= lsn + max(size - 1, 0) // SECTOR:
+                at.setdefault(name, ms)
+    return at
+
+
+def chunk_times(times, files):
+    """Each chunk's first read from `times` (file name to ms, for one list's files): chunk (as a string) to the earliest time of
+    those files in it. A chunk another list's file shares does not take that file's time."""
+    at = {}
+    for name, ms in times.items():
+        for c in chunks_of([name], files):
+            at[str(c)] = min(at.get(str(c), ms), ms)
+    return dict(sorted(at.items(), key=lambda kv: int(kv[0])))
 
 
 def chunks_of(names, files):
@@ -85,6 +113,26 @@ def chunks_of(names, files):
 MUSIC_BYTES = 2 << 20   # native/wotm_snd.hpp kMusicBytes: a stream this big is music, read once the stage is on screen
 
 
+def kind_of(size, name):
+    """What a fight's load reads a file as, in the order it reads them: 0 the stage's and the monsters' own files, 1 sound banks
+    (SND/*.BNK), 2 music (VAG/*.VPK of MUSIC_BYTES or more)."""
+    if name.startswith('VAG/') and name.endswith('.VPK') and size >= MUSIC_BYTES:
+        return 2
+    return 1 if name.startswith('SND/') and name.endswith('.BNK') else 0
+
+
+def chunk_kinds(chunks, files):
+    """The kind (kind_of) of each of `chunks` whose files are not all own files: chunk (as a string) to the earliest kind of the
+    files in it. The page prefetches a match's own files first, then its sound banks, then its music."""
+    out = {}
+    for c in sorted(set(chunks)):
+        lo, hi = c * MIB, (c + 1) * MIB
+        kinds = [kind_of(size, name) for lsn, size, name in files if lsn * SECTOR < hi and lo < lsn * SECTOR + max(size, 1)]
+        if kinds and min(kinds) > 0:
+            out[str(c)] = min(kinds)
+    return out
+
+
 def music_chunks(chunks, files):
     """The `chunks` that only music streams (VAG/*.VPK of MUSIC_BYTES or more) cover: a stage's fight can be on screen without them.
     A chunk that also holds any other file is not one."""
@@ -92,7 +140,7 @@ def music_chunks(chunks, files):
     for c in chunks:
         lo, hi = c * MIB, (c + 1) * MIB
         inside = [name for lsn, size, name in files if lsn * SECTOR < hi and lo < lsn * SECTOR + max(size, 1)]
-        music = [name for lsn, size, name in files if name.startswith('VAG/') and name.endswith('.VPK') and size >= MUSIC_BYTES]
+        music = [name for lsn, size, name in files if kind_of(size, name) == 2]
         if inside and all(name in music for name in inside):
             out.append(c)
     return out
@@ -117,16 +165,18 @@ def read_file(iso, files, name):
 def table(monster_logs, stage_logs, files, code):
     """match_chunks.json's content. `monster_logs`: one fight per monster with only that monster in it, all on one stage (what every
     one of them reads is the stage's, not a monster's); `stage_logs`: one fight per stage, with monsters that have a monster log;
-    `code`: the game's ELF (with_disc_lists)."""
+    `code`: the game's ELF (with_disc_lists). 'at' gives each list's chunks their first read in that list's own log; a costume no log
+    wore takes the times of the costume its monster's log wore."""
     names = {name for _, _, name in files}
-    runs = {}
+    runs, times = {}, {}
     for log in monster_logs:
         stage, monsters = fight_of(log)
         if len(set(monsters)) != 1:
             raise ValueError(f'a monster log must have a single monster, not {monsters}')
         runs[monsters[0]] = fight_files(log, files)
+        times[monsters[0]] = file_times(log, files)
     shared = set.intersection(*runs.values()) if runs else set()
-    monsters, owned = {}, {}
+    monsters, owned, at = {}, {}, {'stages': {}, 'monsters': {}}
     for m, read in sorted(runs.items()):
         own = read - shared
         base = sorted(n for n in own if not COSTUME.match(n))
@@ -143,27 +193,40 @@ def table(monster_logs, stage_logs, files, code):
         rest = chunks_of([n for n in base if not FEW_BANK.match(n)], files)
         few = [c for c in chunks_of([n for n in base if FEW_BANK.match(n)], files) if c not in rest]
         monsters[str(m)] = {'all': chunks_of(base, files), 'few': few, 'costumes': [chunks_of(c, files) for c in costumes]}
+        worn = sorted({COSTUME.match(n).group(2) for n in own if COSTUME.match(n)})
+
+        def worn_time(name):   # the time of the file itself, or of the same file of the costume the log wore
+            a, _, b = COSTUME.match(name).groups()
+            return next((times[m][f'{a}{w}{b}'] for w in worn if f'{a}{w}{b}' in times[m]), None)
+        mine = {n: times[m][n] for n in base if n in times[m]}
+        mine.update({n: worn_time(n) for c in costumes for n in c if worn_time(n) is not None})
+        at['monsters'][str(m)] = chunk_times(mine, files)
     stages = {}
     for log in stage_logs:
         stage, players = fight_of(log)
         missing = [m for m in players if m not in owned]
         if missing:
             raise ValueError(f'stage {stage}: no monster log for {missing}')
-        stages[str(stage)] = chunks_of(fight_files(log, files) - set().union(*(owned[m] for m in players)), files)
-    return with_disc_lists({'stages': stages, 'monsters': monsters}, files, code)
+        own = fight_files(log, files) - set().union(*(owned[m] for m in players))
+        stages[str(stage)] = chunks_of(own, files)
+        at['stages'][str(stage)] = chunk_times({n: ms for n, ms in file_times(log, files).items() if n in own}, files)
+    return with_disc_lists({'stages': stages, 'monsters': monsters, 'at': at}, files, code)
 
 
 def with_disc_lists(t, files, code):
     """`t` with what the disc's directory tells: 'music', each stage's music chunks (music_chunks), which its list keeps as well (the
     whole-game prefetch wants them), and 'many', the chunks of the low resolution sound banks (SND/*_LS.BNK) that fights of 3 fighters
     or more load in place of the _S ones (native/runtime/wotm_snd.inc): the monster runs, of one monster in both seats, never read them.
-    Only the banks the game's code names (`code`, SCUS_971.97): the disc has _LS banks that nothing loads (3MILE_LS, GENMN_LS)."""
+    Only the banks the game's code names (`code`, SCUS_971.97): the disc has _LS banks that nothing loads (3MILE_LS, GENMN_LS). And
+    'kind', the kind of every listed chunk that is not own files (chunk_kinds)."""
     music = {stage: music_chunks(chunks, files) for stage, chunks in t['stages'].items()}
     loads = banks_in_code(code)
     many = chunks_of([name for _, _, name in files if name.startswith('SND/') and name.endswith('_LS.BNK') and name in loads], files)
     if not many:
         raise ValueError('the game\'s code names no SND/*_LS.BNK on the disc: not the NTSC-U SCUS_971.97?')
-    return {**t, 'music': {stage: chunks for stage, chunks in music.items() if chunks}, 'many': many}
+    listed = [c for chunks in t['stages'].values() for c in chunks] + many
+    listed += [c for m in t['monsters'].values() for c in m['all'] + [c for cs in m['costumes'] for c in cs]]
+    return {**t, 'music': {stage: chunks for stage, chunks in music.items() if chunks}, 'many': many, 'kind': chunk_kinds(listed, files)}
 
 
 def main():
