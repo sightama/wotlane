@@ -7033,11 +7033,11 @@ namespace
         return all;
     }
 
-    // waits (up to 3 s) until what the server wrote under `dir` contains `text`; returns it all
-    std::string waitForDiag(const fs::path &dir, const std::string &text)
+    // waits (up to `ms`) until what the server wrote under `dir` contains `text`; returns it all
+    std::string waitForDiag(const fs::path &dir, const std::string &text, int ms = 3000)
     {
         std::string all;
-        for (int i = 0; i < 300; ++i)
+        for (int i = 0; i < ms / 10; ++i)
         {
             all = readDiagDir(dir);
             if (all.find(text) != std::string::npos)
@@ -8805,6 +8805,8 @@ namespace
         // inputs wait behind the state's bytes on its one connection
         std::chrono::milliseconds answerStall{0};
         std::chrono::milliseconds firstFrameDelay{0};   // a page whose first fight frame takes this long to draw (software GL)
+        std::atomic<uint32_t> stallAt{MatchClient::kNoFrame};   // a game that stops for `stallForMs` after running this frame (a phone's hitch)
+        std::atomic<int> stallForMs{0};
         std::chrono::milliseconds loadDelay{0};         // a joiner that takes this long to load before it restores the state
         std::chrono::milliseconds takeoverDelay{0};     // and this long to draw its first frame of its own seat
         bool joiner = false;
@@ -8916,6 +8918,8 @@ namespace
                     ++frame;
                     if (frame == 1u)
                         pauseFor(firstFrameDelay);
+                    if (frame == stallAt + 1u)
+                        pauseFor(std::chrono::milliseconds(stallForMs.load()));
                     if (joiner && !tookOver && client.takeoverFrame() != MatchClient::kNoFrame && frame > client.takeoverFrame())
                     {
                         tookOver = true;
@@ -13093,6 +13097,215 @@ namespace
         CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
         CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
         CHECK(!ana->failed && !bia->failed);
+    }
+
+    // ---- A world fight with one human (the bots fill the rest): the clock waits for that player ----
+
+    // a world fight on the clock with no copy and Ana its only human (ServerConfig::loneStartMs, loneGoneMs)
+    ServerConfig loneConfig(const fs::path &dir)
+    {
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldStartWaitMs = 600;
+        return cfg;
+    }
+
+    // a phone on a slow line still loading the stage when the fight starts: with nobody else to hold up, the clock waits for its first
+    // fight frame past clockStartTimeoutMs, and the stage's frames start with it (nothing sealed ahead of it, nobody takes it out)
+    TEST(lone_member_slow_to_start_the_fight_is_waited_for)
+    {
+        const fs::path dir = tempDir("lonestart");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.clockStartWaitMs = 1000;
+        cfg.clockStartTimeoutMs = 3000;
+        cfg.loneStartMs = 20000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
+        WorldMember *ana = ms[0].get();
+        ana->firstFrameDelay = std::chrono::milliseconds(6000);
+        ana->play();
+        const std::string started = waitForDiag(dir / "diag", "event=clock_start", 15000);
+        CHECK(started.find("all=1") != std::string::npos);
+        const size_t at = started.find(" ms=");
+        CHECK(at != std::string::npos && std::atoi(started.c_str() + at + 4) >= 5000);
+        CHECK(waitFor([&] { return ana->frame > 60; }, 8000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockGraceMs / 4));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // a lone member whose game never runs its first fight frame is taken out at loneStartMs, with the message of today's limit
+    TEST(lone_member_whose_game_never_starts_is_taken_out_at_the_lone_limit)
+    {
+        CHECK(ServerConfig{}.loneStartMs == 120000 && ServerConfig{}.loneGoneMs == 60000);
+        const fs::path dir = tempDir("lonenever");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.clockStartWaitMs = 500;
+        cfg.clockStartTimeoutMs = 1000;
+        cfg.loneStartMs = 4000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
+        WorldMember *ana = ms[0].get();
+        ana->firstFrameDelay = std::chrono::milliseconds(60000);
+        const auto started = std::chrono::steady_clock::now();
+        ana->play();
+        CHECK(waitFor([&] { return ana->client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(cfg.loneStartMs - 1500));
+        CHECK(ana->client.message().find("did not start the fight") != std::string::npos);
+    }
+
+    // a lone member whose game runs at half the fight's rate (a phone at 15 frames a second in a 30 Hz fight) is not taken out: the
+    // clock seals no frame before its proposal, so it never falls behind, and the fight runs at its pace
+    TEST(lone_member_at_half_the_rate_is_waited_for)
+    {
+        const fs::path dir = tempDir("loneslow");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.clockGraceMs = 0;
+        cfg.clockBehindMs = 1000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
+        WorldMember *ana = ms[0].get();
+        ana->period = std::chrono::milliseconds(66);
+        ana->play();
+        CHECK(waitFor([&] { return ana->frame > 30; }, 8000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(4 * cfg.clockBehindMs));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+        CHECK(readDiagDir(dir / "diag").find("event=dropped") == std::string::npos);
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 10.0 && fps < 18.0);
+    }
+
+    // after a lone member's game stops for a while (longer than clockBehindMs) the fight goes on from then at its normal pace: the
+    // frames the clock held are not sealed in a burst, and the member stays in
+    TEST(lone_member_after_a_stall_goes_on_at_the_normal_pace)
+    {
+        const fs::path dir = tempDir("lonestall");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.clockGraceMs = 0;
+        cfg.clockBehindMs = 1000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
+        WorldMember *ana = ms[0].get();
+        ana->stallForMs = 2500;
+        ana->stallAt = 60;
+        ana->play();
+        CHECK(waitFor([&] { return ana->frame > 70; }, 12000));   // past the stall
+        const double fps = framesPerSecond(*ana, 1500);
+        CHECK(fps > 24.0 && fps < 36.0);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // a lone member whose game stops for good (a hidden tab, a frozen page) holds the fight loneGoneMs at most: then it is taken out
+    TEST(lone_member_whose_game_stops_is_taken_out_after_the_gone_limit)
+    {
+        const fs::path dir = tempDir("lonegone");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.clockGraceMs = 0;
+        cfg.clockBehindMs = 1000;
+        cfg.loneGoneMs = 4000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines);
+        WorldMember *ana = ms[0].get();
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        const auto halted = std::chrono::steady_clock::now();
+        ana->halt();
+        CHECK(waitFor([&] { return ana->client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(std::chrono::steady_clock::now() - halted >= std::chrono::milliseconds(cfg.loneGoneMs - 500));
+        CHECK(ana->client.message().find("your game stopped") != std::string::npos);
+        CHECK(readDiagDir(dir / "diag").find("reason=lone_gone") != std::string::npos);
+    }
+
+    // the fight's rotation counts from the clock's start when the lone member's first frame was late: its time to load is not taken
+    // from its fight
+    TEST(lone_member_slow_to_start_keeps_its_whole_fight)
+    {
+        const fs::path dir = tempDir("lonerotate");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.clockStartWaitMs = 500;
+        cfg.worldRotateMs = 6000;
+        cfg.worldVoteMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
+        WorldMember *ana = ms[0].get();
+        ana->firstFrameDelay = std::chrono::milliseconds(4000);
+        ana->play();
+        CHECK(waitFor([&] { return ana->frame > 1; }, 10000));   // its first frame drawn
+        const auto drawn = std::chrono::steady_clock::now();
+        CHECK(waitFor([&] { return ana->client.status() != MatchClient::Status::Running; }, 15000));
+        CHECK(std::chrono::steady_clock::now() - drawn >= std::chrono::milliseconds(cfg.worldRotateMs - 1000));
+    }
+
+    // a second human ends the lone state: from its arrival the clock keeps the fight's pace (no burst), the formerly lone member is
+    // judged by the normal rules after its grace, and with no copy to stream it the take-out waits copyChanceMs for one; the arrival
+    // asks for the copy at once (neither sends a press: only the arrival can have woken it)
+#ifndef _WIN32
+    TEST(lone_state_ends_when_a_second_human_arrives)
+    {
+        const fs::path dir = tempDir("loneends");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.clockGraceMs = 1000;
+        cfg.clockBehindMs = 1000;
+        cfg.copyChanceMs = 5000;
+        cfg.copyWake = writeWakeScript(dir).string();
+        cfg.copyWakeCooldownMs = 60000;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false);
+        WorldMember *ana = ms[0].get();
+        ana->period = std::chrono::milliseconds(66);
+        ana->idle = true;
+        ana->play();
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        CHECK(readLines(dir / "calls.log").empty());
+        LineSocket b;
+        const auto arrived = std::chrono::steady_clock::now();
+        auto bia = startJoiner(cfg, b, "Bia", 0, true, [](WorldMember &j) { j.idle = true; });
+        CHECK(waitFor([&] { return !readLines(dir / "calls.log").empty(); }, 4000));
+        CHECK(readLines(dir / "calls.log").at(0) == "start");
+        CHECK(waitFor([&] { return ana->client.status() == MatchClient::Status::Rejected; }, 20000));
+        CHECK(std::chrono::steady_clock::now() - arrived >= std::chrono::milliseconds(cfg.copyChanceMs - 500));
+        CHECK(ana->client.message().find("could not keep up") != std::string::npos);
+        CHECK(bia->client.status() == MatchClient::Status::Running && !bia->failed);
+    }
+#endif
+
+    // the lone state ends and comes back as joiners come and go, more than once in a fight: each time Ana is alone again the clock
+    // waits for her (a stall longer than clockBehindMs takes her out of nothing), and while she is not, a joiner plays at the pace
+    TEST(lone_state_comes_back_when_the_joiner_leaves_again_and_again)
+    {
+        const fs::path dir = tempDir("loneagain");
+        ServerConfig cfg = loneConfig(dir);
+        cfg.clockGraceMs = 0;
+        cfg.clockBehindMs = 1000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana"}, lines);
+        WorldMember *ana = ms[0].get();
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        for (const char *name : {"Bia", "Caio"})
+        {
+            LineSocket b;
+            auto j = startJoiner(cfg, b, name);
+            CHECK(waitFor([&] { return j->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+            const uint32_t t = j->client.takeoverFrame();
+            CHECK(waitFor([&] { return j->frame > t + 30; }, 10000));
+            j->halt();
+            j->client.stop();
+            CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+            // alone again: a stall of twice clockBehindMs takes her out of nothing
+            const uint32_t at = ana->frame;
+            ana->stallForMs = 2 * cfg.clockBehindMs;
+            ana->stallAt = at + 5;
+            CHECK(waitFor([&] { return ana->frame > at + 30; }, 10000));
+            CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+        }
+        CHECK(readDiagDir(dir / "diag").find("event=dropped player=Ana") == std::string::npos);
     }
 
     // ---- The server clock in a private lobby (ServerConfig::privateClock, #525) ----

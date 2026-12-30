@@ -214,6 +214,13 @@ namespace wotm_net
         // both the frames moving and its own first frame
         bool serverClock = false;
         int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
+        // a world fight on the clock with one human seat and nobody watching (the server's copy is nobody) holds up nobody, so the clock
+        // waits for that member (Server::loneSeat): its first fight frame up to loneStartMs after the start (a phone on a slow line loads
+        // the stage that long; the rotation's end moves by that wait), then no frame is sealed before its proposal, so it never falls
+        // behind and the fight runs at its pace; a game that stops for good (nothing proposed for loneGoneMs) is taken out. A second
+        // human ends it: the frames keep the fight's pace from then, the formerly lone member is judged after its grace, the copy is
+        // asked for at once, and a member behind with no copy to stream it is taken out no sooner than copyChanceMs after the arrival
+        int loneStartMs = 120000, loneGoneMs = 60000, copyChanceMs = 40000;
         // --private-clock: with serverClock, a private lobby's match runs on the clock too (its members all at proto::kWireClock), so one
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
         bool privateClock = false;

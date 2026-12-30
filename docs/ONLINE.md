@@ -870,6 +870,17 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   first frame is taken out `clockStartTimeoutMs`, 20 s, after the start ("your game did not start the fight in time",
   `event=dropped reason=no_first_frame`). From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
+- **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching; the server's copy is
+  nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for up to `loneStartMs`, 120 s, after
+  the start (a phone on a slow line loads the stage that long), and the fight's rotation ends that much later. No frame is sealed before
+  the member's proposal for it: it never falls behind, the fight runs at its pace, and after a stall the frames go on at the fight's
+  pace from then (the deadlines move by the wait, so nothing comes in a burst). Nobody is taken out for being behind; a game that sends
+  nothing for `loneGoneMs`, 60 s (a hidden tab, a frozen page), is ("your game stopped", `event=dropped reason=lone_gone`). A second
+  human (a joiner's seat, a watcher) ends it: the frames keep the fight's pace from then, the formerly lone member gets its grace from
+  then and is judged as every member is, the copy VM is asked for at once (`copyWanted`), and a member behind with no copy to stream
+  it is taken out no sooner than `copyChanceMs`, 40 s, after the arrival (a wake takes 17 to 19 s). A member still loading then gets
+  `clockStartTimeoutMs` from the arrival. When the joiner leaves, the clock waits for the member again; both ways, as often as it
+  happens.
 - **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its
   delay. At a frame's seal each seat gets: its proposal for that frame if it came in time; the proposals that came late (for frames
   already sealed) merged into this one (a button pressed in any is pressed, the mouse motion summed, the sticks of the newest); with
