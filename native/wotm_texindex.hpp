@@ -78,28 +78,36 @@ public:
         return mods::textureName(file, stem, rtx, id);
     }
 
+    // "<mod>/<path in the mod>" that receive takes: inside an enabled mod folder (no '_' or '.' first), no "." or ".." part, a
+    // texture by mods::isTextureFile
+    static bool receivable(const std::string &rel) {
+        const size_t slash = rel.find('/');
+        if (rel.empty() || rel[0] == '/' || slash == std::string::npos || slash == 0 || rel[0] == '_' || rel[0] == '.') return false;
+        for (const std::filesystem::path &part : std::filesystem::path(rel))
+            if (part == ".." || part == ".") return false;
+        return mods::isTextureFile(rel.substr(slash + 1));
+    }
+
     // A PNG texture the page hands over after the game started (the browser's built-in mods: web/builtin_mods.js leaves them for
-    // after an online fight's first frame). `rel`: "<mod>/<path in the mod>" inside `modsDir`, a texture by mods::isTextureFile.
-    // Writes the bytes there unless the file already holds as many, and keeps the texture for applyLate. false: refused (not a
-    // texture, a path out of the folder, or the write failed); nothing is written then.
+    // after an online fight's first frame). `rel` (receivable) is inside `modsDir`. Writes the bytes there unless the file already
+    // holds as many, and keeps the texture for applyLate. false: refused (nothing written) or the write failed.
     bool receive(const std::filesystem::path &modsDir, const std::string &rel, const uint8_t *data, size_t len) {
         namespace fs = std::filesystem;
+        if (!receivable(rel)) return false;
         const size_t slash = rel.find('/');
-        if (rel.empty() || rel[0] == '/' || slash == std::string::npos || slash == 0) return false;
-        const std::string mod = rel.substr(0, slash), inMod = rel.substr(slash + 1);
-        for (const fs::path &part : fs::path(rel))
-            if (part == ".." || part == ".") return false;
-        if (mod[0] == '_' || mod[0] == '.' || !mods::isTextureFile(inMod)) return false;
         const fs::path host = modsDir / fs::path(rel);
         std::error_code ec;
         if (fs::file_size(host, ec) != len || ec) {
             fs::create_directories(host.parent_path(), ec);
             std::ofstream out(host, std::ios::binary | std::ios::trunc);
             out.write(reinterpret_cast<const char *>(data), std::streamsize(len));
-            if (!out) return false;
+            if (!out) {
+                std::fprintf(stderr, "[mods] %s: could not write the texture\n", rel.c_str());
+                return false;
+            }
         }
         std::lock_guard<std::mutex> lk(m_m);
-        m_late.push_back({host.string(), mod, inMod});
+        m_late.push_back({host.string(), rel.substr(0, slash), rel.substr(slash + 1)});
         return true;
     }
 

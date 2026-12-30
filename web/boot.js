@@ -282,7 +282,9 @@
       const r = await fetch('mods/manifest.json', { cache: 'no-store' });
       if (!r.ok) return null;
       const manifest = await r.json();
-      return { manifest, bytes: await wotmDownloadBuiltinMods(await navigator.storage.getDirectory(), manifest, modBytes) };
+      // the textures stay out: an online match takes them after its first frame, a game alone at its start (syncMods)
+      const bytes = await wotmDownloadBuiltinMods(await navigator.storage.getDirectory(), manifest, modBytes, { defer: true });
+      return { manifest, bytes };
     } catch (e) {
       out('[mods] built-in mods not downloaded ahead: ' + e.message);
       return null;
@@ -347,6 +349,7 @@
         finishLoading();
         if (match) window.wotmMatchPrefetch.warmer.stop();
         clearInterval(loaded);
+        deliverTextures();
       }, 200);
     }
     document.addEventListener('visibilitychange', tellHidden);
@@ -368,7 +371,7 @@
       warmed = bigWarm.warm();
     } else bigWarm.cancel();   // the list's early warm of the 128 MB build, for a match that does not need it (and its module)
     let warm = noCopy;
-    const ready = [syncMods(), savesFree.then(discFiles), discWarm, warmed.then((w) => { warm = w; })];
+    const ready = [syncMods(isOnline), savesFree.then(discFiles), discWarm, warmed.then((w) => { warm = w; })];
     if (!isOnline) ready.push(displayRate);
     Promise.all(ready).finally(() => {
       // this build's prefetch has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module,
@@ -419,8 +422,10 @@
 
   // mirrors the built-in mods served with the page into the browser's mods folder (web/builtin_mods.js); a failure is logged and
   // the game starts anyway (with whatever mods are there). Their files come down while the visitor is on the front panel
-  // (builtinMods, started with the page): at the game's start only the copy is left
-  async function syncMods() {
+  // (builtinMods, started with the page): at the game's start only the copy is left. An online match (`defer`) starts without the
+  // PNG textures, which only change the picture: deliverTextures hands them to the game once the fight is on screen
+  let modsManifest = null;
+  async function syncMods(defer) {
     try {
       let got = await builtinMods;
       if (!got) {   // the early download failed: the manifest again, and the files as the copy needs them
@@ -428,11 +433,32 @@
         if (!r.ok) return;
         got = { manifest: await r.json(), bytes: new Map() };
       }
+      modsManifest = got.manifest;
       const copied = await wotmSyncBuiltinMods(await navigator.storage.getDirectory(), got.manifest,
-        async (path) => got.bytes.get(path) ?? modBytes(path));
+        async (path) => got.bytes.get(path) ?? modBytes(path), { defer });
       if (copied) out(`[mods] built-in mods updated (${copied} files)`);
     } catch (e) {
       out('[mods] built-in mods not updated: ' + e.message);
+    }
+  }
+  // the built-in mods' textures an online match started without, fetched now and written by the game itself (native/wotm_webfs.cpp
+  // wotm_web_mod_file_begin): drawn from the next stage on. One that fails is fetched again on the next visit
+  async function deliverTextures() {
+    const m = window.Module;
+    if (!modsManifest || !m?._wotm_web_mod_file_begin) return;
+    const give = (path, bytes) => {
+      const name = new TextEncoder().encode(path);
+      const at = m._wotm_web_mod_file_begin(name.length, bytes.length);
+      const heap = new Uint8Array(m.HEAPF32.buffer);   // the exported view of the game's memory, as it is after the buffer grew it
+      heap.set(name, at);
+      heap.set(bytes, at + name.length);
+      return m._wotm_web_mod_file_end() === 1;
+    };
+    try {
+      const took = await wotmDeliverTextures(await navigator.storage.getDirectory(), modsManifest, modBytes, give);
+      if (took) out(`[mods] ${took} built-in texture(s) arrived, shown from the next stage`);
+    } catch (e) {
+      out('[mods] built-in textures not delivered: ' + e.message);
     }
   }
   // a test link with a direct match skips the front panel

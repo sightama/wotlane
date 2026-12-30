@@ -94,3 +94,60 @@ test('the files can be downloaded before the game starts, and the copy then writ
   assert.equal((await downloadBuiltinMods(root, manifest('h1', FILES), fetchBytes)).size, 0);
   assert.equal(fetched.length, 2);
 });
+
+// PNG textures (named like native/wotm_mods.hpp isTextureFile accepts) only change the picture: an online match leaves them for after
+// the fight's first frame, then hands them to the game, which writes them and draws them from the next level on
+const TEX = {
+  ...FILES,
+  'recompiled_logo/SHELL/shell_t0140.png': 'L0',
+  'recompiled_logo/SHELL/SHELL_RTX_T0012.PNG': 'L1',
+};
+
+test('a texture is a PNG named <file>_t<number> outside the folders the game reads another way, as native decides', async () => {
+  const { isTextureFile } = createRequire(import.meta.url)('./builtin_mods.js');
+  for (const p of ['A/SHELL/shell_t0140.png', 'A/SHELL/SHELL_RTX_T0012.PNG', 'A/MON/lizard0_t0004_sempaleta.png', 'A/top_t7.png',
+    'A/x_t000001.png', 'A/_rtx_t0001.png'])
+    assert.equal(isTextureFile(p), true, p);
+  for (const p of ['A/goliathprime.png', 'A/SHELL/shell_t0140.txt', 'A/SHELL/shell_t.png', 'A/monsters/goliath/x_t0001.png',
+    'A/skins/green/t0004.png', 'A/stages/park/x_t0001.png', 'A/levels/x_t0001.png', 'A/PROPS/TREE/x_t0001.png', 'A/_t0001.png',
+    'A/x_t1234567.png', 'A/x_t12a.png', 'A/é_t0001.png', 'A/t0001.png', 'shell_t0140.png'])
+    assert.equal(isTextureFile(p), false, p);
+});
+
+test('an online match downloads and copies no texture before the fight; they are listed as missing', async () => {
+  const root = new Dir();
+  const { fetched, fetchBytes } = server(TEX);
+  const bytes = await downloadBuiltinMods(root, manifest('h1', TEX), fetchBytes, { defer: true });
+  assert.deepEqual([...bytes.keys()].sort(), Object.keys(FILES).sort());
+  assert.equal(await syncBuiltinMods(root, manifest('h1', TEX), async (p) => bytes.get(p) ?? fetchBytes(p), { defer: true }), 2);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+  assert.deepEqual(fetched.sort(), Object.keys(FILES).sort());
+  const { missingTextures } = createRequire(import.meta.url)('./builtin_mods.js');
+  assert.deepEqual((await missingTextures(root, manifest('h1', TEX))).sort(),
+    ['recompiled_logo/SHELL/SHELL_RTX_T0012.PNG', 'recompiled_logo/SHELL/shell_t0140.png']);
+});
+
+test('a texture missing from mods/ is copied at the next start without deferral, even with the same built-in mods', async () => {
+  const root = new Dir();
+  await syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true });
+  const again = server(TEX);
+  assert.deepEqual([...(await downloadBuiltinMods(root, manifest('h1', TEX), again.fetchBytes)).keys()].sort(),
+    ['recompiled_logo/SHELL/SHELL_RTX_T0012.PNG', 'recompiled_logo/SHELL/shell_t0140.png']);
+  assert.equal(await syncBuiltinMods(root, manifest('h1', TEX), again.fetchBytes), 2);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), TEX);
+  const { missingTextures } = createRequire(import.meta.url)('./builtin_mods.js');
+  assert.deepEqual(await missingTextures(root, manifest('h1', TEX)), []);
+  assert.equal(await syncBuiltinMods(root, manifest('h1', TEX), again.fetchBytes), 0);
+});
+
+test('the missing textures are handed to the game one by one; a refused one is counted out and tried again next visit', async () => {
+  const root = new Dir();
+  await syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true });
+  const { deliverTextures } = createRequire(import.meta.url)('./builtin_mods.js');
+  const given = [];
+  const give = (path, bytes) => { given.push([path, new TextDecoder().decode(bytes)]); return !path.includes('RTX'); };
+  assert.equal(await deliverTextures(root, manifest('h1', TEX), server(TEX).fetchBytes, give), 1);
+  assert.deepEqual(given.sort(), [['recompiled_logo/SHELL/SHELL_RTX_T0012.PNG', 'L1'], ['recompiled_logo/SHELL/shell_t0140.png', 'L0']]);
+  // the game writes what it took into the same folder (the page never does): nothing written here, so both are still missing
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+});

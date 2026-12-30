@@ -110,6 +110,9 @@ python tools/modkit.py revert my_mod MON/lizard0_t0004.png   # returns a work fo
   screen quads (bar portraits, font) scale the region by the ratio between the PNG and the original texture. Keep the
   original's aspect ratio (`check` warns).
 - It works in any folder of the mod (the file name is enough) and for every palette that uses the texture.
+- Such a PNG (outside `skins/`, `monsters/`, `stages/`, `levels/` and `props/`, which the game reads another way) never reaches the
+  simulation: it is left out of the mods digest and takes no fake disc sectors, so players with different texture mods can play online
+  together (`docs/ONLINE.md`).
 - Alpha: the PNG uses the same scale as the original texture, the way the export writes it. Most of the game's textures go from 0 to 0xFF
   (double the GS's opaque 0x80); in those the PNG's alpha is taken raw, 255 = 0xFF, and the log says "raw alpha, 255 = 0xFF". In the ones that
   stop at 0x80, 255 = 0x80 (the rest / 2). In practice: 255 is the opaque the game uses, and the export and `pack --inject` round-trip without losing anything.

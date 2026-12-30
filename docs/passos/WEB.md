@@ -172,7 +172,10 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   changed and removed files in the background (`native/wotm_websave.cpp`).
 - **Mods:** before the game starts, `web/builtin_mods.js` mirrors the dist's `mods/` into `<OPFS root>/mods/<mod>/`, as
   `tools/sync_mods.sh` does natively; other folders (the player's creations, `web/creations.js`) are left alone. With the same files the
-  mods digest equals a native install's.
+  mods digest equals a native install's. An online match starts without the PNG textures (`isTextureFile`, the same rule as
+  `native/wotm_mods.hpp`), which are not in the digest: once the fight is on screen the page fetches the ones missing from `mods/` and
+  hands them to the game (`wotm_web_mod_file_begin`/`_end`, `native/wotm_webfs.cpp`), which writes them there on a thread of its own and
+  draws them from the next stage on. A game alone copies them at its start, as the title draws the logo.
 - **Frames:** each presented frame awaits one `requestAnimationFrame` through JSPI. The game itself runs on its own thread and does not
   wait for presentation, so it keeps its 60 frames per second in a hidden tab.
 - **Present phase:** each animation frame draws the newest captured game frame, so a capture that lands just before one is shown at once

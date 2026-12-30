@@ -5,6 +5,7 @@
 #include "wotm_discchunks.hpp"
 #include "wotm_latency.hpp"
 #include "wotm_framephase.hpp"
+#include "wotm_texindex.hpp"
 
 #include <emscripten.h>
 #include <emscripten/wasmfs.h>
@@ -15,7 +16,9 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace
 {
@@ -28,6 +31,8 @@ namespace
     std::atomic<double> g_inputAt{0};   // the earliest button or key down not taken yet (wotm_web_input_at, 0: none)
     wotm::latency::Window g_latency;    // the window the page took last (wotm_web_latency_take); main thread only
     wotm::framephase::Display g_display;   // main thread only (the present)
+    std::vector<uint8_t> g_modFile;   // wotm_web_mod_file_begin/_end: the path, then the PNG (main thread only)
+    size_t g_modPathLen = 0;
     std::atomic<double> g_rafLastMs{0}, g_rafPeriodMs{0};   // g_display's, for any thread
     std::mutex g_stallMu;
     std::string g_stallText;
@@ -156,6 +161,31 @@ extern "C"
         std::lock_guard<std::mutex> lk(g_stallMu);
         copy = g_stallText;
         return copy.c_str();
+    }
+    // a built-in mod's PNG texture the page fetched after an online fight's first frame (web/builtin_mods.js deliverTextures): the
+    // page asks for a buffer of `pathLen` + `dataLen` bytes, writes the UTF-8 path "<mod>/<path in the mod>" then the PNG into it, and
+    // calls wotm_web_mod_file_end. 1: taken (written into the mods folder by a thread of its own, never the page's or the game's, and
+    // drawn from the next level on: texmods::Index::receive); 0: refused
+    EMSCRIPTEN_KEEPALIVE uint8_t *wotm_web_mod_file_begin(int pathLen, int dataLen)
+    {
+        g_modPathLen = pathLen > 0 ? size_t(pathLen) : 0;
+        g_modFile.assign(g_modPathLen + (dataLen > 0 ? size_t(dataLen) : 0), 0);
+        return g_modFile.data();
+    }
+    EMSCRIPTEN_KEEPALIVE int wotm_web_mod_file_end()
+    {
+        const std::string rel(reinterpret_cast<const char *>(g_modFile.data()), g_modPathLen);
+        const std::filesystem::path dir = wotm::mods::Registry::get().dir();
+        if (dir.empty() || !wotm::texmods::Index::receivable(rel))
+        {
+            std::fprintf(stderr, "[mods] texture from the page refused: %s\n", rel.c_str());
+            return 0;
+        }
+        std::thread([dir, rel, bytes = std::vector<uint8_t>(g_modFile.begin() + g_modPathLen, g_modFile.end())] {
+            wotm::texmods::Index::get().receive(dir, rel, bytes.data(), bytes.size());
+        }).detach();
+        g_modFile.clear();
+        return 1;
     }
 }
 
