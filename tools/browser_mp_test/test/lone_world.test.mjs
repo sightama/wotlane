@@ -63,3 +63,11 @@ test('serverEvents notes a seat that went before its game connected', () => {
   assert.equal(serverEvents('[server] lobby WRLD: Lone left the match (neutral from frame 0)').leftUnconnected, true);
   assert.equal(serverEvents('[server] lobby 0: Lone reached the match (player 1)\n[server] lobby WRLD: Lone left the match (neutral from frame 0)').leftUnconnected, false);
 });
+
+test('armPassed self-rejoin: the seat went before the game connected, the page said why, and it reached a fight by itself', () => {
+  const said = ['06:58:10 The game took too long to load, so the server let your seat go. It is loaded now: joining the world again.'];
+  assert.equal(armPassed({ expect: 'self-rejoin', reasons: [], rotations: 0, inFight: true, reached: 1, leftUnconnected: true, notes: said }), true);
+  assert.equal(armPassed({ expect: 'self-rejoin', reasons: [], rotations: 0, inFight: false, reached: 0, leftUnconnected: true, notes: said }), false);
+  assert.equal(armPassed({ expect: 'self-rejoin', reasons: [], rotations: 0, inFight: true, reached: 1, leftUnconnected: true, notes: [] }), false);
+  assert.equal(armPassed({ expect: 'self-rejoin', reasons: [], rotations: 0, inFight: true, reached: 1, leftUnconnected: false, notes: said }), false);
+});

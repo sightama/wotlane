@@ -21,6 +21,8 @@ const USAGE = `usage: node tools/browser_mp_test/lone_world.mjs --site <web_dist
                       for no_first_frame and for behind_clock (the server before the lone-player rule); with --cold, join-out: pass
                       when its seat went before its game connected, join-in: pass when its game reached the fight
   --cold              no warm visit: a first time visitor with an empty profile, throttled from the first byte
+  --hands-off         never click the join button for the page (it must join again by itself); with --cold, --expect self-rejoin:
+                      pass when its seat went before its game connected, it said why and reached a fight by itself
   --rtt 245           the page's round trip to the server, ms (a lag proxy link)
   --http-mbps 1.4     the page's downloads (the disc read over the network) at most this many megabits/s, on the test visit (the warm one is not held back)
   --spin 0            WOTM_FRAMESPIN=<ms> for the page's game: a slower device (0: none)
@@ -32,7 +34,7 @@ the arm passed (--expect).`;
 
 function parseArgs(argv) {
   const o = { site: '', data: '', server: join(REPO, 'native/net/build/wotm_server'), secs: 240, rotate: 180, rtt: 245, httpMbps: 1.4, spin: 0,
-    stages: '11,4', warmStages: '1,2', expect: 'stay', cold: false, browser: 'chromium', out: join(REPO, 'runtime/lone_world', new Date().toISOString().replace(/[:.]/g, '-')) };
+    stages: '11,4', warmStages: '1,2', expect: 'stay', cold: false, handsOff: false, browser: 'chromium', out: join(REPO, 'runtime/lone_world', new Date().toISOString().replace(/[:.]/g, '-')) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], v = () => { if (i + 1 >= argv.length) { console.error(`${a} needs a value\n${USAGE}`); process.exit(2); } return argv[++i]; };
     if (a === '--site') o.site = v();
@@ -47,6 +49,7 @@ function parseArgs(argv) {
     else if (a === '--warm-stages') o.warmStages = v();
     else if (a === '--expect') o.expect = v();
     else if (a === '--cold') o.cold = true;
+    else if (a === '--hands-off') o.handsOff = true;
     else if (a === '--browser') o.browser = v();
     else if (a === '--out') o.out = v();
     else if (a === '-h' || a === '--help') { console.log(USAGE); process.exit(0); }
@@ -54,8 +57,9 @@ function parseArgs(argv) {
   }
   if (!o.site || !o.data) { console.error(USAGE); process.exit(2); }
   if (!['chromium', 'chromium-gpu'].includes(o.browser)) { console.error('--browser: chromium or chromium-gpu'); process.exit(2); }
-  if (!['stay', 'out', 'join-out', 'join-in'].includes(o.expect)) { console.error('--expect: stay, out, join-out or join-in'); process.exit(2); }
-  if (o.expect.startsWith('join-') !== o.cold) { console.error('--expect join-out and join-in go with --cold, stay and out without it'); process.exit(2); }
+  if (!['stay', 'out', 'join-out', 'join-in', 'self-rejoin'].includes(o.expect)) { console.error('--expect: stay, out, join-out, join-in or self-rejoin'); process.exit(2); }
+  if (['join-out', 'join-in', 'self-rejoin'].includes(o.expect) !== o.cold) { console.error('--expect join-out, join-in and self-rejoin go with --cold, stay and out without it'); process.exit(2); }
+  if ((o.expect === 'self-rejoin') !== o.handsOff) { console.error('--expect self-rejoin goes with --hands-off'); process.exit(2); }
   if (o.warmStages.split(',').some((s) => o.stages.split(',').includes(s))) { console.error('--warm-stages must share no city with --stages'); process.exit(2); }
   return o;
 }
@@ -83,8 +87,10 @@ export function droppedReasons(diagText) {
 }
 
 // the arm's verdict: the old server must take the page out both ways; the new one must keep it in, across a city change, to the end;
-// a first time visitor (--cold): the old server lets its seat go while it downloads (join-out), the new one lets it in (join-in)
-export function armPassed({ expect, reasons, rotations, inFight, reached = 0, leftUnconnected = false }) {
+// a first time visitor (--cold): the old server lets its seat go while it downloads (join-out), the new one lets it in (join-in);
+// with --hands-off, self-rejoin: its seat went, the page said why and joined a fight again by itself (web/world.js seatLetGo)
+export function armPassed({ expect, reasons, rotations, inFight, reached = 0, leftUnconnected = false, notes = [] }) {
+  if (expect === 'self-rejoin') return leftUnconnected && reached > 0 && notes.some((n) => /took too long to load/.test(n));
   if (expect === 'join-out') return leftUnconnected && reached === 0;
   if (expect === 'join-in') return reached > 0;
   if (expect === 'out') return reasons.includes('no_first_frame') && reasons.includes('behind_clock');
@@ -181,12 +187,12 @@ async function main() {
       }).catch(() => '(page reloading)');
       if (seen && seen !== last) { notes.push(`${new Date().toISOString().slice(11, 19)} ${seen}`); last = seen; }
       // a player who was sent back to the front page joins again
-      if (await p.page.locator('#joinWorld:not([hidden])').isVisible().catch(() => false)) {
+      if (!o.handsOff && await p.page.locator('#joinWorld:not([hidden])').isVisible().catch(() => false)) {
         await p.page.click('#joinWorld').catch(() => {});
         notes.push(`${new Date().toISOString().slice(11, 19)} (joined again)`);
         ++rejoins;
       }
-      await sleep(2000);
+      await sleep(o.handsOff ? 500 : 2000);   // the line before a rejoin shows for about 1.2 s
     }
     const ev = serverEvents(target.serverLog());
     const diagText = readdirSync(diagDir, { recursive: true }).map(String).filter((f) => f.endsWith('.log')).map((f) => readFileSync(join(diagDir, f), 'utf8')).join('\n');
@@ -204,7 +210,7 @@ async function main() {
     console.log(`take-out reasons: ${reasons.join(', ') || '-'}; rejoins ${rejoins}; disc chunks cached: warm ${warmChunks}, test start ${testStartChunks}, end ${endChunks}`);
     for (const n of notes) console.log(`page: ${n}`);
     console.log(`results: ${o.out}`);
-    const passed = armPassed({ expect: o.expect, reasons, rotations: ev.rotations, inFight, reached: ev.reached, leftUnconnected: ev.leftUnconnected });
+    const passed = armPassed({ expect: o.expect, reasons, rotations: ev.rotations, inFight, reached: ev.reached, leftUnconnected: ev.leftUnconnected, notes });
     console.log(`arm ${o.expect}: ${passed ? 'passed' : 'FAILED'}`);
     code = passed ? 0 : 1;
   } finally {
