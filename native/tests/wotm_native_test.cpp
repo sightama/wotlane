@@ -2667,22 +2667,25 @@ namespace
             return runs;
         }
     };
-    // A reader of `music` at LSN `at` (each run of more than one sector taking `runMs`, logged) and a short stream at `at` + 1 (logged in
-    // `voice`)
+    // A reader of `music` from LSN `at` (each run of more than one sector taking `runMs`, logged) and of a short stream from `at` + kVoiceAt
+    // (logged in `voice`). The loader reads a stream's run k at its LSN plus the run's first sector
+    constexpr uint32_t kVoiceAt = 4000;
     wotm::snd::Engine::Reader timedReader(uint32_t at, const std::vector<uint8_t> &music, const std::vector<uint8_t> &small, int runMs, RunLog &log, RunLog &voice)
     {
         return [at, &music, &small, runMs, &log, &voice](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            const std::vector<uint8_t> &f = lsn == at ? music : small;
-            if ((lsn != at && lsn != at + 1) || sectors * 2048u > f.size())
+            const bool isMusic = lsn >= at && lsn < at + kVoiceAt;
+            const std::vector<uint8_t> &f = isMusic ? music : small;
+            const uint32_t from = lsn - (isMusic ? at : at + kVoiceAt);
+            if (lsn < at || (!isMusic && lsn < at + kVoiceAt) || (uint64_t(from) + sectors) * 2048u > f.size())
                 return false;
             LoadRun r{std::chrono::steady_clock::now(), {}, sectors};
-            if (lsn == at && sectors > 1)
+            if (isMusic && sectors > 1)
                 std::this_thread::sleep_for(std::chrono::milliseconds(runMs));
-            std::memcpy(dst, f.data(), sectors * 2048u);
+            std::memcpy(dst, f.data() + size_t(from) * 2048u, sectors * 2048u);
             r.to = std::chrono::steady_clock::now();
             if (sectors > 1)
             {
-                RunLog &to = lsn == at ? log : voice;
+                RunLog &to = isMusic ? log : voice;
                 std::lock_guard<std::mutex> g(to.m);
                 to.runs.push_back(r);
             }
@@ -2713,7 +2716,7 @@ namespace
         CHECK(e.playStream(780, 0x400, 0, 1) != 0);
         CHECK(e.holdMusic(false) == 1);
         std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the first run takes 150 ms: this is its pause
-        CHECK(e.playStream(781, 0x400, 0, 1) != 0);
+        CHECK(e.playStream(780 + kVoiceAt, 0x400, 0, 1) != 0);
         settleStreams(e, 3000);
         CHECK(e.streamsLoaded());
         const auto runs = log.snapshot(), voiceRuns = voice.snapshot();
@@ -2779,14 +2782,14 @@ namespace
         rb::Snapshot before;
         st.save(before, 0);
         CHECK(e.playStream(810, 0x400, 0, 1) != 0);
-        e.advanceFrame(5);
+        e.advanceFrame(5, false);   // unheard: nothing queued for the next tests to mix
         rb::Snapshot playing;
         st.save(playing, 0);
         CHECK(st.load(before));    // a rollback to before it started: the game starts it again
         CHECK(e.playStream(810, 0x400, 0, 1) != 0);
         CHECK(st.load(playing));   // a restored state naming it
         CHECK(st.load(playing));
-        e.advanceFrame(5);
+        e.advanceFrame(5, false);
         CHECK(log.snapshot().empty());
         CHECK(e.holdMusic(false) == 1);
         settleStreams(e, 3000);
