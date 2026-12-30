@@ -38,8 +38,28 @@ One visitor (G-2, visitor 1, fight frame at 28.2 s); the other five differ by un
 The line is busy for 26.3 s of the 28.2 s. At 1.4 Mbit/s the same 31.3 MiB take 187 s (3.1 minutes) of line time.
 
 The 11 minutes reported for a first visit at 1.4 Mbit/s do not follow from these bytes: 11 minutes at 1.4 Mbit/s is about 110 MiB.
-These traces cannot say where the rest comes from (a visit to the title first, the whole-game prefetch sharing the line in the lobby,
-or round trips that a slow line makes longer). That needs a trace at 1.4 Mbit/s, which needs the Mac.
+
+## On a slow line: 1.4 Mbit/s
+
+Five join_probe first visits at 1.4 Mbit/s with a 244 ms round trip on all traffic: an empty profile, a cold world, release A's
+server (a800bc9f), the 8-player fight on stage 9 (monsters 1 to 9 without 6). Release A's page (a800bc9f) and the live page
+(bd4f588f) on Chromium with the GPU, and both pages again on software GL with `WOTM_FRAMESPIN=60` as a slow device.
+
+| Visit | Page | First fight frame | MiB on the line by then | Ran under macOS Game Mode |
+|---|---|---|---|---|
+| relA-1 | release A, GPU | 187.6 s (3.1 min) | 29.0 | no |
+| live-1 | live, GPU | 193.9 s (3.2 min) | 29.0 | partly |
+| relA-2 | release A, GPU | 204.9 s (3.4 min) | 30.5 | yes |
+| relA-sw1 | release A, software, spin 60 | 212.4 s (3.5 min) | 29.3 | yes |
+| live-sw2 | live, software, spin 60 | 224.3 s (3.7 min) | 29.2 | yes |
+
+Every visit downloads 29.0 to 30.5 MiB before its first fight frame, nothing twice, and no prefetch before the frame; the time is what
+those bytes take at 1.4 Mbit/s (29 MiB is 174 s of line time). None comes near 11 minutes, so the report's extra time comes from
+something these visits do not do (a visit to the title first, the whole-game prefetch sharing the line in the lobby, another match).
+
+macOS Game Mode was on from 13:15 that day (a game was open on the Mac): it lowers other programs' priority and stretches their
+timers (a 33 ms sleep takes about 41 ms). relA-1 (13:08 to 13:11) ran before it, live-1 (13:13 to 13:16) partly under it, and the
+other three fully under it. For those, only the byte counts and the request lists hold, not the times.
 
 ## The three largest pieces not needed before the frame
 
@@ -64,6 +84,22 @@ keys and stores its cache by 1 MiB chunks (its `chunkBytes` default, which the p
 files get a new data folder, so every returning visitor downloads its cached disc again once. 256 KiB means four times the files
 (about 4800 for `game.iso`) and about four times the requests before the frame, each with its round trip; Brotli also packs a
 smaller block a little worse. The saving assumes even compression inside a chunk; the real figure needs the new files built.
+
+On the slow line (the visits above, a different match from G's) the page fetches 35 disc chunks, 20.37 MiB, before the frame, and a
+game worker one more, music header chunk 713 (0.76 MiB, of which the game reads one sector). The same count, with that chunk in:
+
+| Chunk size | Fewer MiB before the frame | By part | Requests before the frame | At 1.4 Mbit/s |
+|---|---|---|---|---|
+| 1 MiB (today) | | | 36 | |
+| 512 KiB | 3.25 | boot 1.18, stage 0.78, monsters 0.52, banks 0.39, music header 0.38 | 61 | 19 s |
+| 256 KiB | 4.76 | boot 1.40, stage 0.92, monsters 0.90, banks 0.77, music header 0.57, other 0.19 | 107 | 29 s |
+| 128 KiB | 5.42 | boot 1.60, stage 0.99, banks 0.96, monsters 0.90, music header 0.67, other 0.29 | 203 | 32 s |
+
+At 256 KiB the 71 more requests cost up to 17 s at a 244 ms round trip if they ran one after another (the prefetches run several at
+once on a full line and hide most of it), so the gain is 11 to 28 s on a first fight frame at about 190 s.
+
+Decision: the chunks stay at 1 MiB, with no prototype. A gain of 11 to 28 s of about 190 does not pay for every returning visitor
+downloading the disc again once and three times the requests.
 
 ### 2. The shell PNGs: 1.77 MiB
 
