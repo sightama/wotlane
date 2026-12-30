@@ -17,8 +17,9 @@ function sha256Hex(subtle, bytes) { return discChunks.sha256Hex(subtle, bytes); 
 // from the cache when every chunk in it is there and matches its hash, else from the network, whose chunks are then stored. Anything
 // the cache can't do (no Cache API, storage nearly full, a failing call) leaves the network's answer as it is. `onRead()` hears each
 // range GET of a disc file as it starts and again as it ends, except a background prefetch's: the game is waiting on it
-// (game_prefetch.js yields to it, and a slow read is no quiet disc).
-function cachingFetch(baseFetch, { caches, subtle, estimate, chunkBytes = 1 << 20, onBytes = null, onRead = null, fullAt = 0.9 } = {}) {
+// (game_prefetch.js yields to it, and a slow read is no quiet disc). `onStored(bytes)` hears each chunk kept; `onRefused(bytes, free)` hears
+// network bytes left out of the cache, with `free` the bytes left under the `fullAt` share of the quota when that was the reason.
+function cachingFetch(baseFetch, { caches, subtle, estimate, chunkBytes = 1 << 20, onBytes = null, onRead = null, onStored = null, onRefused = null, fullAt = 0.9 } = {}) {
   const versions = new Map();   // file -> { etag, size }
 
   async function fromCache(cache, file, first, last) {
@@ -36,13 +37,22 @@ function cachingFetch(baseFetch, { caches, subtle, estimate, chunkBytes = 1 << 2
   async function store(cache, file, first, bytes, start, size) {
     if (estimate) {
       const { usage = 0, quota = 0 } = await estimate();
-      if (!quota || usage + bytes.length > quota * fullAt) return;
+      if (!quota || usage + bytes.length > quota * fullAt) {
+        onRefused?.(bytes.length, Math.max(0, quota * fullAt - usage));
+        return;
+      }
     }
     for (let at = 0, i = first; at < bytes.length; at += chunkBytes, i++) {
       const chunk = bytes.slice(at, at + chunkBytes);
       if (chunk.length < chunkBytes && start + at + chunk.length !== size) break;   // a short chunk only at the file's end
       const headers = { 'x-wotm-sha256': await sha256Hex(subtle, chunk), 'content-length': String(chunk.length) };
-      await cache.put(chunkKey(file, i), new Response(chunk, { status: 200, headers }));
+      try {
+        await cache.put(chunkKey(file, i), new Response(chunk, { status: 200, headers }));
+      } catch (e) {
+        onRefused?.(bytes.length - at);
+        return;
+      }
+      onStored?.(chunk.length);
     }
   }
 
@@ -253,7 +263,10 @@ function syncReadHelper(realFetch, opts, { probeWaitMs = 1000 } = {}) {
     if (msg.op === 'put') {
       await head.settled;
       // bytes of another version than the one this helper keeps would be stored under the wrong cache
-      if (msg.etag && head.etag && msg.etag !== head.etag) return;
+      if (msg.etag && head.etag && msg.etag !== head.etag) {
+        opts.onRefused?.(msg.bytes.length);
+        return;
+      }
       await cached(msg.url, { headers: { Range: `bytes=${msg.start}-${msg.start + msg.bytes.length - 1}` }, fromBytes: msg.bytes }).catch(() => null);
       return;
     }
@@ -372,11 +385,20 @@ function syncDiscXHR(Base, client, chunks = null, { onHit = null, onRead = null 
   };
 }
 
+// what the cache kept and left out, as {stored} and {refused, free} on the 'wotlane-disc' channel (web/diag.js DiscWatch)
+function storeReports(channel) {
+  return {
+    onStored: (n) => channel?.postMessage({ stored: n }),
+    onRefused: (n, free) => channel?.postMessage({ refused: n, free }),
+  };
+}
+
 if (typeof module !== 'undefined' && module.exports) module.exports = { cachingFetch, evictOld, prefetch, cachedChunks, syncReadHelper, syncReadClient, syncDiscXHR, givePorts, helperPorts, takePort };
 else if (typeof document === 'undefined' && globalThis.name === HELPER_NAME) {
   // this is the helper worker (every page starts it below, and hands it a port per game worker)
   const subtle = globalThis.crypto?.subtle;
-  const serve = syncReadHelper(discChunks.chunkedFetch(globalThis.fetch.bind(globalThis), { subtle }), { caches: globalThis.caches, subtle, estimate: globalThis.navigator?.storage?.estimate ? () => navigator.storage.estimate() : null });
+  const stores = storeReports(typeof BroadcastChannel === 'function' ? new BroadcastChannel('wotlane-disc') : null);
+  const serve = syncReadHelper(discChunks.chunkedFetch(globalThis.fetch.bind(globalThis), { subtle }), { caches: globalThis.caches, subtle, estimate: globalThis.navigator?.storage?.estimate ? () => navigator.storage.estimate() : null, ...stores });
   globalThis.onmessage = helperPorts(serve);   // the page hands it one port per game worker (givePorts)
 } else if (typeof globalThis.fetch === 'function' && !globalThis.wotmDiscCaching) {
   globalThis.wotmDiscCaching = true;
@@ -394,6 +416,7 @@ else if (typeof document === 'undefined' && globalThis.name === HELPER_NAME) {
     estimate: storage?.estimate ? () => storage.estimate() : null,
     onBytes: onHit,
     onRead,
+    ...storeReports(progress),
   });
   globalThis.wotmDiscCache = { evictOld, prefetch, cachedChunks };
   const canBlock = typeof SharedArrayBuffer === 'function' && typeof MessageChannel === 'function';

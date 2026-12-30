@@ -1277,9 +1277,12 @@ cause can be read afterwards without asking anyone to copy logs.
   stretch.
   With rollback on ("Rollback"): `rb_win` (the frames this PC runs past its newest confirmed input), `rb_n` and `rb_frames` (the
   window's rollbacks and frames redone), `rb_redo_ms` (a redone frame, with the state it keeps) and `rb_save_ms` (a state kept).
-  `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window over the network and from the
-  browser's disc cache (`web/diag.js` DiscWatch, the game's worker threads' synchronous reads included). A match
-  start whose first frames came late with a large `disc_net_mb` waited on its download.
+  `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window that the browser's disc cache
+  did not serve (the HTTP cache may have answered them) and that it served (`web/diag.js` DiscWatch, the game's worker threads'
+  synchronous reads included). A match start whose first frames came late with a large `disc_net_mb` waited on its download.
+  `disc_stored_mb` and `disc_refused_mb`: the megabytes the disc cache kept and left out in the window (the whole-game prefetch's
+  included); `disc_free_mb`: the room it saw under 90% of the quota at its last refusal for space (none after a failed put or a
+  worker's put of another file version).
 - **What the server adds.** Every 5 s of a started match, one line per player: `transport` (ws or enet), `hz`, `delay`, `rtt_ms`,
   `rtt_high_ms`, `rtt_level_ms` (the round trip the delay covers: what the ping stays at or under 4/5 of the last 8 s), `in_pkts`
   (input packets since the last line), `out_pkts` (the input packets the server sent the player since then), `in_gap_avg_ms` and `in_gap_max_ms` (how far apart the player's input packets arrived),

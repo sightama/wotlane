@@ -392,12 +392,32 @@ test('disc: the bytes the game read from the network and from the disc cache, pe
   channel.onmessage({ data: 3 << 20 });
   channel.onmessage({ data: { hit: 1 << 20 } });
   channel.onmessage({ data: 'junk' });
-  assert.deepEqual(disc.take(), { net: 3 << 20, hit: 1 << 20 });
-  assert.deepEqual(disc.take(), { net: 0, hit: 0 });
+  assert.deepEqual(disc.take(), { net: 3 << 20, hit: 1 << 20, stored: 0, refused: 0, free: undefined });
+  assert.deepEqual(disc.take(), { net: 0, hit: 0, stored: 0, refused: 0, free: undefined });
   const f = Object.fromEntries(windowFields({ t: 0 }, { t: 5000, disc: { net: 5 << 19, hit: 0 } }));
   assert.equal(f.disc_net_mb, '2.5');
   assert.equal(f.disc_hit_mb, undefined);   // nothing read: no field
   assert.equal(new DiscWatch(null).take(), null);   // no BroadcastChannel: no source
+});
+
+// whether the disc cache kept what came over the network: a phone that downloads a stage again shows a refusal and how little room it had
+test('disc: the bytes the disc cache stored and refused per window, and the room it last saw', () => {
+  const channel = { onmessage: null };
+  const disc = new DiscWatch(channel);
+  channel.onmessage({ data: { stored: 2 << 20 } });
+  channel.onmessage({ data: { refused: 1 << 20, free: 3 << 20 } });
+  channel.onmessage({ data: { refused: 1 << 20, free: 1 << 19 } });
+  channel.onmessage({ data: { refused: 1 << 20 } });   // a failing put: no room figure
+  assert.deepEqual(disc.take(), { net: 0, hit: 0, stored: 2 << 20, refused: 3 << 20, free: 1 << 19 });
+  assert.deepEqual(disc.take(), { net: 0, hit: 0, stored: 0, refused: 0, free: undefined });
+  const f = Object.fromEntries(windowFields({ t: 0 }, { t: 5000, disc: { net: 0, hit: 0, stored: 3 << 19, refused: 1 << 20, free: 0 } }));
+  assert.equal(f.disc_stored_mb, '1.5');
+  assert.equal(f.disc_refused_mb, '1.0');
+  assert.equal(f.disc_free_mb, '0.0');   // a full cache says so
+  const none = Object.fromEntries(windowFields({ t: 0 }, { t: 5000, disc: { net: 0, hit: 0, stored: 0, refused: 0, free: undefined } }));
+  assert.equal(none.disc_stored_mb, undefined);
+  assert.equal(none.disc_refused_mb, undefined);
+  assert.equal(none.disc_free_mb, undefined);
 });
 
 test('a periodic report carries the disc bytes of its window', () => {
