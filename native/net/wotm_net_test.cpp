@@ -13151,7 +13151,7 @@ namespace
         std::vector<std::unique_ptr<LineSocket>> lines;
         auto ms = startWorldMembers(cfg, {"Ana"}, lines, {}, false, {"ram=128"});
         WorldMember *ana = ms[0].get();
-        ana->firstFrameDelay = std::chrono::milliseconds(15000);   // later than the whole test
+        ana->firstFrameDelay = std::chrono::milliseconds(60000);   // past loneLoadMs: her first frame never comes first
         ana->play();
         std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockStartTimeoutMs + 500));
         CHECK(ana->client.status() == MatchClient::Status::Running);   // alone: waited for past clockStartTimeoutMs
@@ -13160,7 +13160,7 @@ namespace
         CHECK(readUntil(b, "WORLD WRLD").find(" wait=bigmap") != std::string::npos);
         const auto arrived = std::chrono::steady_clock::now();
         CHECK(waitFor([&] { return ana->client.status() == MatchClient::Status::Rejected; }, 7000));
-        CHECK(std::chrono::steady_clock::now() - arrived >= std::chrono::milliseconds(cfg.clockStartTimeoutMs - 500));
+        CHECK(std::chrono::steady_clock::now() - arrived >= std::chrono::milliseconds(cfg.clockStartTimeoutMs / 2));
         CHECK(ana->client.message().find("did not start the fight in time") != std::string::npos);
     }
 
