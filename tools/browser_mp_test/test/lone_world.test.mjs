@@ -19,7 +19,7 @@ test('serverEvents counts the page\'s take-outs, its fights, the city changes an
   assert.equal(ev.fights, 2);
   assert.equal(ev.rotations, 1);
   assert.equal(ev.reached, 2);
-  assert.deepEqual(serverEvents('[server] lobby WRLD: Other is 6.0 s behind the server clock: taken out'), { takenOut: [], fights: 0, rotations: 0, reached: 0 });
+  assert.deepEqual(serverEvents('[server] lobby WRLD: Other is 6.0 s behind the server clock: taken out'), { takenOut: [], fights: 0, rotations: 0, reached: 0, leftUnconnected: false });
 });
 
 test('pageGfps reads the periodic reports of the fight only (frame above 0)', () => {
@@ -50,4 +50,16 @@ test('armPassed: the old arm must show both take-outs; the new arm none, a city 
   assert.equal(armPassed({ expect: 'stay', reasons: [], rotations: 1, inFight: true }), true);
   assert.equal(armPassed({ expect: 'stay', reasons: [], rotations: 0, inFight: true }), false);
   assert.equal(armPassed({ expect: 'stay', reasons: ['lone_gone'], rotations: 1, inFight: true }), false);
+});
+
+test('armPassed for a first time visitor: join-out when the seat went before the game connected, join-in when it connected', () => {
+  assert.equal(armPassed({ expect: 'join-out', reasons: [], rotations: 0, inFight: false, reached: 0, leftUnconnected: true }), true);
+  assert.equal(armPassed({ expect: 'join-out', reasons: [], rotations: 0, inFight: true, reached: 1, leftUnconnected: false }), false);
+  assert.equal(armPassed({ expect: 'join-in', reasons: [], rotations: 0, inFight: true, reached: 1, leftUnconnected: false }), true);
+  assert.equal(armPassed({ expect: 'join-in', reasons: [], rotations: 0, inFight: false, reached: 0, leftUnconnected: true }), false);
+});
+
+test('serverEvents notes a seat that went before its game connected', () => {
+  assert.equal(serverEvents('[server] lobby WRLD: Lone left the match (neutral from frame 0)').leftUnconnected, true);
+  assert.equal(serverEvents('[server] lobby 0: Lone reached the match (player 1)\n[server] lobby WRLD: Lone left the match (neutral from frame 0)').leftUnconnected, false);
 });
