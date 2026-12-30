@@ -611,6 +611,12 @@ namespace wotm_net
                 // when ({}: not yet)
                 uint32_t firstRan = 0;
                 std::vector<Clock::time_point> ranSince;
+                // the seat of the fight's one human while it is alone (Server::loneSeat; -1: not alone), since when its proposals have not
+                // moved past loneNext (ServerConfig::loneGoneMs), when the lone state last ended (a member still loading counts its start
+                // limit from then), and until when a member behind waits for the copy asked for at that end (ServerConfig::copyChanceMs)
+                int lone = -1;
+                uint32_t loneNext = 0;
+                Clock::time_point loneMovedAt{}, loneEndedAt{}, copyChanceUntil{};
 
                 // a seat's next holder starts with nothing of the previous one's: no proposals (so no ack of them), slack or delay; the
                 // seat stays the bot's until its takeover, which starts its grace (Server::onReady)
@@ -1087,8 +1093,13 @@ namespace wotm_net
         // the frames start once every member's game ran its first fight frame (its first two proposals came; or
         // ServerConfig::clockStartWaitMs after the start, without the late ones); then every frame past its deadline is sealed, a
         // member whose proposals trail the sealed frames by clockBehindMs is taken out (counted from its own first frame), and one
-        // whose game never ran its first frame is taken out clockStartTimeoutMs after the start
-        void tickClock(Match &m, const Lobby &l);
+        // whose game never ran its first frame is taken out clockStartTimeoutMs after the start. A world fight with one human waits for
+        // it instead (ServerConfig::loneStartMs)
+        void tickClock(Match &m, Lobby &l);
+        // the seat of a world fight's one human, while no other human is seated in it and nobody watches it (the server's copy is
+        // nobody): -1 otherwise, and for a seat on the copy's stream (a thin player runs no game to wait for)
+        int loneSeat(const Match &m, const Lobby &l) const;
+        int humanSeats(const Match &m) const;   // the seats a connected human holds (a joiner's reserved one included)
         void sealFrame(Match &m);
         // a member's proposals (Input.own): kept for their frame's seal, each one's slack measured
         void onProposals(Match &m, int si, const proto::InputRun &own);

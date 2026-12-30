@@ -5833,10 +5833,54 @@ namespace wotm_net
             w.dirty = true;
     }
 
-    void Server::tickClock(Match &m, const Lobby &l)
+    int Server::humanSeats(const Match &m) const
+    {
+        return static_cast<int>(std::count_if(m.slots.begin(), m.slots.end(), [](const Slot &s) { return s.peer && !s.gone; }));
+    }
+
+    int Server::loneSeat(const Match &m, const Lobby &l) const
+    {
+        if (!l.world || humanSeats(m) != 1 || watcherCount(l) > 0)
+            return -1;
+        for (size_t i = 0; i < m.slots.size(); ++i)
+            if (m.slots[i].peer && !m.slots[i].gone)
+                return m.slots[i].thin ? -1 : static_cast<int>(i);
+        return -1;
+    }
+
+    void Server::tickClock(Match &m, Lobby &l)
     {
         const Clock::time_point now = Clock::now();
         Match::ClockState &c = m.clock;
+        // A world fight's one human holds up nobody: the clock waits for it (ServerConfig::loneStartMs). A second human (a joiner's seat,
+        // a watcher) ends that: the formerly lone member gets its grace from then, and with no copy to stream it if it cannot keep up, the
+        // copy is asked for now and a take-out waits copyChanceMs for it. Back to one human (the joiner left): waited for again
+        const int lone = loneSeat(m, l);
+        if (lone != c.lone)
+        {
+            if (c.lone >= 0 && humanSeats(m) + watcherCount(l) > 1)
+            {
+                const size_t was = static_cast<size_t>(c.lone);
+                if (c.ranSince[was] != Clock::time_point{})
+                    c.ranSince[was] = now, c.behindSince[was] = {};
+                c.loneEndedAt = now;
+                if (!refereeOf(m))
+                {
+                    worldPlayedAt_ = now;   // the copy VM is wanted from now (copyWanted)
+                    c.copyChanceUntil = now + std::chrono::milliseconds(cfg_.copyChanceMs);
+                }
+                log("lobby %s: %s is no longer the fight's only human: the clock keeps the fight's pace%s", l.code.c_str(),
+                    m.slots[was].name.c_str(), refereeOf(m) ? "" : " (the copy is asked for)");
+            }
+            if (lone >= 0)
+            {
+                c.loneNext = c.proposals[static_cast<size_t>(lone)].next();
+                c.loneMovedAt = now;
+                c.behindSince[static_cast<size_t>(lone)] = {};
+                log("lobby %s: %s is the fight's only human: the clock waits for its game", l.code.c_str(), m.slots[static_cast<size_t>(lone)].name.c_str());
+            }
+            c.lone = lone;
+        }
         // A member's game ran its first fight frame once it proposed the frames sampled at the end of its first two (one with a delay
         // of 1). The first goes out before the page has drawn that frame, and a page drawing in software can take seconds on its first
         // draw: a clock started on the first proposal alone, or a grace counted from it, takes that member out before it has drawn
@@ -5854,18 +5898,30 @@ namespace wotm_net
         if (!c.moving)
         {
             // every member's game there, or clockStartWaitMs: one slow device holds nobody back, it catches up on the sealed frames
-            if (!all && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartWaitMs))
+            // (a lone member: loneStartMs, the time a phone on a slow line takes to load the stage)
+            if (!all && now - m.startedAt < std::chrono::milliseconds(lone >= 0 ? cfg_.loneStartMs : cfg_.clockStartWaitMs))
                 return;
             c.moving = true;
             c.movingSince = now;
             c.t0 = now - framePeriod(m.step) * static_cast<int64_t>(c.sealed);   // the first frame to seal is due now
             const long waited = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - m.startedAt).count());
+            if (lone >= 0 && l.worldEndsAt != Clock::time_point{})
+                l.worldEndsAt += now - m.startedAt;   // the lone member's time to load is not taken from its fight
             log("lobby %s: the server clock starts at frame %u (%ld ms after the start%s)", l.code.c_str(), c.sealed, waited,
                 all ? "" : ", not every member's game was there yet");
             diagEvent(l, "event=clock_start frame=" + std::to_string(c.sealed) + " ms=" + std::to_string(waited) + " all=" + (all ? "1" : "0"));
         }
         for (int n = 0; n < kClockSealsPerTick && now >= clockDeadline(m, c.sealed); ++n)
+        {
+            // alone, no frame is sealed before the member's proposal for it: it never falls behind, and once the proposal comes the
+            // frames go on from then at the fight's pace (the deadlines move by the wait: no burst, now or when a second human comes)
+            if (lone >= 0 && c.ranSince[static_cast<size_t>(lone)] != Clock::time_point{} && c.proposals[static_cast<size_t>(lone)].next() <= c.sealed)
+            {
+                c.t0 += now - clockDeadline(m, c.sealed);
+                break;
+            }
             sealFrame(m);
+        }
         // A member whose inputs trail the sealed frames by more than clockBehindMs, and still do clockBehindMs later: its game fell behind
         // the clock (stopped, in the background, too slow) or it does not acknowledge what it gets. A member that catches up within that
         // time stays: after the server's own stall every member is behind until the burst of frames reaches it. Not in the first
@@ -5891,13 +5947,33 @@ namespace wotm_net
             }
             if (c.ranSince[i] == Clock::time_point{})
             {
-                if (now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
+                // alone: loneStartMs after the start; one still loading when the lone state ended gets clockStartTimeoutMs from then
+                const bool alone = static_cast<int>(i) == lone;
+                const Clock::time_point from = alone ? m.startedAt : std::max(m.startedAt, c.loneEndedAt);
+                if (now - from < std::chrono::milliseconds(alone ? cfg_.loneStartMs : cfg_.clockStartTimeoutMs))
                     continue;
                 send(s.peer, proto::kControl,
                      proto::encode(proto::Reject{"you were taken out of the match: your game did not start the fight in time (the others play on)"}), true);
                 log("lobby %s: %s's game did not run its first fight frame within %d ms: taken out", l.code.c_str(), s.name.c_str(),
-                    cfg_.clockStartTimeoutMs);
+                    alone ? cfg_.loneStartMs : cfg_.clockStartTimeoutMs);
                 diagEvent(l, "event=dropped player=" + s.name + " reason=no_first_frame");
+                dropSlot(m, static_cast<int>(i));
+                continue;
+            }
+            if (static_cast<int>(i) == lone)
+            {
+                // waited for, never behind: only a game that stopped for good (nothing proposed for loneGoneMs) is taken out
+                c.behindSince[i] = {};
+                if (const uint32_t next = c.proposals[i].next(); next != c.loneNext)
+                    c.loneNext = next, c.loneMovedAt = now;
+                if (now - c.loneMovedAt < std::chrono::milliseconds(cfg_.loneGoneMs))
+                    continue;
+                char why[160];
+                std::snprintf(why, sizeof why, "you were taken out of the match: your game stopped (nothing came from it for %d s)",
+                              cfg_.loneGoneMs / 1000);
+                send(s.peer, proto::kControl, proto::encode(proto::Reject{why}), true);
+                log("lobby %s: %s's game sent nothing for %d ms, alone in the fight: taken out", l.code.c_str(), s.name.c_str(), cfg_.loneGoneMs);
+                diagEvent(l, "event=dropped player=" + s.name + " reason=lone_gone");
                 dropSlot(m, static_cast<int>(i));
                 continue;
             }
@@ -5919,6 +5995,8 @@ namespace wotm_net
                 c.behindSince[i] = {};
                 continue;
             }
+            if (now < c.copyChanceUntil && !refereeOf(m))
+                continue;   // the copy asked for when the lone state ended may still come and stream it (a wake takes 17 to 19 s)
             char why[200];
             std::snprintf(why, sizeof why, "you were taken out of the match: your device or connection could not keep up (your game was %.1f s "
                           "behind the fight; the others play on)", behindS);

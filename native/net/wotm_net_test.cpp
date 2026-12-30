@@ -14443,17 +14443,22 @@ namespace
     }
 
     // on the clock a member's own seat is a prediction until sealed: its proposal is what it predicts for that frame, and the sealed
-    // stream decides. Here its uplink is held back 300 ms (9 frames) and it keeps its proposals 5 frames past the sealed ones (about
+    // stream decides. With a watcher in the world (the member is not the fight's only human, Server::loneSeat) the clock seals each
+    // frame on time; alone, it waits for the member's proposal, so the press lands on its own frame. Here its uplink is held back
+    // 300 ms (9 frames) and it keeps its proposals 5 frames past the sealed ones (about
     // 170 ms), so a press proposed for frame f is made before f is sealed but arrives after: it lands on the next frame sealed after it
     // arrives, and frame f itself repeats its previous input. The samples follow the sealed frames, so a loaded machine's late wake-ups
     // cannot add up and make f sealed before the press
-    TEST(clock_own_seat_is_predicted_from_its_proposal_until_sealed)
+    void checkOwnSeatPressOnTheClock(bool watched)
     {
         CopyStarts starts;
         ServerConfig cfg = clockConfig(starts);
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        LineSocket w;
+        if (watched)
+            CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
         Member mm;
         mm.match = worldMatch(a);
         ClientConfig c = clientFor(cfg.port, mm);
@@ -14482,6 +14487,11 @@ namespace
         PadState got;
         CHECK(f != MatchClient::kNoFrame && !ana.arrived(me, f, got) && ana.prediction(me, f) == pressed(0x10));
         CHECK(waitFor([&] { return ana.arrived(me, f, got); }, 3000));
+        if (!watched)
+        {
+            CHECK(got == pressed(0x10));   // alone: the clock waited for the press
+            return;
+        }
         CHECK(got == PadState{});   // sealed before the press arrived: the previous input repeated
         bool landed = false;
         CHECK(waitFor([&] {
@@ -14489,6 +14499,16 @@ namespace
                 landed = ana.arrived(me, g, got) && got == pressed(0x10);
             return landed;
         }, 3000));
+    }
+
+    TEST(clock_own_seat_is_predicted_from_its_proposal_until_sealed)
+    {
+        checkOwnSeatPressOnTheClock(true);
+    }
+
+    TEST(lone_member_press_lands_on_its_own_frame)
+    {
+        checkOwnSeatPressOnTheClock(false);
     }
 
     // ---- Thin spectators: the copy's drawing streamed (docs/investigacoes/2026-12-06/thin-client) ----
