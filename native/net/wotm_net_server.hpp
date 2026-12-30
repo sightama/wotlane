@@ -216,12 +216,13 @@ namespace wotm_net
         int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
         // a world fight on the clock with one human seat and nobody watching (the server's copy is nobody) holds up nobody, so the clock
         // waits for that member (Server::loneSeat): its first fight frame as its game's connection, while its page lives, up to loneLoadMs
-        // after the start (below), then no frame is sealed before its proposal, so it never falls
+        // (below), then no frame is sealed before its proposal, so it never falls
         // behind and the fight runs at its pace; a game that stops for good (nothing proposed for loneGoneMs) is taken out. A second
         // human ends it: the frames keep the fight's pace from then, the formerly lone member is judged after its grace, the copy is
         // asked for at once, and a member behind with no copy to stream it is taken out no sooner than copyChanceMs after the arrival
         int loneGoneMs = 60000, copyChanceMs = 40000;
-        // the two waits of a world match's only human, each up to loneLoadMs (a whole city's download on a slow line takes minutes): for its
+        // the two waits of a world match's only human, each up to loneLoadMs from its own start (its phase's start, or the moment the member
+        // is alone again; a whole city's download on a slow line takes minutes): for its
         // game's connection past joinTimeoutMs (a page still downloading the game), then for its first fight frame (the page loading the
         // stage); both while the member's lobby link answers pings (silent for lobbySilenceMs, counted from the later of its last pong and
         // the wait's start: a page that died without closing it). The world's time stands still meanwhile (no vote, no rotation). A second
@@ -1124,7 +1125,8 @@ namespace wotm_net
         // is the world's only human, still loading, waited for? Before the start, while its game is not connected and nobody else is
         // in the world, if its lobby link answers pings (a link without pings keeps joinTimeoutMs: no wait); after it, while its
         // first fight frame has not run (loneSeat), on the clock. Waited for while its page lives (lonePageSilent; after the start a
-        // link without pings has its match connection as its sign of life) up to loneLoadMs from that phase's start
+        // link without pings has its match connection as its sign of life) up to loneLoadMs from
+        // that wait's start (Match::loneWaitSince, which it sets)
         void updateLoneWait(Match &m, const Lobby &l, Clock::time_point now);
         // the seat of a match's only human seat while that seat's game has not connected yet (Slot::joined); -1 otherwise
         int unconnectedLoneSeat(const Match &m) const;

@@ -5909,20 +5909,17 @@ namespace wotm_net
     void Server::updateLoneWait(Match &m, const Lobby &l, Clock::time_point now)
     {
         int seat = -1;
-        Clock::time_point from{};
         if (l.world && !m.started)   // its game not connected, nobody else in the world
         {
             seat = unconnectedLoneSeat(m);
             if (seat >= 0 && humansBesides(l, m.slots[static_cast<size_t>(seat)].name) > 0)
                 seat = -1;
-            from = m.created;
         }
         else if (l.world && m.clock.on)   // its first fight frame not run, whether the frames moved meanwhile (a second human came and went) or not
         {
             seat = loneSeat(m, l);
             if (seat >= 0 && (static_cast<size_t>(seat) >= m.clock.ranSince.size() || m.clock.ranSince[static_cast<size_t>(seat)] != Clock::time_point{}))
                 seat = -1;
-            from = m.startedAt;
         }
         if (seat < 0)
         {
@@ -5930,13 +5927,15 @@ namespace wotm_net
             m.loneWait = Match::LoneWait::none;
             return;
         }
+        if (m.loneWaitSince == Clock::time_point{})   // this wait begins: loneLoadMs and the page's silence count from now
+            m.loneWaitSince = now;
         const std::optional<bool> silent = lonePageSilent(m, l, seat, now);
         if (!silent && !m.started)   // a link without pings says nothing of a page still downloading: no wait
         {
             m.loneWait = Match::LoneWait::none;
             return;
         }
-        m.loneWait = silent.value_or(false) || now - from >= std::chrono::milliseconds(cfg_.loneLoadMs) ? Match::LoneWait::over
+        m.loneWait = silent.value_or(false) || now - m.loneWaitSince >= std::chrono::milliseconds(cfg_.loneLoadMs) ? Match::LoneWait::over
                                                                                                          : Match::LoneWait::waited;
     }
 
@@ -5948,12 +5947,7 @@ namespace wotm_net
                 c = conns_[static_cast<size_t>(mi)].get();
         const WsLink *ws = c ? dynamic_cast<const WsLink *>(c->link.get()) : nullptr;
         if (!ws)   // a link without pings (a native game's TCP line) says nothing of its life
-        {
-            m.loneWaitSince = {};
             return std::nullopt;
-        }
-        if (m.loneWaitSince == Clock::time_point{})
-            m.loneWaitSince = now;
         if (now - m.lonePingAt >= std::chrono::seconds(1))   // the lobby's own pings stop while its world has a match
         {
             c->link->ping();
@@ -6015,13 +6009,14 @@ namespace wotm_net
             else
                 all = false;
         }
-        // a lone member loading the stage is waited for while its page lives, up to loneLoadMs (updateLoneWait); past that, taken out below
-        const bool loneWaited = lone >= 0 && m.loneWait == Match::LoneWait::waited;
+        // a lone member loading the stage is waited for while its page lives, up to loneLoadMs (updateLoneWait); only once that wait is
+        // over (not while it is undecided) is it taken out below
+        const bool loneOver = lone >= 0 && m.loneWait == Match::LoneWait::over;
         if (!c.moving)
         {
             // every member's game there, or clockStartWaitMs: one slow device holds nobody back, it catches up on the sealed frames
             // (a lone member: as long as it is waited for, the time a phone on a slow line takes to load a whole city)
-            if (!all && (loneWaited || (lone < 0 && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartWaitMs))))
+            if (!all && (lone >= 0 ? !loneOver : now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartWaitMs)))
                 return;
             c.moving = true;
             c.movingSince = now;
@@ -6072,11 +6067,11 @@ namespace wotm_net
                 // clockStartTimeoutMs from then
                 const bool alone = static_cast<int>(i) == lone;
                 const Clock::time_point from = std::max(m.startedAt, c.loneEndedAt);
-                if (alone ? loneWaited : now - from < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
+                if (alone ? !loneOver : now - from < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
                     continue;
                 send(s.peer, proto::kControl,
                      proto::encode(proto::Reject{"you were taken out of the match: your game did not start the fight in time (the others play on)"}), true);
-                if (alone && now - m.startedAt < std::chrono::milliseconds(cfg_.loneLoadMs))
+                if (alone && now - m.loneWaitSince < std::chrono::milliseconds(cfg_.loneLoadMs))
                     log("lobby %s: %s's page answered no ping for %d ms before its game ran its first fight frame: taken out", l.code.c_str(),
                         s.name.c_str(), cfg_.lobbySilenceMs);
                 else

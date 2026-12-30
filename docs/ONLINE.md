@@ -872,7 +872,7 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   them as before.
 - **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching; the server's copy is
   nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
-  while its page lives, up to `loneLoadMs`, 5 minutes, after the start (a phone on a slow line loads a whole city that long); a game
+  while its page lives, up to `loneLoadMs`, 5 minutes, from the start or from the moment it is alone again (a phone on a slow line loads a whole city that long); a game
   whose lobby link has no pings has its match connection as its sign of life. No frame is sealed before
   the member's proposal for it: it never falls behind, the fight runs at its pace, and after a stall the frames go on at the fight's
   pace from then (the deadlines move by the wait, so nothing comes in a burst). Nobody is taken out for being behind; a game that sends
