@@ -119,6 +119,13 @@ export function fillPlan({ fill, seats, seatsGiven, bigSeats, native }) {
   return { seats: s, first, dropIns: fill - first, past16: bigSeats > 0 && fill >= 16 };
 }
 
+// The waiting page's variables (bigmap_wait.mjs): muted, and PS2X_STATS so its game prints the frame lines gameFrames counts
+// (native/runtime/wotm_present.inc prints them only with it)
+export const WAIT_PAGE_ENV = { WOTM_MUTE: '1', PS2X_STATS: '1' };
+
+// how many of the game's frame lines ("<s>s [native] frame <n> redraws=", one every 300 frames) a page's log holds
+export const gameFrames = (text) => (text.match(/^[\d.]+s \[native\] frame \d+ redraws=/gm) ?? []).length;
+
 // A bigmap_wait.mjs result against the stage its next fight must play. {ok, why}: P1 (a 64 MB page) came into the big-map fight, the
 // server put it on the waiting list (its log, and a WORLD line with wait=bigmap) without a seat, the page showed the waiting card, no
 // refusal, and did not start its game; then it played the next fight on `stage` by itself, with no bigmap=1 in its MATCH, and drew its

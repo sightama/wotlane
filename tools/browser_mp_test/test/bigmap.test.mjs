@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { fillPlan, judgeWait, movedOffBigMap, past16FightMonsters, threadMsPerFrame } from '../lib/bigmap.mjs';
+import { WAIT_PAGE_ENV, fillPlan, gameFrames, judgeWait, movedOffBigMap, past16FightMonsters, threadMsPerFrame } from '../lib/bigmap.mjs';
 
 const ordinary = '[server] lobby WRLD: the fight on stage 1 is over; the world moves to stage 4\n';
 const leftAlone = '[server] lobby WRLD: no fighter left can play the big map on stage 1: the world rotates now\n' + ordinary;
@@ -221,4 +221,15 @@ test('worldRefusals reads the sentences from the messages.js it is given, so big
   const shown = `Global world\n${other[0]}\nName`;
   assert.equal(bigMapRefusal(shown), null);
   assert.equal(bigMapRefusal(shown, other), other[0]);
+});
+
+// bigmap_wait.mjs tells "the page plays its game" by the game's frame lines, which the runtime prints only with PS2X_STATS
+// (native/runtime/wotm_present.inc): without it every page reads as drawing nothing
+test('gameFrames counts the game frame lines, and the waiting page is started with the variable that prints them', () => {
+  const log = ['15.33s [sync] input delay: 0 frame(s)', '25.40s [native] frame 300 redraws=290 blended=4 t=25.4 items=812 sky=3 rtx=',
+    '35.41s [native] frame 600 redraws=580 blended=9 t=35.4 items=820 sky=3 rtx=', 'x [native] frame 900 redraws=1'].join('\n');
+  assert.equal(gameFrames(log), 2);
+  assert.equal(gameFrames(''), 0);
+  assert.equal(WAIT_PAGE_ENV.PS2X_STATS, '1');
+  assert.equal(WAIT_PAGE_ENV.WOTM_MUTE, '1');
 });

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import os from 'node:os';
 import { launchBrowsers, launchFirefox, loadPlaywright } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
-import { bigMapRefusal, judgeWait, startBigMapWorld } from './lib/bigmap.mjs';
+import { WAIT_PAGE_ENV, bigMapRefusal, gameFrames, judgeWait, startBigMapWorld } from './lib/bigmap.mjs';
 import { unexpectedConsoleErrors } from './lib/logs.mjs';
 import { parseLine } from '../../web/lobby.js';
 
@@ -67,7 +67,6 @@ const world = await startBigMapWorld({ mods: o.mods, site: o.site, server: o.ser
   });
 const { local, siteRefusals } = world;
 const copyLog = () => (existsSync(join(out, 'copy-WRLD.log')) ? readFileSync(join(out, 'copy-WRLD.log'), 'utf8') : '');
-const gameFrames = (text) => (text.match(/^[\d.]+s \[native\] frame \d+ redraws=/gm) ?? []).length;
 async function until(what, cond, ms) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await cond()) return true; await sleep(2000); }
@@ -86,7 +85,7 @@ try {
   const pw = await loadPlaywright();
   browser = o.browser === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: 'chromium' }))[0];
   const context = await browser.newContext({ viewport: { width: 960, height: 540 } });
-  await context.addInitScript(envInit, { WOTM_MUTE: '1' });
+  await context.addInitScript(envInit, WAIT_PAGE_ENV);
   if (o.browser === 'firefox')   // a computer that says it has 2 GB (Firefox says nothing of its own): the gate keeps it to 64 MB
     await context.addInitScript(() => Object.defineProperty(Navigator.prototype, 'deviceMemory', { get: () => 2, configurable: true }));
   const page = await context.newPage();
