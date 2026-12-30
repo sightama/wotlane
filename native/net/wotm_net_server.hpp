@@ -225,7 +225,7 @@ namespace wotm_net
         // game's connection past joinTimeoutMs (a page still downloading the game), then for its first fight frame (the page loading the
         // stage); both while the member's lobby link answers pings (silent for lobbySilenceMs, counted from the later of its last pong and
         // the wait's start: a page that died without closing it). The world's time stands still meanwhile (no vote, no rotation). A second
-        // human ends either wait: the member still loading gets clockStartTimeoutMs from then, within loneLoadMs
+        // human ends either wait: the member still loading gets clockStartTimeoutMs from then (before the start, within loneLoadMs)
         int loneLoadMs = 300000, lobbySilenceMs = 15000;
         // --private-clock: with serverClock, a private lobby's match runs on the clock too (its members all at proto::kWireClock), so one
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
@@ -1119,6 +1119,10 @@ namespace wotm_net
         // whether a world fight's only human is still loading it (its game not connected, or its first fight frame not drawn while the
         // clock waits for it): the world's time does not run then, no vote and no rotation
         bool loneWaitedFor(const Lobby &l) const;
+        // the seat of a match's only human seat while that seat's game has not connected yet (Slot::joined); -1 otherwise
+        int unconnectedLoneSeat(const Match &m) const;
+        // the humans in a world besides `name`: its other fighters (one waiting out a big-map fight included) and its watchers
+        size_t humansBesides(const Lobby &l, const std::string &name) const;
         int humanSeats(const Match &m) const;   // the seats a connected human holds (a joiner's reserved one included)
         void sealFrame(Match &m);
         // a member's proposals (Input.own): kept for their frame's seal, each one's slack measured

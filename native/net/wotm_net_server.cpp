@@ -2440,18 +2440,24 @@ namespace wotm_net
     // the last worldVoteMs of a world fight that rotates
     bool Server::voteOpen(const Lobby &l) const
     {
-        return l.world && l.match && !l.worldRotating && cfg_.worldRotateMs > 0 && cfg_.worldVoteMs > 0 &&
+        return l.world && l.match && !l.worldRotating && cfg_.worldRotateMs > 0 && cfg_.worldVoteMs > 0 && !loneWaitedFor(l) &&
                Clock::now() >= l.worldEndsAt - std::chrono::milliseconds(std::min(cfg_.worldVoteMs, cfg_.worldRotateMs));
     }
 
     bool Server::loneWaitedFor(const Lobby &l) const
     {
-        if (!l.world || !l.match || fighters(l).size() != 1u || watcherCount(l) > 0)
+        if (!l.world || !l.match)
             return false;
         const Match &m = *l.match;
-        if (!m.started)
-            return std::any_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.bot && !s.gone && !s.joined; });
-        return m.clock.on && !m.clock.moving && loneSeat(m, l) >= 0;
+        if (!m.started)   // as the join wait sees it (joinTimedOut)
+        {
+            const int waiting = unconnectedLoneSeat(m);
+            return waiting >= 0 && humansBesides(l, m.slots[static_cast<size_t>(waiting)].name) == 0;
+        }
+        // its first fight frame not run, whether the frames moved meanwhile (a second human came and went) or not
+        const int lone = loneSeat(m, l);
+        return m.clock.on && lone >= 0 && static_cast<size_t>(lone) < m.clock.ranSince.size() &&
+               m.clock.ranSince[static_cast<size_t>(lone)] == Clock::time_point{};
     }
 
     // each poll: opens the vote (a WORLD line each second while it is open) and, when a world fight's time is up, rotates it
@@ -5871,12 +5877,8 @@ namespace wotm_net
         return -1;
     }
 
-    bool Server::joinTimedOut(Match &m, const Lobby &l, Clock::time_point now)
+    int Server::unconnectedLoneSeat(const Match &m) const
     {
-        const bool late = now - m.created > std::chrono::milliseconds(cfg_.joinTimeoutMs);
-        if (!l.world)
-            return late;
-        // the world's only human, its game not connected yet: a page still downloading it
         int waiting = -1, humans = 0;
         for (size_t i = 0; i < m.slots.size(); ++i)
             if (!m.slots[i].bot && !m.slots[i].gone)
@@ -5885,13 +5887,30 @@ namespace wotm_net
                 if (!m.slots[i].joined)
                     waiting = static_cast<int>(i);
             }
-        if (humans != 1 || waiting < 0)
+        return humans == 1 ? waiting : -1;
+    }
+
+    size_t Server::humansBesides(const Lobby &l, const std::string &name) const
+    {
+        const std::vector<int> seated = fighters(l);
+        return static_cast<size_t>(std::count_if(seated.begin(), seated.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->name != name; })) +
+               static_cast<size_t>(watcherCount(l));
+    }
+
+    bool Server::joinTimedOut(Match &m, const Lobby &l, Clock::time_point now)
+    {
+        const bool late = now - m.created > std::chrono::milliseconds(cfg_.joinTimeoutMs);
+        if (!l.world)
+            return late;
+        // the world's only human, its game not connected yet: a page still downloading it
+        const int waiting = unconnectedLoneSeat(m);
+        if (waiting < 0)
         {
             m.loneWaitSince = m.secondHumanAt = {};
             return late;
         }
         const bool pastLoneLimit = now - m.created > std::chrono::milliseconds(cfg_.loneLoadMs);
-        if (fighters(l).size() + static_cast<size_t>(watcherCount(l)) > 1u)   // a second human: it waits for nobody's download
+        if (humansBesides(l, m.slots[static_cast<size_t>(waiting)].name) > 0)   // a second human: it waits for nobody's download
         {
             m.loneWaitSince = {};
             if (m.secondHumanAt == Clock::time_point{})
@@ -5998,9 +6017,10 @@ namespace wotm_net
         }
         for (int n = 0; n < kClockSealsPerTick && now >= clockDeadline(m, c.sealed); ++n)
         {
-            // alone, no frame is sealed before the member's proposal for it: it never falls behind, and once the proposal comes the
-            // frames go on from then at the fight's pace (the deadlines move by the wait: no burst, now or when a second human comes)
-            if (lone >= 0 && c.ranSince[static_cast<size_t>(lone)] != Clock::time_point{} && c.proposals[static_cast<size_t>(lone)].next() <= c.sealed)
+            // alone, no frame is sealed before the member's proposal for it, its first fight frame included (the frames may have moved
+            // for a second human who came and went while it loaded): it never falls behind, and once the proposal comes the frames go
+            // on from then at the fight's pace (the deadlines move by the wait: no burst, now or when a second human comes)
+            if (lone >= 0 && c.proposals[static_cast<size_t>(lone)].next() <= c.sealed)
             {
                 c.t0 += now - clockDeadline(m, c.sealed);
                 break;
