@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 
 const { costumesFor, matchChunkList, matchOfEnv, createMatchWarmer, canKeepChunks } = createRequire(import.meta.url)('./match_prefetch.js');
 
@@ -29,9 +30,51 @@ test('a match needs its stage, each monster\'s shared files and each member\'s c
   assert.deepEqual(matchChunkList(TABLE, '4', [{ monster: 99, skin: '' }]), [12, 13]);   // a monster the table lacks: nothing for it
 });
 
-test('a match\'s chunks come in the order its fight load first reads them (table.at), the ones never timed last', () => {
-  const timed = { ...TABLE, at: { 21: 5, 11: 10, 20: 120, 10: 1500 } };
-  assert.deepEqual(matchChunkList(timed, '1', [{ monster: 1, skin: '' }, { monster: 1, skin: '3' }]), [21, 11, 20, 10, 24]);
+test('a match\'s chunks come by kind (own files, sound banks, music), then by their first read in their list\'s log, untimed ones last', () => {
+  const timed = { ...TABLE, kind: { 11: 2, 20: 1 }, at: { stages: { 1: { 10: 50, 11: 1700 } }, monsters: { 1: { 21: 5, 20: 1500 } } } };
+  assert.deepEqual(matchChunkList(timed, '1', [{ monster: 1, skin: '' }, { monster: 1, skin: '3' }]), [21, 10, 24, 20, 11]);
+});
+
+// the page's own table: every stage, every monster in every costume, in fights of 2, 3 and 4, with and without the music
+const REAL = JSON.parse(readFileSync(new URL('./match_chunks.json', import.meta.url), 'utf8'));
+function* realMatches() {
+  const monsters = Object.keys(REAL.monsters).map(Number);
+  for (const stage of Object.keys(REAL.stages))
+    for (const [i, monster] of monsters.entries())
+      for (const [costume] of REAL.monsters[monster].costumes.entries())
+        for (const size of [2, 3, 4])
+          for (const music of [true, false]) {
+            const others = Array.from({ length: size - 1 }, (_, j) => ({ monster: monsters[(i + j + 1) % monsters.length], skin: '' }));
+            yield { stage, members: [{ monster, skin: String(costume) }, ...others], music };
+          }
+}
+
+test('on the real table no music chunk comes before a chunk that is not music, for any stage, monster, costume or size', () => {
+  for (const { stage, members, music } of realMatches()) {
+    const list = matchChunkList(REAL, stage, members, { music });
+    const late = new Set(REAL.music[stage] ?? []);
+    const firstMusic = list.findIndex((c) => late.has(c));
+    const lastOther = list.findLastIndex((c) => !late.has(c));
+    assert.ok(firstMusic < 0 || lastOther < firstMusic, `stage ${stage} ${JSON.stringify(members)} music ${music}: ${list.join(' ')}`);
+  }
+});
+
+test('on the real table the ordered list holds every chunk of the match once', () => {
+  for (const { stage, members, music } of realMatches()) {
+    const late = new Set(music ? [] : REAL.music[stage] ?? []);
+    const want = new Set(REAL.stages[stage].filter((c) => !late.has(c)));
+    const many = members.length >= 3;
+    if (many) REAL.many.forEach((c) => want.add(c));
+    costumesFor(members).forEach((costume, i) => {
+      const m = REAL.monsters[members[i].monster];
+      const few = new Set(!many || (members.length === 3 && i === 0) ? [] : m.few);
+      m.all.filter((c) => !few.has(c)).forEach((c) => want.add(c));
+      m.costumes[costume].forEach((c) => want.add(c));
+    });
+    const list = matchChunkList(REAL, stage, members, { music });
+    assert.equal(new Set(list).size, list.length);
+    assert.deepEqual([...list].sort((a, b) => a - b), [...want].sort((a, b) => a - b));
+  }
 });
 
 test('a match environment\'s WOTM_MATCH names the members and the stage', () => {

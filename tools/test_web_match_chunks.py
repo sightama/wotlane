@@ -77,7 +77,7 @@ class MatchChunksTest(unittest.TestCase):
         self.assertEqual(t['music'], {'1': [music + 1, music + 2]})
         self.assertEqual(t['stages']['1'], [CHUNK['LVL/CENTRAL.NGP'], music, music + 1, music + 2])   # the stage keeps its music too
 
-    def test_the_table_has_each_chunk_s_first_read_after_the_match_line(self):
+    def test_each_list_has_its_chunks_first_reads_from_its_own_log(self):
         def at(t, line):
             return line.replace('5.00s', f'{t:.2f}s', 1)
         monkey = fight(1, [1, 1], [])
@@ -85,9 +85,23 @@ class MatchChunksTest(unittest.TestCase):
         lizard = fight(1, [3, 3], [])
         lizard[2:2] = [at(3.98, read('LVL/CENTRAL.NGP')), at(5.0, read('MON/LIZARD0.NGP'))]
         t = wmc.table([monkey, lizard], [monkey], FILES, GAME)
-        # ms after each log's "[match] 1:" line (3.88 s), the earliest of all logs; a read before that line or after the stage is on
-        # screen gives no time (METRO before it)
-        self.assertEqual(t['at'], {str(CHUNK['LVL/CENTRAL.NGP']): 100, str(CHUNK['MON/MONKEY0.NGP']): 120, str(CHUNK['MON/LIZARD0.NGP']): 1120})
+        # ms after the log's "[match] 1:" line (3.88 s): a stage's times come from its stage log only (CENTRAL at 620, not the lizard
+        # run's 100), a monster's from its monster log; a costume no log wore takes the times of the costume its log wore
+        self.assertEqual(t['at']['stages'], {'1': {str(CHUNK['LVL/CENTRAL.NGP']): 620}})
+        self.assertEqual(t['at']['monsters']['1'], {str(CHUNK['MON/MONKEY0.NGP']): 120, str(CHUNK['MON/MONKEY1.NGP']): 120})
+        self.assertEqual(t['at']['monsters']['3'], {str(CHUNK[f'MON/LIZARD{c}.NGP']): 1120 for c in range(3)})
+
+    def test_a_chunk_s_kind_comes_from_its_files_and_the_earliest_kind_wins(self):
+        # own files 0, sound banks 1, music headers 2, music 3 (VAG/*.VPK of 2 MiB or more); chunk 3 holds the end of a bank and the
+        # start of the music: a bank chunk
+        files = [(0, MIB, 'LVL/CENTRAL.NGP'), (SECTORS_PER_MIB, 5 * MIB // 2, 'SND/GENAM_LS.BNK'),
+                 (7 * SECTORS_PER_MIB // 2, 3 * MIB, 'VAG/GEN1AMB.VPK'), (7 * SECTORS_PER_MIB, MIB, 'VAG/SHORT.VPK')]
+        self.assertEqual(wmc.chunk_kinds([0, 1, 2, 3, 4, 5, 6, 7], files), {'1': 1, '2': 1, '3': 1, '4': 3, '5': 3, '6': 3})
+
+    def test_a_chunk_with_a_music_stream_s_first_sector_is_a_header_chunk(self):
+        # the load reads each stream's header after the banks and before the music proper
+        files = [(0, MIB, 'LVL/CENTRAL.NGP'), (SECTORS_PER_MIB, 3 * MIB, 'VAG/GEN1AMB.VPK')]
+        self.assertEqual(wmc.chunk_kinds([0, 1, 2, 3], files), {'1': 2, '2': 3, '3': 3})
 
     def test_a_music_stream_s_first_chunk_stays_with_the_load(self):
         big = 3 * MIB

@@ -17,26 +17,33 @@ function costumesFor(members) {
 }
 
 // The chunks of game.iso a match on `stage` (a stage number, or a map id: no stage list) with `members` ({monster, skin}) loads, in the
-// order the fight's load first reads them (table.at, ms after the match starts), then the ones it has no time for by number.
+// order the fight's load reads them: by kind (table.kind: own files 0, sound banks 1, music 2), then by the first read in the log of
+// the list that has the chunk (table.at.stages, table.at.monsters: ms after the match starts), the ones without a time after, by number.
 // `music: false` leaves out the stage chunks only its music covers (table.music), which the game reads once the stage is on screen
 // A fight of 3 fighters or more loads the low resolution sound banks (table.many) in place of the 2-fighter ones (of exactly 3, but the
 // first fighter's: SoundManager::loadRTSoundBanks): a monster's chunks that only its 2-fighter bank covers (its `few`) are left out
 // then, unless another list of the match has them
 function matchChunkList(table, stage, members, { music = true } = {}) {
   const late = new Set(music ? [] : table.music?.[stage] ?? []);
-  const out = new Set((table.stages?.[stage] ?? []).filter((c) => !late.has(c)));
+  const out = new Set(), time = new Map();
+  const add = (c, ms) => {
+    out.add(c);
+    if (ms !== undefined && !(time.get(c) <= ms)) time.set(c, ms);
+  };
+  for (const c of (table.stages?.[stage] ?? []).filter((c) => !late.has(c))) add(c, table.at?.stages?.[stage]?.[c]);
   const many = members.length >= 3;
-  if (many) for (const c of table.many ?? []) out.add(c);
+  if (many) for (const c of table.many ?? []) add(c);
   costumesFor(members).forEach((costume, i) => {
     const m = table.monsters?.[members[i].monster];
     if (!m) return;
     const full = !many || (members.length === 3 && i === 0);
     const few = new Set(full ? [] : m.few ?? []);
-    for (const c of m.all) if (!few.has(c)) out.add(c);
-    for (const c of (costume === null ? [] : m.costumes[costume] ?? [])) out.add(c);
+    const at = table.at?.monsters?.[members[i].monster];
+    for (const c of m.all) if (!few.has(c)) add(c, at?.[c]);
+    for (const c of (costume === null ? [] : m.costumes[costume] ?? [])) add(c, at?.[c]);
   });
-  const at = (c) => table.at?.[c] ?? Infinity;
-  return [...out].sort((a, b) => at(a) - at(b) || a - b);
+  const kind = (c) => table.kind?.[c] ?? 0, at = (c) => time.get(c) ?? Infinity;
+  return [...out].sort((a, b) => kind(a) - kind(b) || at(a) - at(b) || a - b);
 }
 
 // WOTM_MATCH ("<monster>[:<skin>],...,<stage>", web/lobby.js matchEnv) as {stage, members}; null when there is none
