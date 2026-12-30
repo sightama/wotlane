@@ -18,13 +18,14 @@ const USAGE = `usage: node tools/browser_mp_test/lone_world.mjs --site <web_dist
   --rotate 180        the world's rotation (--world-rotate, seconds): a city change within --secs
   --stages 11,4       the test world's cities (--world-stages); --warm-stages 1,2 the warm visit's cities (two at least), none among them
   --expect stay       stay: pass when never taken out, with a city change and in a fight at the end; out: pass when taken out both
-                      for no_first_frame and for behind_clock (the server before the lone-player rule); with --cold, join-out: pass
+                      for no_first_frame and for behind_clock (the server before the lone-player rule); behind: pass when taken out for
+                      behind_clock (the second old-server setup, with --http-mbps 0); with --cold, join-out: pass
                       when its seat went before its game connected, join-in: pass when its game reached the fight
   --cold              no warm visit: a first time visitor with an empty profile, throttled from the first byte
   --hands-off         never click the join button for the page (it must join again by itself); with --cold, --expect self-rejoin:
                       pass when its seat went before its game connected, it said why and reached a fight by itself
   --rtt 245           the page's round trip to the server, ms (a lag proxy link)
-  --http-mbps 1.4     the page's downloads (the disc read over the network) at most this many megabits/s, on the test visit (the warm one is not held back)
+  --http-mbps 1.4     the page's downloads (the disc read over the network) at most this many megabits/s, on the test visit (the warm one is not held back); 0: not held back
   --spin 0            WOTM_FRAMESPIN=<ms> for the page's game: a slower device (0: none)
   --browser chromium  chromium (software GL: a slow device already) or chromium-gpu
   --out <dir>         default runtime/lone_world/<time>: server.log, diag/, page.log, summary.json
@@ -57,7 +58,7 @@ function parseArgs(argv) {
   }
   if (!o.site || !o.data) { console.error(USAGE); process.exit(2); }
   if (!['chromium', 'chromium-gpu'].includes(o.browser)) { console.error('--browser: chromium or chromium-gpu'); process.exit(2); }
-  if (!['stay', 'out', 'join-out', 'join-in', 'self-rejoin'].includes(o.expect)) { console.error('--expect: stay, out, join-out, join-in or self-rejoin'); process.exit(2); }
+  if (!['stay', 'out', 'behind', 'join-out', 'join-in', 'self-rejoin'].includes(o.expect)) { console.error('--expect: stay, out, behind, join-out, join-in or self-rejoin'); process.exit(2); }
   if (['join-out', 'join-in', 'self-rejoin'].includes(o.expect) !== o.cold) { console.error('--expect join-out, join-in and self-rejoin go with --cold, stay and out without it'); process.exit(2); }
   if ((o.expect === 'self-rejoin') !== o.handsOff) { console.error('--expect self-rejoin goes with --hands-off'); process.exit(2); }
   if (o.warmStages.split(',').some((s) => o.stages.split(',').includes(s))) { console.error('--warm-stages must share no city with --stages'); process.exit(2); }
@@ -92,7 +93,8 @@ export function droppedReasons(diagText) {
   return diagText.split('\n').map((l) => / event=dropped player=Lone reason=([a-z_]+)/.exec(l)?.[1]).filter(Boolean);
 }
 
-// the arm's verdict: the old server must take the page out both ways; the new one must keep it in, across a city change, to the end;
+// the arm's verdict: the old server must take the page out both ways (or, behind, for falling behind its clock: a second setup whose
+// page downloads unthrottled, so its first frame comes in time and only its slow game is left); the new one must keep it in, across a city change, to the end;
 // a first time visitor (--cold): the old server lets its seat go while it downloads (join-out), the new one lets it in (join-in);
 // with --hands-off, self-rejoin: its seat went, the page said why and joined a fight again by itself (web/world.js seatLetGo)
 export function armPassed({ expect, reasons, rotations, inFight, reached = 0, leftUnconnected = false, notes = [] }) {
@@ -100,6 +102,7 @@ export function armPassed({ expect, reasons, rotations, inFight, reached = 0, le
   if (expect === 'join-out') return leftUnconnected && reached === 0;
   if (expect === 'join-in') return reached > 0;
   if (expect === 'out') return reasons.includes('no_first_frame') && reasons.includes('behind_clock');
+  if (expect === 'behind') return reasons.includes('behind_clock');
   return reasons.length === 0 && rotations > 0 && inFight;
 }
 

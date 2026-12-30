@@ -81,3 +81,9 @@ test('inFightAtEnd: the page reached a fight after the last city change and has 
   assert.equal(inFightAtEnd([moved, reached, left].join('\n')), false);
   assert.equal(inFightAtEnd([moved, reached, left, reached].join('\n')), true);
 });
+
+test('armPassed behind: the old server took the page out for falling behind its clock (the second old-server setup)', () => {
+  assert.equal(armPassed({ expect: 'behind', reasons: ['behind_clock'], rotations: 0, inFight: false }), true);
+  assert.equal(armPassed({ expect: 'behind', reasons: ['no_first_frame'], rotations: 0, inFight: false }), false);
+  assert.equal(armPassed({ expect: 'behind', reasons: [], rotations: 1, inFight: true }), false);
+});
