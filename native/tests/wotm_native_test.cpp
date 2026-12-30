@@ -2651,6 +2651,156 @@ namespace
         e.setReader(nullptr);
     }
 
+    // Runs of a stream's samples as the loader read them: when each began and ended, and how many sectors it asked for
+    struct LoadRun
+    {
+        std::chrono::steady_clock::time_point from, to;
+        uint32_t sectors = 0;
+    };
+    struct RunLog
+    {
+        std::mutex m;
+        std::vector<LoadRun> runs;
+        std::vector<LoadRun> snapshot()
+        {
+            std::lock_guard<std::mutex> g(m);
+            return runs;
+        }
+    };
+    // A reader of `music` at LSN `at` (each run of more than one sector taking `runMs`, logged) and a short stream at `at` + 1 (logged in
+    // `voice`)
+    wotm::snd::Engine::Reader timedReader(uint32_t at, const std::vector<uint8_t> &music, const std::vector<uint8_t> &small, int runMs, RunLog &log, RunLog &voice)
+    {
+        return [at, &music, &small, runMs, &log, &voice](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn == at ? music : small;
+            if ((lsn != at && lsn != at + 1) || sectors * 2048u > f.size())
+                return false;
+            LoadRun r{std::chrono::steady_clock::now(), {}, sectors};
+            if (lsn == at && sectors > 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(runMs));
+            std::memcpy(dst, f.data(), sectors * 2048u);
+            r.to = std::chrono::steady_clock::now();
+            if (sectors > 1)
+            {
+                RunLog &to = lsn == at ? log : voice;
+                std::lock_guard<std::mutex> g(to.m);
+                to.runs.push_back(r);
+            }
+            return true;
+        };
+    }
+    double msBetween(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b)
+    {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    }
+    void settleStreams(wotm::snd::Engine &e, int ms)
+    {
+        for (int i = 0; i < ms / 5 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    // Music that was held loads paced once released: after each run that was a download the loader leaves the line as long again, so the
+    // music takes at most about half of it, and a voice that comes meanwhile loads in the pause instead of after the whole music
+    TEST(sound_engine_released_music_loads_paced_and_lets_a_voice_through)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500), small = testStream(40);
+        RunLog log, voice;
+        e.setReader(timedReader(780, big, small, 150, log, voice));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        CHECK(e.playStream(780, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the first run takes 150 ms: this is its pause
+        CHECK(e.playStream(781, 0x400, 0, 1) != 0);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded());
+        const auto runs = log.snapshot(), voiceRuns = voice.snapshot();
+        CHECK(runs.size() == 3);
+        for (size_t k = 1; k < runs.size(); ++k)
+        {
+            const double took = msBetween(runs[k - 1].from, runs[k - 1].to), gap = msBetween(runs[k - 1].to, runs[k].from);
+            CHECK(gap >= 0.9 * took);
+        }
+        CHECK(voiceRuns.size() == 1);
+        CHECK(!voiceRuns.empty() && !runs.empty() && voiceRuns[0].to < runs.back().from);   // the voice did not wait for the whole music
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Music that was never held loads as before, run after run, and so does held music whose runs come at once (the cache has it)
+    TEST(sound_engine_music_never_held_or_cached_loads_unpaced)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500), small = testStream(40);
+        auto gaps = [&](uint32_t at, bool hold, int runMs) {
+            RunLog log, voice;
+            e.setReader(timedReader(at, big, small, runMs, log, voice));
+            e.setFrameLocked(true);
+            e.setMusicLoadDelay(0, 0);
+            e.holdMusic(hold);
+            CHECK(e.playStream(at, 0x400, 0, 1) != 0);
+            e.stageOnScreen();
+            if (hold)
+                CHECK(e.holdMusic(false) == 1);
+            settleStreams(e, 3000);
+            CHECK(e.streamsLoaded());
+            const auto runs = log.snapshot();
+            CHECK(runs.size() == 3);
+            double most = 0;
+            for (size_t k = 1; k < runs.size(); ++k)
+                most = std::max(most, msBetween(runs[k - 1].to, runs[k].from));
+            e.stopAll();
+            return most;
+        };
+        CHECK(gaps(790, false, 150) < 40.0);   // a download, never held
+        CHECK(gaps(800, true, 0) < 40.0);      // held, but cached
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Rollbacks and restored states while the music is held neither queue it twice nor drop it: one load waits, and it reads its samples
+    // once when released
+    TEST(sound_engine_held_music_survives_rollbacks_and_loads_once)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500), small = testStream(40);
+        RunLog log, voice;
+        e.setReader(timedReader(810, big, small, 0, log, voice));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        CHECK(e.playStream(810, 0x400, 0, 1) != 0);
+        e.advanceFrame(5);
+        rb::Snapshot playing;
+        st.save(playing, 0);
+        CHECK(st.load(before));    // a rollback to before it started: the game starts it again
+        CHECK(e.playStream(810, 0x400, 0, 1) != 0);
+        CHECK(st.load(playing));   // a restored state naming it
+        CHECK(st.load(playing));
+        e.advanceFrame(5);
+        CHECK(log.snapshot().empty());
+        CHECK(e.holdMusic(false) == 1);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded());
+        uint32_t sectors = 0;
+        for (const LoadRun &r : log.snapshot())
+            sectors += r.sectors;
+        CHECK(log.snapshot().size() == 3 && sectors == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // Music whose samples come late starts from silence over a short fade, not with a click: output gain only, outside the sound state
     TEST(sound_engine_late_music_fades_in)
     {
