@@ -2486,8 +2486,9 @@ namespace
         const std::vector<uint8_t> *file;
         int headerMs = 0;
     };
-    // A reader of whole streams: a stream's run k at its LSN plus the run's first sector, each run of more than one sector logged under
-    // its stream's LSN in `log`. A read out of every stream fails, and a load that breaks off reads fewer sectors (sectorsOf)
+    // A reader of whole streams: a stream's run k at its LSN plus the run's first sector, each run (every read but the header's, its first
+    // sector alone) logged under its stream's LSN in `log`. A read out of every stream fails, and a load that breaks off reads fewer
+    // sectors (sectorsOf)
     struct DiscLog
     {
         std::mutex m;
@@ -2507,7 +2508,7 @@ namespace
                 if (from == 0 && sectors == 1 && d.headerMs)
                     std::this_thread::sleep_for(std::chrono::milliseconds(d.headerMs));
                 std::memcpy(dst, d.file->data() + size_t(from) * 2048u, sectors * 2048u);
-                if (sectors > 1)
+                if (from > 0 || sectors > 1)
                 {
                     std::lock_guard<std::mutex> g(log.m);
                     log.runs.emplace_back(d.lsn, sectors);
@@ -3732,13 +3733,8 @@ namespace
         std::memcpy(stereo.data(), " KPV", 4);
         const uint32_t fields[5] = {perCh, start, pair, 24000, 2};
         std::memcpy(stereo.data() + 4, fields, sizeof fields);
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            const std::vector<uint8_t> &f = lsn == 550 ? mono : stereo;
-            if ((lsn != 550 && lsn != 551) || sectors * 2048u > f.size())
-                return false;
-            std::memcpy(dst, f.data(), sectors * 2048u);
-            return true;
-        });
+        DiscLog log;
+        e.setReader(discReader({{550, &mono}, {2551, &stereo}}, log));
         e.setFrameLocked(true);
         CHECK(e.playStream(550, 0x400, 0, 1) != 0);
         e.waitStreams();
@@ -3758,8 +3754,9 @@ namespace
         CHECK(!st.load(withField(2, 4000)));   // a size that is not its samples'
         CHECK(!st.load(withField(0, 0xFFFFFFFFu)));   // a place whose sectors run past 32 bits, its samples given (saved again for the next joiner)
         e.stopAll();
-        CHECK(e.playStream(551, 0x400, 0, 1) != 0);
+        CHECK(e.playStream(2551, 0x400, 0, 1) != 0);
         e.waitStreams();
+        CHECK(sectorsOf(log, 2551) == 1);   // its samples, the sector after its header: read whole
         rb::Snapshot two;
         st.save(two, 0);
         CHECK(two.blobs.size() == 2u && two.remade == std::vector<uint8_t>({1, 1}));
