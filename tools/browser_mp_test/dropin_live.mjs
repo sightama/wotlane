@@ -17,6 +17,8 @@
 //   buttons through the fight, which wakes the copy VM (the server wants it only for real input); the joiner comes in once the server's
 //   copy referees the fight (and not before --join-after), and the run passes only if the copy alone sent the joiner its state
 //   ("(server) sends the fight's state"). With the copy VM asleep at the start this starts it: on the live site only in a release QA.
+//   The server's log is read from M1's own join on: run it while the world is empty, so the members start the fight (the run never
+//   begins inside a fight already going).
 //   --no-press (with --copy): the same run without the presses, a run that must fail when only real input wakes the copy
 //   (tools/browser_mp_test/dropin_copy_local.sh runs both against a local server and copy host)
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -169,7 +171,7 @@ try {
   console.log(`stopped: ${e.message}`);
 } finally {
   pressing = false;
-  await pressed;
+  await Promise.race([pressed, sleep(5000)]);   // a hung page must not keep the logs below from being written
   // every page's log, pass or fail: a run that fails on a live site can't be run again the same way
   for (const p of pages) writeFileSync(joinPath(out, `${p.name}.log`), [await logOf(p.page), ...p.errors].join('\n') + '\n');
   console.log(`page logs: ${out}`);

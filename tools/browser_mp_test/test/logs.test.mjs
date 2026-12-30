@@ -279,6 +279,17 @@ test('copyServedJoin fails when the copy failed and the server asked the members
   assert.equal(copyServedJoin(streamFirst, 'J1e0c').ok, true);
 });
 
+test('copyServedJoin needs the joiner\'s takeover and fails when the copy did not send the state', async () => {
+  const { copyServedJoin } = await import('../lib/logs.mjs');
+  const noTakeover = copyJoin.split('\n').filter((l) => !l.includes('J1e0c takes seat')).join('\n');
+  assert.equal(copyServedJoin(noTakeover, 'J1e0c').ok, false);
+  assert.match(copyServedJoin(noTakeover, 'J1e0c').why, /never took its seat over/);
+  const copyFailed = copyJoin.replace("[server] lobby WRLD: J1e0c takes seat",
+    "[server] lobby WRLD: the server's copy did not send the fight's state; asking again without it\n[server] lobby WRLD: J1e0c takes seat");
+  assert.equal(copyServedJoin(copyFailed, 'J1e0c').ok, false);
+  assert.match(copyServedJoin(copyFailed, 'J1e0c').why, /did not send the fight's state/);
+});
+
 test('fromRunStart keeps the server log from this run\'s own first member joining the world', async () => {
   const { fromRunStart } = await import('../lib/logs.mjs');
   const log = [

@@ -127,16 +127,19 @@ export function copyServedJoin(serverLog, name) {
   const at = lines.findIndex((l) => l.includes(`lobby WRLD: ${name} joins the fight in seat `));
   if (at < 0) return { ok: false, why: `${name} never joined the fight in the server's log` };
   // the join ends when the joiner takes its seat (classic) or runs the game itself (stream-first); the server asks other senders
-  // in between when one fails, so every state sent in that span counts
+  // in between when one fails, so every state sent in that span counts, and a sender that failed there fails the check
   const end = lines.findIndex((l, i) => i > at &&
     (l.includes(`lobby WRLD: ${name} takes seat `) || new RegExp(`lobby WRLD: ${name} in seat \\d+ runs the game from frame`).test(l)));
-  const sent = lines.slice(at + 1, end < 0 ? lines.length : end)
-    .filter((l) => /lobby WRLD: .+ sends? the fight's state at frame \d+ for \d+ joiner/.test(l));
+  const span = lines.slice(at + 1, end < 0 ? lines.length : end);
+  const sent = span.filter((l) => /lobby WRLD: .+ sends? the fight's state at frame \d+ for \d+ joiner/.test(l));
   if (!sent.length) return { ok: false, why: `no state was sent after ${name} joined` };
+  if (end < 0) return { ok: false, why: `${name} never took its seat over in the server's log` };
   for (const l of sent) {
     const donors = /lobby WRLD: (.+) sends? the fight's state/.exec(l)[1];
     if (donors !== '(server)') return { ok: false, why: `${name}'s state came from ${donors}, not the copy: ${l}` };
   }
+  const failed = span.find((l) => /lobby WRLD: .+ did not send the fight's state/.test(l));
+  if (failed) return { ok: false, why: `a sender failed during ${name}'s join: ${failed}` };
   return { ok: true, why: `the copy sent ${name} its state: ${sent.join(' | ')}` };
 }
 

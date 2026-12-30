@@ -68,28 +68,46 @@ EOF
 chmod 755 "$out/wake.sh"
 rm -f "$out/wake.log" "$out/copyhost.pid"
 
-pids=""
+# every process this script starts is stopped on any exit: an early stop, INT, TERM or the end of the run
+pids="" serverpid="" nodepid=""
 cleanup() {
+    set +e
+    trap - EXIT INT TERM
     [ -f "$out/copyhost.pid" ] && kill "$(cat "$out/copyhost.pid")" 2>/dev/null
-    for p in $pids; do kill "$p" 2>/dev/null || true; done
-    wait 2>/dev/null || true
+    for p in $nodepid $pids; do kill "$p" 2>/dev/null; done
+    wait 2>/dev/null
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 "$server" --port "$tcp" --ws-port "$ws" --world --world-bots --world-wait 20 --diag-dir "$out/diag" \
     --copy-secret-file "$out/copy.secret" --copy-listen "127.0.0.1:$copyport" --copy-wake "$out/wake.sh" --copy-wake-idle 1 \
     >"$out/server.log" 2>&1 &
-pids="$pids $!"
+serverpid=$!
+pids="$pids $serverpid"
 python3 "$repo/tools/serve_web.py" --port "$web" --site "$site" --data "$runtime/web_data" >"$out/serve_web.log" 2>&1 &
 pids="$pids $!"
+# both servers answer before the run: a dead wotm_server would otherwise pass for a --no-press proof
+up=0
+for _ in $(seq 1 100); do
+    kill -0 "$serverpid" 2>/dev/null || { echo "dropin_copy_local: wotm_server exited before the run (see $out/server.log)" >&2; exit 2; }
+    nc -z 127.0.0.1 "$tcp" 2>/dev/null && { up=1; break; }
+    sleep 0.2
+done
+[ "$up" -eq 1 ] || { echo "dropin_copy_local: wotm_server never listened on port $tcp (see $out/server.log)" >&2; exit 2; }
 up=0
 for _ in $(seq 1 50); do curl -sf "http://127.0.0.1:$web/" >/dev/null && { up=1; break; }; sleep 0.2; done
 [ "$up" -eq 1 ] || { echo "dropin_copy_local: the site never answered on port $web (see $out/serve_web.log)" >&2; exit 2; }
 
 status=0
 node "$repo/tools/browser_mp_test/dropin_live.mjs" --url "http://127.0.0.1:$web/?server=ws://127.0.0.1:$ws" --browser "$browser" \
-    --copy $nopress --server-log "$out/server.log" --out "$out/pages" >"$out/dropin.txt" 2>&1 || status=$?
+    --copy $nopress --server-log "$out/server.log" --out "$out/pages" >"$out/dropin.txt" 2>&1 &
+nodepid=$!
+wait "$nodepid" || status=$?
+nodepid=""
 grep -E 'copy|state|seat|stopped|PASSED|FAILED' "$out/dropin.txt" || true
 echo "wake script runs: $(tr '\n' ' ' < "$out/wake.log" 2>/dev/null || echo none)"
 echo "logs: $out"
+kill -0 "$serverpid" 2>/dev/null || { echo "dropin_copy_local: wotm_server exited during the run, so the run proves nothing (see $out/server.log)" >&2; exit 2; }
 exit "$status"
