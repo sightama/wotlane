@@ -2,27 +2,35 @@
 // ABOUTME: device, for minutes and across a city change: says whether the server took it out and what the page showed meanwhile.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { REPO, chromiumOptions, freePort, loadPlaywright, startLagProxy, startLocal, webglRenderer } from './lib/infra.mjs';
 import { Player, sleep } from './lib/player.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/lone_world.mjs --site <web_dist> --data <web_data> [options]
-  A local wotm_server --world --world-bots --server-clock whose copy host never connects (--copy-listen on a port nobody dials: every
-  fight's copy fails no-host, as on live while the copy VM sleeps), and one headless muted page that joins the world alone (7 bots).
+  A local wotm_server with the live world's flags (LIVE_FLAGS) whose copy host never connects (--copy-listen on a port nobody dials:
+  every fight's copy fails no-host, as on live while the copy VM sleeps), and one headless muted page that joins the world alone. First
+  an unthrottled visit in the same browser profile to a second local server whose world plays --warm-stage: the page, its wasm, boot
+  files and that stage's disc chunks are cached, the test stages' are not (a returning visitor whose game is there, as on the phone).
+  Then the throttled visit to the test server; the page joins again whenever the join button comes back, as a player would.
   --server <file>     the wotm_server to test (default native/net/build/wotm_server)
   --secs 240          how long the page plays once it joined
   --rotate 180        the world's rotation (--world-rotate, seconds): a city change within --secs
+  --stages 11,4       the test world's cities (--world-stages); --warm-stage 1 the warm visit's city, not among them
+  --expect stay       stay: pass when never taken out, with a city change and in a fight at the end; out: pass when taken out both
+                      for no_first_frame and for behind_clock (the server before the lone-player rule)
   --rtt 245           the page's round trip to the server, ms (a lag proxy link)
-  --http-mbps 1.4     the page's downloads (the disc read over the network) at most this many megabits/s, from its first join
+  --http-mbps 1.4     the page's downloads (the disc read over the network) at most this many megabits/s, on the test visit (the warm one is not held back)
   --spin 0            WOTM_FRAMESPIN=<ms> for the page's game: a slower device (0: none)
   --browser chromium  chromium (software GL: a slow device already) or chromium-gpu
   --out <dir>         default runtime/lone_world/<time>: server.log, diag/, page.log, summary.json
-Prints the server's take-outs, the fights the page started, the city changes, the page's game frames a second (its diag reports),
-its reloads and the stall texts it showed. Exit 0 when the page was never taken out, saw a city change and is in a fight at the end.`;
+Prints the server's take-outs and their reasons, the fights the page started, the city changes, the page's game frames a second (its
+diag reports), its reloads and rejoins, the stall texts it showed and the disc chunks cached before and during the test. Exit 0 when
+the arm passed (--expect).`;
 
 function parseArgs(argv) {
   const o = { site: '', data: '', server: join(REPO, 'native/net/build/wotm_server'), secs: 240, rotate: 180, rtt: 245, httpMbps: 1.4, spin: 0,
-    browser: 'chromium', out: join(REPO, 'runtime/lone_world', new Date().toISOString().replace(/[:.]/g, '-')) };
+    stages: '11,4', warmStage: 1, expect: 'stay', browser: 'chromium', out: join(REPO, 'runtime/lone_world', new Date().toISOString().replace(/[:.]/g, '-')) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], v = () => { if (i + 1 >= argv.length) { console.error(`${a} needs a value\n${USAGE}`); process.exit(2); } return argv[++i]; };
     if (a === '--site') o.site = v();
@@ -33,6 +41,9 @@ function parseArgs(argv) {
     else if (a === '--rtt') o.rtt = Number(v());
     else if (a === '--http-mbps') o.httpMbps = Number(v());
     else if (a === '--spin') o.spin = Number(v());
+    else if (a === '--stages') o.stages = v();
+    else if (a === '--warm-stage') o.warmStage = Number(v());
+    else if (a === '--expect') o.expect = v();
     else if (a === '--browser') o.browser = v();
     else if (a === '--out') o.out = v();
     else if (a === '-h' || a === '--help') { console.log(USAGE); process.exit(0); }
@@ -40,6 +51,8 @@ function parseArgs(argv) {
   }
   if (!o.site || !o.data) { console.error(USAGE); process.exit(2); }
   if (!['chromium', 'chromium-gpu'].includes(o.browser)) { console.error('--browser: chromium or chromium-gpu'); process.exit(2); }
+  if (!['stay', 'out'].includes(o.expect)) { console.error('--expect: stay or out'); process.exit(2); }
+  if (o.stages.split(',').map(Number).includes(o.warmStage)) { console.error('--warm-stage must not be one of --stages'); process.exit(2); }
   return o;
 }
 
@@ -54,6 +67,30 @@ export function serverEvents(log) {
   };
 }
 
+// why the server took the page out (its diag event=dropped reasons), in order
+export function droppedReasons(diagText) {
+  return diagText.split('\n').map((l) => / event=dropped player=Lone reason=([a-z_]+)/.exec(l)?.[1]).filter(Boolean);
+}
+
+// the arm's verdict: the old server must take the page out both ways; the new one must keep it in, across a city change, to the end
+export function armPassed({ expect, reasons, rotations, inFight }) {
+  if (expect === 'out') return reasons.includes('no_first_frame') && reasons.includes('behind_clock');
+  return reasons.length === 0 && rotations > 0 && inFight;
+}
+
+// the live world server's flags (server.env on wotlane-small), less the copy VM's wake and the voice
+const LIVE_FLAGS = ['--world', '--world-vote', '45', '--world-park-seats', '--clock-own-start', '--copy-stall-keeps-seats', '--copy-restart',
+  '--server-clock', '--thin-stream'];
+
+// the disc chunks (1 MiB each) the page keeps in its Cache API (disc_cache.js), all files
+async function cachedDiscChunks(page) {
+  return page.evaluate(async () => {
+    let n = 0;
+    for (const name of await caches.keys()) if (name.includes('game.iso')) n += (await (await caches.open(name)).keys()).length;
+    return n;
+  }).catch(() => -1);
+}
+
 // the page's game frames a second over its periodic diag reports in a fight (frame above 0)
 export function pageGfps(diagText) {
   return diagText.split('\n').filter((l) => l.includes('src=client') && l.includes('why=periodic') && / frame=[1-9]/.test(l))
@@ -66,29 +103,53 @@ async function main() {
   const diagDir = join(o.out, 'diag');
   const secret = join(o.out, 'copy.secret');
   writeFileSync(secret, randomBytes(16).toString('hex') + '\n');
-  const target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir,
-    serverArgs: ['--world', '--world-bots', '--world-wait', '5', '--world-rotate', String(o.rotate), '--server-clock',
-      '--copy-secret-file', secret, '--copy-listen', `127.0.0.1:${await freePort()}`] });
+  const build = JSON.parse(readFileSync(join(o.site, 'version.json'), 'utf8')).sim;
+  const worldArgs = async (stages) => [...LIVE_FLAGS, '--world-build', build, '--world-rotate', String(o.rotate), '--world-stages', stages,
+    '--copy-secret-file', secret, '--copy-listen', `127.0.0.1:${await freePort()}`];
+  const target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs: await worldArgs(o.stages) });
+  // the warm visit's server: same page origin (the web server above), so the same caches
+  const warmWs = await freePort();
+  const warmLog = join(o.out, 'warm_server.log');
+  const warm = spawn(o.server, ['--port', String(await freePort()), '--ws-port', String(warmWs), ...(await worldArgs(String(o.warmStage)))],
+    { stdio: ['ignore', 'pipe', 'pipe'] });
+  let warmText = '';
+  warm.stdout.on('data', (d) => { warmText += d; });
+  warm.stderr.on('data', (d) => { warmText += d; });
   const proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: o.rtt, jitter: 0 }], spikes: [], losses: [], uplinks: [], logPath: join(o.out, 'proxy.log') });
   const pw = await loadPlaywright();
   const browser = await pw.chromium.launch(chromiumOptions({ browser: o.browser }));
   const notes = [];
-  let reloads = -1, code = 1;
+  let reloads = -1, rejoins = 0, code = 1, warmChunks = -1;
   try {
     const url = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[0]}&WOTM_AIVSAI=1&world=1`;
-    const p = await Player.open(browser, { name: 'Lone', index: 0, monster: 3, url, env: o.spin > 0 ? { WOTM_FRAMESPIN: String(o.spin) } : {} });
-    const renderer = await webglRenderer(p.page);
-    console.log(`page draws with ${renderer || 'no renderer named'}`);
-    p.page.on('load', () => { ++reloads; });
-    reloads = 0;
+    const warmUrl = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${warmWs}&WOTM_AIVSAI=1&world=1`;
+    const p = await Player.open(browser, { name: 'Lone', index: 0, monster: 3, url: warmUrl, env: o.spin > 0 ? { WOTM_FRAMESPIN: String(o.spin) } : {} });
+    // warm visit: unthrottled, until the page's game reached the warm fight and played 15 s of it (5 min at most)
+    await p.page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
+    await p.page.click('#joinWorld');
+    const warmUntil = Date.now() + 300000;
+    while (!/Lone reached the match/.test(warmText) && Date.now() < warmUntil) await sleep(1000);
+    if (!/Lone reached the match/.test(warmText)) throw new Error('the warm visit never reached its fight (warm_server.log)');
+    await sleep(15000);
+    warmChunks = await cachedDiscChunks(p.page);
+    console.log(`warm visit: stage ${o.warmStage}, ${warmChunks} disc chunk(s) cached`);
+    await p.page.goto('about:blank');
+    warm.kill('SIGTERM');
+    writeFileSync(warmLog, warmText);
     if (o.httpMbps > 0) {
       const cdp = await p.page.context().newCDPSession(p.page);
       await cdp.send('Network.enable');
       await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: (o.httpMbps * 1e6) / 8, uploadThroughput: -1 });
     }
+    await p.page.goto(url);
+    const renderer = await webglRenderer(p.page);
+    console.log(`page draws with ${renderer || 'no renderer named'}`);
+    p.page.on('load', () => { ++reloads; });
+    reloads = 0;
     await p.page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
     await p.page.click('#joinWorld');
     await p.toGameViewport().catch(() => {});
+    const testStartChunks = await cachedDiscChunks(p.page);
     const until = Date.now() + o.secs * 1000;
     let last = '';
     while (Date.now() < until) {
@@ -98,6 +159,12 @@ async function main() {
         return [vis('stallText'), vis('frontMsg')].filter(Boolean).join(' | ');
       }).catch(() => '(page reloading)');
       if (seen && seen !== last) { notes.push(`${new Date().toISOString().slice(11, 19)} ${seen}`); last = seen; }
+      // a player who was sent back to the front page joins again
+      if (await p.page.locator('#joinWorld:not([hidden])').isVisible().catch(() => false)) {
+        await p.page.click('#joinWorld').catch(() => {});
+        notes.push(`${new Date().toISOString().slice(11, 19)} (joined again)`);
+        ++rejoins;
+      }
       await sleep(2000);
     }
     const ev = serverEvents(target.serverLog());
@@ -105,15 +172,22 @@ async function main() {
     const gfps = pageGfps(diagText);
     const median = gfps.length ? [...gfps].sort((a, b) => a - b)[gfps.length >> 1] : NaN;
     const inFight = /Lone reached the match/.test(target.serverLog().split('the world moves to stage').pop());
-    const summary = { options: o, renderer, ...ev, takenOutCount: ev.takenOut.length, gfpsMedian: median, gfpsReports: gfps.length, reloads, inFightAtEnd: inFight, notes };
+    const reasons = droppedReasons(diagText);
+    const endChunks = await cachedDiscChunks(p.page);
+    const summary = { options: o, build, renderer, ...ev, takenOutCount: ev.takenOut.length, reasons, gfpsMedian: median, gfpsReports: gfps.length,
+      reloads, rejoins, inFightAtEnd: inFight, discChunks: { warm: warmChunks, testStart: testStartChunks, end: endChunks }, notes };
     writeFileSync(join(o.out, 'summary.json'), JSON.stringify(summary, null, 2));
     console.log(`taken out ${ev.takenOut.length}x${ev.takenOut.length ? ': ' + ev.takenOut.map((l) => l.replace(/^.*lobby WRLD: /, '')).join(' / ') : ''}`);
     console.log(`fights with the page ${ev.fights}, reached ${ev.reached}, city changes ${ev.rotations}, in a fight at the end ${inFight}`);
     console.log(`page gfps median ${Number.isFinite(median) ? median.toFixed(1) : '-'} over ${gfps.length} reports; reloads ${reloads}`);
+    console.log(`take-out reasons: ${reasons.join(', ') || '-'}; rejoins ${rejoins}; disc chunks cached: warm ${warmChunks}, test start ${testStartChunks}, end ${endChunks}`);
     for (const n of notes) console.log(`page: ${n}`);
     console.log(`results: ${o.out}`);
-    code = ev.takenOut.length === 0 && ev.rotations > 0 && inFight ? 0 : 1;
+    const passed = armPassed({ expect: o.expect, reasons, rotations: ev.rotations, inFight });
+    console.log(`arm ${o.expect}: ${passed ? 'passed' : 'FAILED'}`);
+    code = passed ? 0 : 1;
   } finally {
+    if (warm.exitCode === null) { warm.kill('SIGTERM'); writeFileSync(warmLog, warmText); }
     await browser.close().catch(() => {});
     proxy.stop?.();
     await target.stop();

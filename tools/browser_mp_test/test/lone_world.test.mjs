@@ -1,8 +1,8 @@
 // ABOUTME: Tests for lone_world.mjs's readers: the server log's take-outs, fights and city changes for the lone page, and the page's
-// ABOUTME: game frames a second from its periodic diag reports. Run: node --test tools/browser_mp_test/test/
+// ABOUTME: game frames a second from its periodic diag reports, the reasons it was taken out and the verdict of an arm. Run: node --test tools/browser_mp_test/test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pageGfps, serverEvents } from '../lone_world.mjs';
+import { armPassed, droppedReasons, pageGfps, serverEvents } from '../lone_world.mjs';
 
 test('serverEvents counts the page\'s take-outs, its fights, the city changes and its arrivals', () => {
   const log = [
@@ -30,4 +30,24 @@ test('pageGfps reads the periodic reports of the fight only (frame above 0)', ()
     '2026-12-26T15:12:27Z src=server lobby=WRLD player=Lone slot=0 gfps=99 frame=5',
   ].join('\n');
   assert.deepEqual(pageGfps(text), [3.0, 13.6]);
+});
+
+test('droppedReasons lists why the server took the page out, in order, and nobody else', () => {
+  const text = [
+    '2026-12-26T15:10:02Z src=server lobby=WRLD event=dropped player=Lone reason=no_first_frame',
+    '2026-12-26T15:10:02Z src=server lobby=WRLD event=dropped player=Other reason=behind_clock behind_s=6.0',
+    '2026-12-26T15:12:40Z src=server lobby=WRLD event=dropped player=Lone reason=behind_clock behind_s=18.4',
+    '2026-12-26T15:12:41Z src=server lobby=WRLD event=left player=Lone frame=0',
+  ].join('\n');
+  assert.deepEqual(droppedReasons(text), ['no_first_frame', 'behind_clock']);
+});
+
+test('armPassed: the old arm must show both take-outs; the new arm none, a city change and a fight at the end', () => {
+  const both = ['no_first_frame', 'behind_clock'];
+  assert.equal(armPassed({ expect: 'out', reasons: both, rotations: 0, inFight: false }), true);
+  assert.equal(armPassed({ expect: 'out', reasons: ['behind_clock'], rotations: 1, inFight: false }), false);
+  assert.equal(armPassed({ expect: 'out', reasons: [], rotations: 1, inFight: true }), false);
+  assert.equal(armPassed({ expect: 'stay', reasons: [], rotations: 1, inFight: true }), true);
+  assert.equal(armPassed({ expect: 'stay', reasons: [], rotations: 0, inFight: true }), false);
+  assert.equal(armPassed({ expect: 'stay', reasons: ['lone_gone'], rotations: 1, inFight: true }), false);
 });
