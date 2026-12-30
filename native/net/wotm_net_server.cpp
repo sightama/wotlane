@@ -109,6 +109,7 @@ namespace wotm_net
 
     Server::Server(ServerConfig c) : cfg_(c), archive_(c.diagDir, diagLimits(c)), rng_(std::random_device{}())
     {
+        archive_.onWrite(c.onDiagWrite);
         lobbies_.resize(static_cast<size_t>(std::max(1, c.lobbies)));
         // a fight's watchers and the server's copy must fit in a peer's tag
         cfg_.spectators = std::min(cfg_.spectators, kTagStride - kWatcherTag - 1);
@@ -362,26 +363,46 @@ namespace wotm_net
         for (const ClosingTcp &c : tcpClosing_)
             sockets.push_back(c.link->handle());
         waitAnyReadable(sockets, ms);
+        // the pass after the wait is timed part by part: one over diag::PassTimer::kSlow holds every match and lobby, and gets a line
+        pass_.start(Clock::now(), archive_.busy());
+        const auto lap = [this](const char *part) { pass_.lap(part, Clock::now(), archive_.busy()); };
         drainClosingTcp();
+        lap("drainClosingTcp");
         acceptAndReadLobby();
+        lap("acceptAndReadLobby");
         serviceWebSockets();
+        lap("serviceWebSockets");
         serviceEnet(0);
+        lap("serviceEnet");
         tickMatches();
+        lap("tickMatches");
         tickCopies();
+        lap("tickCopies");
         tickCopyWake();
+        lap("tickCopyWake");
         tickWorld();
+        lap("tickWorld");
         tickWorldRotation();
+        lap("tickWorldRotation");
         tickWorldIdle();
+        lap("tickWorldIdle");
         tickLobbyPings();
+        lap("tickLobbyPings");
         expireGhosts();
+        lap("expireGhosts");
         enet_host_flush(host_);   // what those queued for ENet (the relays) goes out now, not after the next poll's wait
+        lap("enet_host_flush");
         updateCounts();
         logVisitors();
+        lap("logVisitors");
         if (archive_.enabled() && Clock::now() - lastPrune_ >= std::chrono::hours(1))
         {
             archive_.prune();
             lastPrune_ = Clock::now();
         }
+        lap("prune");
+        if (const std::string line = pass_.finish(Clock::now()); !line.empty())
+            log("%s", line.c_str());
     }
 
     bool Server::idle() const

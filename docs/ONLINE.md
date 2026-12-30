@@ -1300,6 +1300,11 @@ cause can be read afterwards without asking anyone to copy logs.
   while the folder is over `--diag-max-mb` (default 64); a file stops growing at 2 MB (a line says so), and players' reports only get
   three quarters of that, so the server's own lines always fit. Without `--diag-dir` (a server run on a PC to play with friends) no
   file is written.
+- **Slow loop passes.** The files are written on the server's loop, the thread that relays every match. A loop pass (everything after
+  its wait for a socket) that takes over 250 ms holds every match and lobby that long, and gets one journal line:
+  `[server] slow loop pass: <ms> ms; <part> <ms> ms, ...` with its three slowest parts (`tickMatches`, `serviceEnet`, ... as in
+  `Server::poll`). The diag file writes are timed on their own as `diag file writes` and taken out of the part that wrote them, so a
+  disk that blocks shows as itself. At most one line every 5 s; the next line says how many slow passes were left out since the one before.
 - **Privacy.** The lines hold the player's chosen name, the browser and device class above, and timings; no address, no user agent
   string, no language, and never chat text (the server's chat code is the only place that reads it, and it writes nothing). A DIAG line
   is checked by `native/net/wotm_net_diag.hpp`: keys are lower-case words, values are short tokens of letters, digits and `. _ : , / +

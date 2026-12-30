@@ -78,6 +78,7 @@ namespace wotm_net
         uint64_t diagMaxTotalBytes = 64ull << 20;
         uint64_t diagMaxFileBytes = 2ull << 20;
         int diagEveryMs = 5000;                 // during a match, the server's view of each player is written this often (0: never)
+        std::function<void()> onDiagWrite;     // tests: runs inside each diag file write and counts as its time (a slow disk)
         int summaryMinSecs = 10;                // a match of two or more players that lasted this long gets lines in the day's summary file (the match's own file always has them)
         int kickBanMs = 60000;                  // a member the owner removed can't join that lobby again for this long
         // the global world: one server-owned lobby (code proto::kWorldCode) that exists from the start and never closes. It has no owner and
@@ -1204,6 +1205,7 @@ namespace wotm_net
         std::vector<Lobby> lobbies_;
         diag::Archive archive_;
         Clock::time_point lastPrune_{};
+        diag::PassTimer pass_;   // times each loop pass for the line that names a slow one
         VisitorCounter visitors_{[] {
             static std::random_device rd;   // made when the server is, so a failure shows at start and not at midnight
             return (static_cast<uint64_t>(rd()) << 32) | rd();

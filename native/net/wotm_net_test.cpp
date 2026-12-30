@@ -7147,6 +7147,87 @@ namespace
         a.prune();
     }
 
+    // a server loop pass over 250 ms gets one line with its time and its slowest parts, the diag file writes timed on their own and
+    // taken out of the part that made them; a normal pass gets none, and a slow pass within 5 s of the last line is only counted
+    TEST(slow_loop_pass_names_its_slowest_parts_at_most_once_every_few_seconds)
+    {
+        using namespace std::chrono_literals;
+        using C = diag::PassTimer::Clock;
+        diag::PassTimer t;
+        const C::time_point t0{};
+        t.start(t0, 0ms);
+        t.lap("serviceEnet", t0 + 40ms, 0ms);
+        t.lap("tickWorld", t0 + 100ms, 0ms);
+        CHECK(t.finish(t0 + 100ms).empty());
+
+        const C::time_point t1 = t0 + 1s;
+        t.start(t1, 0ms);
+        t.lap("serviceEnet", t1 + 50ms, 0ms);
+        t.lap("tickMatches", t1 + 350ms, 280ms);   // 280 of its 300 ms were diag file writes
+        t.lap("tickWorld", t1 + 360ms, 280ms);
+        CHECK(t.finish(t1 + 400ms) == "slow loop pass: 400 ms; diag file writes 280 ms, serviceEnet 50 ms, tickMatches 20 ms");
+
+        for (int i = 0; i < 2; ++i)   // within 5 s of that line: counted, not logged
+        {
+            const C::time_point ti = t1 + 1s + 1s * i;
+            t.start(ti, 280ms);
+            t.lap("tickWorld", ti + 300ms, 280ms);
+            CHECK(t.finish(ti + 300ms).empty());
+        }
+        const C::time_point t2 = t1 + 6s;
+        t.start(t2, 280ms);
+        t.lap("tickWorld", t2 + 260ms, 280ms);
+        CHECK(t.finish(t2 + 260ms) == "slow loop pass: 260 ms; tickWorld 260 ms (2 slow passes not logged since the last line)");
+
+        const C::time_point t3 = t2 + 6s;
+        t.start(t3, 280ms);
+        t.lap("tickWorld", t3 + 1s, 280ms);
+        CHECK(t.finish(t3 + 1s) == "slow loop pass: 1000 ms; tickWorld 1000 ms");   // none skipped since the last line: no count
+        t.start(t3 + 7s, 280ms);
+        t.lap("tickCopies", t3 + 7s + 300ms, 280ms);
+        t.lap("tickWorld", t3 + 7s + 301ms, 280ms);
+        t.lap("tickWorldIdle", t3 + 7s + 302ms, 280ms);
+        t.lap("expireGhosts", t3 + 7s + 303ms, 280ms);   // the three slowest parts only
+        CHECK(t.finish(t3 + 7s + 303ms) == "slow loop pass: 303 ms; tickCopies 300 ms, tickWorld 1 ms, tickWorldIdle 1 ms");
+    }
+
+    // a slow diag file write on the server's own loop (a Windows disk that blocks) shows as one slow pass line naming the writes
+    TEST(slow_diag_file_write_is_logged_as_a_slow_loop_pass)
+    {
+        const fs::path dir = tempDir("slowpass");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        std::atomic<bool> slowed{false};
+        cfg.onDiagWrite = [&] {
+            if (!slowed.exchange(true))
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        };
+        std::mutex mu;
+        std::vector<std::string> lines;
+        cfg.logSink = [&](const std::string &line) {
+            std::lock_guard<std::mutex> lk(mu);
+            lines.push_back(line);
+        };
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        createLobby(a, "Lobby", "Ana", 3);   // its join is a diag line
+        waitForDiag(dir, "event=join");
+        rs.halt();
+        std::lock_guard<std::mutex> lk(mu);
+        std::vector<std::string> slow;
+        for (const std::string &l : lines)
+            if (l.rfind("[server] slow loop pass: ", 0) == 0)
+                slow.push_back(l);
+        CHECK(slow.size() == 1u);
+        if (slow.size() == 1u)
+        {
+            const size_t at = slow[0].find("; diag file writes ");
+            CHECK(at != std::string::npos);
+            CHECK(at != std::string::npos && std::atoi(slow[0].c_str() + at + 19) >= 400);
+        }
+    }
+
     // a page's report is journaled under its player's name and lobby, in that lobby's file; chat text never reaches the files
     TEST(diag_report_is_filed_under_the_player_and_never_holds_the_chat)
     {
