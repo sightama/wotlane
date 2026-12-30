@@ -119,18 +119,53 @@ export function fillPlan({ fill, seats, seatsGiven, bigSeats, native }) {
   return { seats: s, first, dropIns: fill - first, past16: bigSeats > 0 && fill >= 16 };
 }
 
-// The waiting page's variables (bigmap_wait.mjs): muted, and PS2X_STATS so its game prints the frame lines gameFrames counts
+// The waiting page's variables (bigmap_wait.mjs): muted, and PS2X_STATS so its game prints the frame lines waitTimeline counts
 // (native/runtime/wotm_present.inc prints them only with it)
 export const WAIT_PAGE_ENV = { WOTM_MUTE: '1', PS2X_STATS: '1' };
 
-// how many of the game's frame lines ("<s>s [native] frame <n> redraws=", one every 300 frames) a page's log holds
-export const gameFrames = (text) => (text.match(/^[\d.]+s \[native\] frame \d+ redraws=/gm) ?? []).length;
+// the game's frame line ("<s>s [native] frame <n> redraws=", one every 300 frames) and the first line the page logs as its game starts
+const FRAME_LINE = /^[\d.]+s \[native\] frame \d+ redraws=/;
+const BOOT_LINE = /^[\d.]+s \[boot\]\s+[\d.]+ s\s+starting the runtime/;
+
+// A bigmap_wait.mjs run's timeline, from the server's log (in its order) and what the harness saw with the time it saw it (ms): `lines`,
+// the lobby lines the page got ({t, l}), and `pageLines`, the page's log lines ({t, l}, across reloads). The big fight is the first stage 1
+// match N1 is in; it ends at the server's "match over" or "the fight on stage 1 is over". wait: whether the server put P1 on the waiting
+// list, a WORLD line said wait=bigmap, the big fight ended, P1 got a seat or a match in it before it ended, and how many times the page
+// booted its game before its first MATCH. next (only once the big fight ended): that first MATCH whatever its stage, and the game frame
+// lines after it, the first one in seconds after `clickAt`
+export function waitTimeline({ serverLog, lines, pageLines, clickAt }) {
+  const log = serverLog.split('\n');
+  const big = log.findIndex((l) => /match with \d+ player\(s\) \([^)]*\bN1\b[^)]*\), stage 1,/.test(l));
+  const endAt = big < 0 ? -1 : log.findIndex((l, i) => i > big && /lobby \S+: (match over; lobby waiting again|the fight on stage 1 is over)/.test(l));
+  const during = big < 0 ? [] : log.slice(big + 1, endAt < 0 ? log.length : endAt);
+  const firstMatch = lines.find((x) => /^MATCH /.test(x.l)) ?? null;
+  const wait = {
+    logged: log.some((l) => /P1 can't play the fight on the big map of stage 1: waits for the next fight/.test(l)),
+    worldWait: lines.some((x) => /^WORLD /.test(x.l) && /\bwait=bigmap\b/.test(x.l)),
+    ended: endAt >= 0,
+    seatedInBigFight: during.some((l) => /P1 joins the fight in seat/.test(l)),
+    matchedInBigFight: during.some((l) => /match with \d+ player\(s\) \([^)]*\bP1\b[^)]*\)/.test(l)),
+    bootsBeforeMatch: pageLines.filter((x) => BOOT_LINE.test(x.l) && (!firstMatch || x.t < firstMatch.t)).length,
+  };
+  if (!wait.ended || !firstMatch) return { wait, next: { match: null, stage: null, bigmap: false, frames: 0, firstFrameS: null } };
+  const frames = pageLines.filter((x) => FRAME_LINE.test(x.l) && x.t > firstMatch.t);
+  return {
+    wait,
+    next: {
+      match: firstMatch.l,
+      stage: /\bstage=(\S+)/.exec(firstMatch.l)?.[1] ?? null,
+      bigmap: /\bbigmap=1\b/.test(firstMatch.l),
+      frames: frames.length,
+      firstFrameS: frames.length ? Number(((frames[0].t - clickAt) / 1000).toFixed(1)) : null,
+    },
+  };
+}
 
 // A bigmap_wait.mjs result against the stage its next fight must play. {ok, why}: P1 (a 64 MB page) came into the big-map fight, the
-// server put it on the waiting list (its log, and a WORLD line with wait=bigmap) without a seat, the page showed the waiting card, no
-// refusal, and did not start its game; then it played the next fight on `stage` by itself, with no bigmap=1 in its MATCH, and drew its
-// game's frames (on CENTRAL the copy logs the stock stage). A take-out after those first frames passes and is reported: a
-// software-drawn browser can't keep a fight's pace
+// server put it on the waiting list (its log, and a WORLD line with wait=bigmap), the page showed the waiting card with no refusal, and
+// until that fight ended P1 got no seat and no match and the page booted no game (waitTimeline); then the first MATCH it got is on `stage`
+// with no bigmap=1, and its game drew frames after it (on CENTRAL the copy logs the stock stage). A take-out after those first frames
+// passes and is reported: a software-drawn browser can't keep a fight's pace
 export function judgeWait(r, { stage }) {
   const errors = r.consoleErrors?.count ? `; ${r.consoleErrors.count} console error(s), first: ${r.consoleErrors.first[0]}` : '';
   const fail = (why) => ({ ok: false, why: `${why}${errors}` });
@@ -139,11 +174,13 @@ export function judgeWait(r, { stage }) {
   if (w.refusal) return fail(`the page was refused: ${w.refusal}`);
   if (!w.logged) return fail('the server never put P1 on the waiting list for the big-map fight');
   if (!w.worldWait) return fail('no WORLD line said wait=bigmap to the page');
-  if (w.seated) return fail('P1 took a seat in the big-map fight');
   if (!w.card) return fail('the page showed no waiting card');
-  if (w.gameFrames > 0) return fail(`the page started its game during the big-map fight (${w.gameFrames} frame line(s))`);
+  if (!w.ended) return fail('the big-map fight never ended in the server log');
+  if (w.seatedInBigFight) return fail('P1 took a seat in the big-map fight');
+  if (w.matchedInBigFight) return fail('P1 got a MATCH before the big-map fight ended');
+  if (w.bootsBeforeMatch > 0) return fail(`the page booted its game during the wait (${w.bootsBeforeMatch} time(s) before its first MATCH)`);
   if (!n.stage) return fail('P1 played no next fight');
-  if (n.stage !== stage) return fail(`P1's next fight is on stage ${n.stage}, not stage ${stage}`);
+  if (n.stage !== stage) return fail(`P1's first MATCH after the wait is on stage ${n.stage}, not stage ${stage}`);
   if (n.bigmap) return fail("P1's MATCH for the next fight says bigmap=1");
   if (stage === '1' && !n.copyStock) return fail("the copy did not log CENTRAL's stock stage for the next fight");
   if (n.firstFrameS == null) return fail('the page drew no frame of its game in the next fight');

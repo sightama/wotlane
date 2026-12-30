@@ -76,6 +76,7 @@ const out = o.out || mkdtempSync(join(os.tmpdir(), 'bigmap-join-'));
 mkdirSync(out, { recursive: true });
 const world = await startBigMapWorld({ mods: o.mods, site: o.site, server: o.server, out }).catch((e) => {
   console.error(e.message);
+  if (!o.out) rmSync(out, { recursive: true, force: true });   // a refused start leaves no temporary folder
   process.exit(e.exitCode ?? 1);
 });
 const { local, siteRefusals } = world;

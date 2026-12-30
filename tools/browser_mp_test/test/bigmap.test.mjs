@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { WAIT_PAGE_ENV, fillPlan, gameFrames, judgeWait, movedOffBigMap, past16FightMonsters, threadMsPerFrame } from '../lib/bigmap.mjs';
+import { WAIT_PAGE_ENV, fillPlan, judgeWait, movedOffBigMap, past16FightMonsters, threadMsPerFrame, waitTimeline } from '../lib/bigmap.mjs';
 
 const ordinary = '[server] lobby WRLD: the fight on stage 1 is over; the world moves to stage 4\n';
 const leftAlone = '[server] lobby WRLD: no fighter left can play the big map on stage 1: the world rotates now\n' + ordinary;
@@ -127,9 +127,9 @@ test('--fill: the load bots leave places for N1, C1 and F1, start the fight in t
 
 // a bigmap_wait.mjs run that went right: P1 waited out the big fight on the card, then played the next fight on `stage`
 const waited = (stage) => ({
-  wait: { logged: true, seated: false, card: "The fight on now plays the big map of Midtown Park, which this game can't load. You'll join the next fight.",
-    worldWait: true, refusal: null, gameFrames: 0 },
-  next: { stage, bigmap: false, copyStock: stage === '1', firstFrameS: 21.5 },
+  wait: { logged: true, card: "The fight on now plays the big map of Midtown Park, which this game can't load. You'll join the next fight.",
+    worldWait: true, refusal: null, ended: true, seatedInBigFight: false, matchedInBigFight: false, bootsBeforeMatch: 0 },
+  next: { match: `MATCH lobby=WRLD players=4 stage=${stage}`, stage, bigmap: false, copyStock: stage === '1', frames: 2, firstFrameS: 21.5 },
   takenOut: 0, consoleErrors: { count: 0, first: [] },
 });
 
@@ -148,12 +148,14 @@ test('judgeWait fails each way the wait goes wrong', () => {
     [(r) => { r.error = 'N1 got no big-map fight'; }, /N1 got no big-map fight/],
     [(r) => { r.wait.logged = false; }, /never put P1 on the waiting list/],
     [(r) => { r.wait.worldWait = false; }, /no WORLD line said wait=bigmap/],
-    [(r) => { r.wait.seated = true; }, /took a seat in the big-map fight/],
+    [(r) => { r.wait.ended = false; }, /the big-map fight never ended/],
+    [(r) => { r.wait.seatedInBigFight = true; }, /took a seat in the big-map fight/],
+    [(r) => { r.wait.matchedInBigFight = true; }, /got a MATCH before the big-map fight ended/],
     [(r) => { r.wait.card = null; }, /no waiting card/],
     [(r) => { r.wait.refusal = "This world's city is a big map"; }, /refused/],
-    [(r) => { r.wait.gameFrames = 3; }, /started its game during the big-map fight/],
+    [(r) => { r.wait.bootsBeforeMatch = 1; }, /booted its game during the wait/],
     [(r) => { r.next.stage = null; }, /played no next fight/],
-    [(r) => { r.next.stage = '4'; }, /stage 4, not stage 1/],
+    [(r) => { r.next.stage = '4'; }, /first MATCH after the wait is on stage 4, not stage 1/],
     [(r) => { r.next.bigmap = true; }, /bigmap=1/],
     [(r) => { r.next.copyStock = false; }, /the copy did not log CENTRAL's stock stage/],
     [(r) => { r.next.firstFrameS = null; }, /drew no frame of its game/],
@@ -223,13 +225,62 @@ test('worldRefusals reads the sentences from the messages.js it is given, so big
   assert.equal(bigMapRefusal(shown, other), other[0]);
 });
 
-// bigmap_wait.mjs tells "the page plays its game" by the game's frame lines, which the runtime prints only with PS2X_STATS
-// (native/runtime/wotm_present.inc): without it every page reads as drawing nothing
-test('gameFrames counts the game frame lines, and the waiting page is started with the variable that prints them', () => {
-  const log = ['15.33s [sync] input delay: 0 frame(s)', '25.40s [native] frame 300 redraws=290 blended=4 t=25.4 items=812 sky=3 rtx=',
-    '35.41s [native] frame 600 redraws=580 blended=9 t=35.4 items=820 sky=3 rtx=', 'x [native] frame 900 redraws=1'].join('\n');
-  assert.equal(gameFrames(log), 2);
-  assert.equal(gameFrames(''), 0);
+// bigmap_wait.mjs's timeline of a run: the server's log (in order), the lobby lines the page got and the page's log lines, each with the
+// time the harness saw it (ms). The big fight is N1's on stage 1; it ends at the server's "match over" or "the fight on stage 1 is over"
+const BIG = 'lobby WRLD: match with 4 player(s) (N1,CPU2,CPU3,CPU4), stage 1, 0 win(s), seed 5, 30 Hz';
+const timeline = ({ serverLog, lines = [], pageLines = [] }) => waitTimeline({ serverLog: serverLog.map((l) => `[server] ${l}`).join('\n'), lines, pageLines, clickAt: 1000 });
+const okServer = [BIG, "lobby WRLD: P1 can't play the fight on the big map of stage 1: waits for the next fight", 'lobby WRLD: P1 joined (monster 5), 2 player(s)',
+  'lobby WRLD: the fight on stage 1 is over; the world moves to stage 4', 'lobby WRLD: match with 4 player(s) (P1,CPU2,CPU3,CPU4), stage 4, 0 win(s), seed 6, 30 Hz'];
+const match4 = { t: 60000, l: 'MATCH lobby=WRLD players=4 stage=4 wins=0 seed=6 you=0' };
+const frame = (t, n) => ({ t, l: `${(t / 1000).toFixed(2)}s [native] frame ${n} redraws=${n - 10} blended=0 t=1 items=1 sky=1 rtx=` });
+const boot = (t) => ({ t, l: `${(t / 1000).toFixed(2)}s [boot]   0.03 s  starting the runtime` });
+
+test('waitTimeline: a page that waits out the whole big fight and then plays the next one', () => {
+  const r = timeline({ serverLog: okServer, lines: [{ t: 2000, l: 'WORLD WRLD fighting seats=1/4 wait=bigmap' }, match4],
+    pageLines: [{ t: 1500, l: '1.50s [web] whole-game prefetch: done' }, boot(61000), frame(71000, 300), frame(81000, 600)] });
+  assert.deepEqual(r.wait, { logged: true, worldWait: true, ended: true, seatedInBigFight: false, matchedInBigFight: false, bootsBeforeMatch: 0 });
+  assert.equal(r.next.match, match4.l);
+  assert.equal(r.next.stage, '4');
+  assert.equal(r.next.bigmap, false);
+  assert.equal(r.next.frames, 2);
+  assert.equal(r.next.firstFrameS, 70);
+});
+
+test('waitTimeline: a game booted during the wait counts, even when the page reloaded since (its log started again)', () => {
+  // the boot at 30 s is long after the 10 s the card is first watched for, and before the first MATCH
+  const r = timeline({ serverLog: okServer, lines: [match4], pageLines: [boot(30000), { t: 40000, l: '0.10s [web] display 60 Hz' }, boot(61000)] });
+  assert.equal(r.wait.bootsBeforeMatch, 1);
+  assert.equal(judgeWait({ ...waited('4'), wait: { ...waited('4').wait, ...r.wait } }, { stage: '4' }).ok, false);
+  // with no MATCH at all, every boot was during the wait
+  assert.equal(timeline({ serverLog: okServer.slice(0, 3), pageLines: [boot(30000)] }).wait.bootsBeforeMatch, 1);
+});
+
+test('waitTimeline: a seat or a MATCH given late in the big fight, before it ended, counts; one after it does not', () => {
+  const lateSeat = [...okServer.slice(0, 3), 'lobby WRLD: P1 joins the fight in seat 2', ...okServer.slice(3)];
+  assert.equal(timeline({ serverLog: lateSeat }).wait.seatedInBigFight, true);
+  const afterEnd = [...okServer, 'lobby WRLD: P1 joins the fight in seat 0'];
+  assert.equal(timeline({ serverLog: afterEnd }).wait.seatedInBigFight, false);
+  const lateMatch = [...okServer.slice(0, 3), 'lobby WRLD: match with 5 player(s) (N1,P1,CPU2,CPU3,CPU4), stage 1, 0 win(s), seed 5, 30 Hz', ...okServer.slice(3)];
+  assert.equal(timeline({ serverLog: lateMatch }).wait.matchedInBigFight, true);
+  // a big fight with no end in the log: the wait never ended, and nothing after it is judged as the next fight
+  const r = timeline({ serverLog: okServer.slice(0, 3), lines: [match4], pageLines: [frame(71000, 300)] });
+  assert.equal(r.wait.ended, false);
+  assert.equal(judgeWait({ ...waited('4'), wait: { ...waited('4').wait, ...r.wait } }, { stage: '4' }).ok, false);
+});
+
+test('waitTimeline: the next fight is the first MATCH the page got, whatever its stage, and only frames after it count', () => {
+  const match1 = { t: 50000, l: 'MATCH lobby=WRLD players=4 stage=1 wins=0 seed=7 you=0' };
+  const r = timeline({ serverLog: okServer, lines: [match1, match4], pageLines: [frame(45000, 300), boot(51000), frame(70000, 300)] });
+  assert.equal(r.next.stage, '1');
+  assert.equal(r.next.frames, 1);
+  assert.equal(r.next.firstFrameS, 69);
+  assert.match(judgeWait({ ...waited('4'), next: { ...waited('4').next, ...r.next } }, { stage: '4' }).why, /first MATCH after the wait is on stage 1, not stage 4/);
+  // no frame after the MATCH: no first frame
+  assert.equal(timeline({ serverLog: okServer, lines: [match4], pageLines: [frame(45000, 300)] }).next.firstFrameS, null);
+});
+
+// the game prints its frame lines only with PS2X_STATS (native/runtime/wotm_present.inc): without it every page reads as drawing nothing
+test('the waiting page is started muted and with the variable that prints the game frame lines', () => {
   assert.equal(WAIT_PAGE_ENV.PS2X_STATS, '1');
   assert.equal(WAIT_PAGE_ENV.WOTM_MUTE, '1');
 });
