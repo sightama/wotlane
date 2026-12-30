@@ -175,6 +175,18 @@ async function main() {
     const url = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[0]}&WOTM_AIVSAI=1&world=1`;
     const warmUrl = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${warmWs}&WOTM_AIVSAI=1&world=1`;
     const p = await Player.open(null, { context: browser, name: 'Lone', index: 0, monster: 3, url: o.cold ? BLANK_FRONT : warmUrl, env: o.spin > 0 ? { WOTM_FRAMESPIN: String(o.spin) } : {} });
+    // the game's and the page's own lines go to window.wotmLog (web/boot.js), not to the console: each one pushed there is echoed to it
+    await browser.addInitScript(() => {
+      Object.defineProperty(window, 'wotmLog', {
+        configurable: true,
+        get() { return this.wotmLogLines; },
+        set(lines) {
+          const push = lines.push.bind(lines);
+          lines.push = (...more) => { for (const l of more) console.debug(`[log] ${l}`); return push(...more); };
+          this.wotmLogLines = lines;
+        },
+      });
+    });
     // every line the page prints, the lines just before a reload included (the page's own log is read every 2 s and starts over on a reload)
     p.page.on('console', (m) => appendFileSync(join(o.out, 'page.log'), `${new Date().toISOString().slice(11, 23)} ${m.text()}\n`));
     // warm visit: unthrottled, until the page's game reached the warm fight and played 15 s of it (5 min at most)
