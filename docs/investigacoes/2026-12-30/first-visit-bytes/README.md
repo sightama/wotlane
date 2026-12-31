@@ -125,7 +125,7 @@ reads the header synchronously on the game's thread inside `snd_PlayVAGStreamByL
 music (`perCh * nch >= kMusicBytes`), so the hold cannot apply before it. The header also reaches the game: the handle returned (0 when
 the read fails) and the stream's length, which `snd_SoundIsStillPlaying` answers from. Deferring it would put a guess into the
 simulation's inputs, and a short stream (an announcer line) started in the same window would answer differently on each machine.
-The owner closed this piece: the headers stay as they are.
+This piece is closed: the headers stay as they are.
 
 ## Together
 
