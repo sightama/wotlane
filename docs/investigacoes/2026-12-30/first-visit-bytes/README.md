@@ -120,6 +120,13 @@ because their bytes still cross the line.
 What it takes: smaller pieces for these two reads. With 256 KiB chunks (piece 1) they drop to about 0.38 MiB without more work; alone,
 it needs a small file with the stream headers that the native sound code reads before the chunk.
 
+Holding these reads until the first frame, as the joiner's music hold (#658) holds the samples, does not work. `Engine::playStream`
+reads the header synchronously on the game's thread inside `snd_PlayVAGStreamByLoc`, and only that header says whether the stream is
+music (`perCh * nch >= kMusicBytes`), so the hold cannot apply before it. The header also reaches the game: the handle returned (0 when
+the read fails) and the stream's length, which `snd_SoundIsStillPlaying` answers from. Deferring it would put a guess into the
+simulation's inputs, and a short stream (an announcer line) started in the same window would answer differently on each machine.
+The owner closed this piece: the headers stay as they are.
+
 ## Together
 
 With 256 KiB chunks the three pieces sum to about 8.2 MiB (5.32, 1.77, and 1.14 for the headers, which keep 0.38 MiB), 6.9 s at
