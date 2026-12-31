@@ -8822,6 +8822,7 @@ namespace
         std::atomic<uint32_t> wrongFrom{MatchClient::kNoFrame};   // and every hash of a frame from this one differs (a state gone wrong)
         std::atomic<uint32_t> frame{0};
         std::atomic<bool> stop{false}, failed{false}, saidReady{false};
+        std::string failWhy;            // why it failed (set under mu before failed): the frame it waited for and its client's status and message
         std::atomic<int> answered{0};   // asks it sent its state for
         std::atomic<uint32_t> snapshotFrame{MatchClient::kNoFrame};
         std::vector<double> waits;
@@ -8832,6 +8833,14 @@ namespace
 
         static constexpr uint32_t kHashEvery = 16, kReadyWithin = 6;
         uint64_t hashOf(uint32_t f) const { return (f + 1ull) * 0x9E3779B97F4A7C15ull + hashSalt + (f == wrongAt || f >= wrongFrom ? 1u : 0u); }
+        // empty while it has not failed, else "<name> failed: <why>"
+        std::string failure(const char *name)
+        {
+            if (!failed)
+                return {};
+            std::lock_guard<std::mutex> lk(mu);
+            return std::string(name) + " failed: " + failWhy;
+        }
 
         // waits up to 3 s for the member to have run the frame (empty if it never does)
         std::vector<PadState> inputsOf(uint32_t f)
@@ -8893,6 +8902,13 @@ namespace
                     const auto t0 = std::chrono::steady_clock::now();
                     if (!waitFrameRunning(client, frame > ahead ? frame - ahead : 0u, 3000))
                     {
+                        {
+                            static const char *const kStatus[] = {"idle", "connecting", "waiting", "running", "rejected", "desynced", "lost"};
+                            const std::string why = "no frame " + std::to_string(frame > ahead ? frame - ahead : 0u) + " within 3 s, the client " +
+                                                    kStatus[static_cast<int>(client.status())] + (client.message().empty() ? std::string() : ": " + client.message());
+                            std::lock_guard<std::mutex> lk(mu);
+                            failWhy = why;
+                        }
                         failed = true;
                         return;
                     }
@@ -8961,6 +8977,19 @@ namespace
         CHECK(m->client.start(c, err) && waitStartedRunning(m->client, 5000));
         m->play();
         return m;
+    }
+
+    // true when none of the members failed; prints each that did, with why (WorldMember::failure)
+    bool noneFailed(std::initializer_list<std::pair<const char *, WorldMember *>> members)
+    {
+        bool none = true;
+        for (const auto &[name, m] : members)
+            if (const std::string f = m->failure(name); !f.empty())
+            {
+                std::printf("  %s\n", f.c_str());
+                none = false;
+            }
+        return none;
     }
 
     // starts a world fight with one member, Ana, playing on its own thread; `a` is her lobby connection
@@ -17089,7 +17118,7 @@ namespace
                     anaOut);
         CHECK(anaIn > 0 && biaIn > 0 && biaIn <= 2u * anaIn + 30u);
         CHECK(anaOut > 0 && biaOut > 0 && biaOut <= 2u * anaOut + 30u);
-        CHECK(!ana->failed && !bia->failed && !copy->failed);
+        CHECK(noneFailed({{"Ana", ana.get()}, {"Bia", bia.get()}, {"the copy", copy.get()}}));
     }
     TEST(catch_up_joiner_and_server_answer_no_packet_with_another_enet) { checkCatchUpPackets(false); }
     TEST(catch_up_joiner_and_server_answer_no_packet_with_another_websocket) { checkCatchUpPackets(true); }
