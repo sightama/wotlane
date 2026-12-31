@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import os from 'node:os';
+import { crc32, deflateSync } from 'node:zlib';
 import { parseArgs } from 'node:util';
 import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
 import { audioProbe, listen } from './lib/audio.mjs';
@@ -57,6 +58,10 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --stream-first       with --clock and --join-after: the joiner page uses ?WOTM_STREAMFIRST=1 (starts on the copy's stream, then promotes)
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
   --server-arg A       one more wotm_server argument (repeatable: --server-arg=--world-monsters --server-arg=16 for a 16-monster world)
+  --own-texture <file>  M1 starts with a texture mod of its own (OPFS mods/texture_proof/<file>, e.g. MON/lizard0_t0004.png: its
+                       Togera, solid magenta) and the last member without: M1 must draw it (magenta in its screenshots, before and
+                       after a round's end, none in the last member's), and the state hashes of both pages and the copy stay alike
+  --own-round S        with --own-texture, the longest wait for a round to end (default 300)
   --out <dir>          logs and results.json (default: a temporary folder)
 The server starts the runtime's headless game (build_dev/ps2xRuntime/wotm) as its copy of every world fight. Browsers run headless and
 muted; the native member and the copy are silent. Exit code 0 when every check passed.`;
@@ -77,6 +82,7 @@ const { values: v } = parseArgs({
     'native-env': { type: 'string', multiple: true, default: [] },
     'member-stream-first': { type: 'boolean', default: false },
     'member-env': { type: 'string', multiple: true, default: [] },
+    'own-texture': { type: 'string' }, 'own-round': { type: 'string', default: '300' },
     'expect-demote': { type: 'boolean', default: false },
     'expect-demote-stay': { type: 'boolean', default: false },
     'expect-demote-slow': { type: 'boolean', default: false },
@@ -93,6 +99,10 @@ if (v.help || !v.site || !v.data || !v.runtime) {
 }
 if (Number(v['thin-profile']) > 0 && (v['thin-firefox'] || !v.thin)) {   // the profile and the throttle go through Chrome's DevTools protocol
   console.error('--thin-profile needs --thin with a Chrome-family thin page (not --thin-firefox)');
+  process.exit(2);
+}
+if (v['own-texture'] && (Number(v.members) < 2 || Number(v.firefox) > 0 || !/_(rtx_)?t\d+\.png$/i.test(v['own-texture']))) {
+  console.error('--own-texture needs 2 or more Chromium-family members and a file named <file>_t<id>.png');
   process.exit(2);
 }
 // the server runs its copy in the ELF's folder and this script runs the native member there: every path is made absolute
@@ -165,12 +175,63 @@ function keptLog(page) {
   return keep;
 }
 
-async function joinWorld(browser, name, monster, env = {}, queryExtra = '') {
+// --own-texture: a solid w x h PNG of one color (RGBA 8 bits, no filter)
+function solidPng(w, h, [r, g, b]) {
+  const row = Buffer.alloc(1 + 4 * w);
+  for (let x = 0; x < w; x++) row.set([r, g, b, 255], 1 + 4 * x);
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]), len = Buffer.alloc(4), crc = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr.set([8, 6, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: h }, () => row)))), chunk('IEND', Buffer.alloc(0))]);
+}
+const ownMod = 'texture_proof';
+const ownPng = v['own-texture'] ? solidPng(256, 256, [255, 0, 255]) : null;
+// --own-texture, M1's page before it joins: the texture written into the site's OPFS mods/, in a folder the built-in mods leave alone
+async function writeOwnTexture(page) {
+  await page.goto(`http://127.0.0.1:${web}/`, { timeout: 120000 });
+  await page.evaluate(async ({ path, b64 }) => {
+    let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('mods', { create: true });
+    const parts = path.split('/');
+    for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+    const w = await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable();
+    await w.write(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+    await w.close();
+  }, { path: `${ownMod}/${v['own-texture']}`, b64: ownPng.toString('base64') });
+}
+// pixels of a page's screenshot (saved as `file`) that are magenta under any light: red and blue alike, green well below both
+async function magentaPixels(page, file) {
+  const png = await page.screenshot({ path: join(work, file) });
+  return page.evaluate(async (b64) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height), g = canvas.getContext('2d');
+    g.drawImage(bitmap, 0, 0);
+    const d = g.getImageData(0, 0, canvas.width, canvas.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const [r, gr, b] = [d[i], d[i + 1], d[i + 2]];
+      if (r >= 60 && b >= 60 && 3 * gr < Math.min(r, b) && Math.abs(r - b) < 0.35 * Math.max(r, b)) n++;
+    }
+    return n;
+  }, png.toString('base64'));
+}
+// the "[net] hash of frame" lines of a game's log, by frame
+const frameHashes = (text) => new Map([...text.matchAll(/\[net\] hash of frame (\d+): ([0-9a-f]+)/g)].map((m) => [Number(m[1]), m[2]]));
+
+async function joinWorld(browser, name, monster, env = {}, queryExtra = '', prepare = null) {
   const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
   if (Object.keys(env).length) await context.addInitScript(envInit, env);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.stack || e.message));
+  if (prepare) await prepare(page);
   await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}${queryExtra}`, { timeout: 120000 });
   await page.fill('#name', name);
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
@@ -292,7 +353,8 @@ try {
     thinAtStart ? joinThinPlayer(thinBrowser, 'P1', '9', { WOTM_ORBITMOUSE: mouseTurns, WOTM_RIGHTSTICK: stickTurns }) : null,
     ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i],
       { ...(i === 0 ? memberExtraEnv : {}), ...(desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}) },
-      (i === 0 && v['member-stream-first'] ? '&WOTM_STREAMFIRST=1' : '&WOTM_STREAMFIRST=0') + (v.repair ? '&WOTM_REPAIR=1' : '&WOTM_REPAIR=0')))]);
+      (i === 0 && v['member-stream-first'] ? '&WOTM_STREAMFIRST=1' : '&WOTM_STREAMFIRST=0') + (v.repair ? '&WOTM_REPAIR=1' : '&WOTM_REPAIR=0'),
+      ownPng && i === 0 ? writeOwnTexture : null))]);
   players.push(...memberPages);
   // network players beside the real games: they hold the seats after the members' until the fight's end. They join before the native
   // member (net_lobby.py returns only once the fight formed) and send the fight's game configuration, which the first member's game
@@ -532,6 +594,34 @@ try {
     await thinPlayer.page.screenshot({ path: join(work, 'thin_player.png') }).catch(() => {});
   }
 
+  // --own-texture: M1 draws its own texture and the last member does not, before and after a round's end; the fight frame of the round's
+  // end, for the hash comparison at the end
+  let ownRoundFrame = null;
+  if (ownPng) {
+    const [first, last] = [memberPages[0], memberPages.at(-1)];
+    const shots = async (when) => [await magentaPixels(first.page, `own_texture_${first.name}_${when}.png`),
+      await magentaPixels(last.page, `own_texture_${last.name}_${when}.png`)];
+    const drawn = ([a, b]) => a >= 500 && a >= 20 * Math.max(1, b);
+    await sleep(10000);
+    const roundEnded = async () => /\[match\] round \d+ ended/.test(await first.gameLog());
+    const before = await roundEnded() ? null : await shots('before');
+    const roundBy = Date.now() + Number(v['own-round']) * 1000;
+    while (Date.now() < roundBy && !(await roundEnded())) await sleep(2000);
+    check('a round ended on M1', await roundEnded(), /\[match\] round \d+ ended[^\n]*/.exec(await first.gameLog())?.[0] ?? 'none');
+    ownRoundFrame = frameOf(first.name);
+    await sleep(20000);
+    const after = await shots('after');
+    check(`M1 draws its own texture before and after the round's end, ${last.name} does not`, before !== null && drawn(before) && drawn(after),
+      `magenta pixels (M1, ${last.name}): before ${before ? before.join(', ') : '(round already over)'}, after ${after.join(', ')}`);
+    const [firstNow, lastNow] = [await first.gameLog(), await last.gameLog()];
+    const decoded = new RegExp(`\\[mods\\] [^\\n]*<- ${ownMod}/${v['own-texture'].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} [^\\n]*`, 'i');
+    check('M1\'s game decoded its texture, the other member\'s none', decoded.test(firstNow) && !decoded.test(lastNow),
+      decoded.exec(firstNow)?.[0] ?? 'no decode line');
+    const stored = /\[mods\] \d+ built-in texture\(s\) stored for the next start/;
+    check('both pages stored the built-in textures after the first frame', stored.test(firstNow) && stored.test(lastNow),
+      stored.exec(lastNow)?.[0] ?? stored.exec(firstNow)?.[0] ?? 'none');
+  }
+
   let joiner = null;
   let streamFirstTiming = null;
   if (joinAfter > 0) {
@@ -626,6 +716,21 @@ try {
     }
   } else
     check('the server saw no desync', !/DESYNC/.test(text), text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 2).join(' | '));
+  if (ownPng) {   // each game logs every 16th hash it sends: the frames two logs share must hash alike, some of them past the round's end
+    const games = [[memberPages[0].name, frameHashes(await memberPages[0].gameLog())],
+      [memberPages.at(-1).name, frameHashes(await memberPages.at(-1).gameLog())], ['the copy', frameHashes(copyLog())]];
+    for (let a = 0; a < games.length; a++) {
+      for (let b = a + 1; b < games.length; b++) {
+        const shared = [...games[a][1].keys()].filter((f) => games[b][1].has(f));
+        const differ = shared.filter((f) => games[a][1].get(f) !== games[b][1].get(f));
+        const past = shared.filter((f) => ownRoundFrame !== null && f > ownRoundFrame);
+        check(`${games[a][0]} and ${games[b][0]} hash alike on every frame both logged, past the round's end too`,
+          shared.length > 0 && differ.length === 0 && past.length > 0,
+          `${shared.length} shared frame(s), ${past.length} past frame ${ownRoundFrame}, last ${shared.at(-1)}` +
+          (differ.length ? `; differ at ${differ.slice(0, 3).join(', ')}` : ''));
+      }
+    }
+  }
   if (v['stream-first'] && joiner) {
     const jLog = await joiner.gameLog();
     const swLine = /\[thin\] stream-first: switching to the game[^\n]*/.exec(jLog)?.[0] ?? '';
