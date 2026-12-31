@@ -176,7 +176,9 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   title logo's PNGs; `tools/web_mods.py` marks them `afterFirstFrame` in the manifest, and a native test checks the digest leaves each
   out): once the fight is on screen the page fetches the ones missing from `mods/` at the lowest priority and stores them there for
   the next start (`storeTextures`). Every other file comes before the match. A match that started without a texture shows the
-  original for that match. A game alone copies them at its start, as the title draws the logo.
+  original for that match. A game alone copies them at its start, as the title draws the logo. The marks count in the manifest's
+  hash. Every tab copies and stores under one lock (`navigator.locks`, `wotlane-builtin-mods`), and a store looks at the record again
+  right before it writes.
 - **Frames:** each presented frame awaits one `requestAnimationFrame` through JSPI. The game itself runs on its own thread and does not
   wait for presentation, so it keeps its 60 frames per second in a hidden tab.
 - **Present phase:** each animation frame draws the newest captured game frame, so a capture that lands just before one is shown at once
