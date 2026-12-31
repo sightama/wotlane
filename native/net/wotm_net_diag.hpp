@@ -12,6 +12,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <string>
 #include <system_error>
@@ -249,6 +250,72 @@ namespace wotm_net::diag
         uint64_t maxSummaryBytes = 32ull << 20;     // above this the oldest summary files are deleted (the newest stays), apart from maxTotalBytes
     };
 
+    // Times one pass of the server loop part by part, for the one line that names a slow pass. The diag file writes are timed on their
+    // own (Archive::busy, passed to each call as its running total) and taken out of the part that made them, so a disk that blocks
+    // shows as "diag file writes" and not as the tick that wrote the line.
+    class PassTimer
+    {
+    public:
+        using Clock = std::chrono::steady_clock;
+        static constexpr Clock::duration kSlow = std::chrono::milliseconds(250);   // a pass longer than this gets a line
+        static constexpr Clock::duration kEvery = std::chrono::seconds(5);         // at most one line this often; the rest are counted
+        static constexpr size_t kPartsNamed = 3;                                   // the slowest parts the line names
+
+        // the pass starts now (after the loop's wait for a socket, which is not timed)
+        void start(Clock::time_point now, Clock::duration diagBusy)
+        {
+            parts_.clear();
+            diag_ = {};
+            begun_ = lapAt_ = now;
+            diagAt_ = diagBusy;
+        }
+
+        // `part` ran from the previous lap (or the start) until now
+        void lap(const char *part, Clock::time_point now, Clock::duration diagBusy)
+        {
+            const Clock::duration wrote = diagBusy - diagAt_;
+            parts_.emplace_back(part, now - lapAt_ - wrote);
+            diag_ += wrote;
+            lapAt_ = now;
+            diagAt_ = diagBusy;
+        }
+
+        // The pass ends now. Returns its line, or "" for a pass under kSlow or one within kEvery of the last line.
+        std::string finish(Clock::time_point now)
+        {
+            const Clock::duration took = now - begun_;
+            if (took <= kSlow)
+                return {};
+            if (logged_ && now - lastLine_ < kEvery)
+            {
+                ++skipped_;
+                return {};
+            }
+            std::vector<std::pair<std::string, Clock::duration>> parts = parts_;
+            if (diag_ > Clock::duration::zero())
+                parts.insert(parts.begin(), {"diag file writes", diag_});
+            std::stable_sort(parts.begin(), parts.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
+            std::string line = "slow loop pass: " + std::to_string(ms(took)) + " ms;";
+            for (size_t i = 0; i < parts.size() && i < kPartsNamed; ++i)
+                line += (i ? ", " : " ") + parts[i].first + " " + std::to_string(ms(parts[i].second)) + " ms";
+            if (skipped_ > 0)
+                line += " (" + std::to_string(skipped_) + (skipped_ == 1 ? " slow pass" : " slow passes") + " not logged since the last line)";
+            logged_ = true;
+            lastLine_ = now;
+            skipped_ = 0;
+            return line;
+        }
+
+    private:
+        static long long ms(Clock::duration d) { return std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
+
+        std::vector<std::pair<std::string, Clock::duration>> parts_;   // in the order they ran
+        Clock::duration diag_{}, diagAt_{};
+        Clock::time_point begun_{}, lapAt_{}, lastLine_{};
+        bool logged_ = false;
+        int skipped_ = 0;
+    };
+
     // The files of one folder: one per match (and one per lobby before its match), named <UTC time>-<code>-<kind>.log, plus a loose
     // reports file per day. With no folder it does nothing (a server run on a PC to play with friends writes no files).
     class Archive
@@ -265,11 +332,18 @@ namespace wotm_net::diag
 
         bool enabled() const { return !dir_.empty(); }
 
+        // the time spent in begin, append and prune so far (file system calls on the caller's thread: the server's loop)
+        PassTimer::Clock::duration busy() const { return busy_; }
+
+        // tests: runs inside each append, before the line is written, and counts in busy() (a slow disk is injected here)
+        void onWrite(std::function<void()> f) { onWrite_ = std::move(f); }
+
         // a new file for `code` (kind: "lobby" or "match"); it becomes the code's latest. Returns the file's name ("" when off)
         std::string begin(const std::string &code, const std::string &kind)
         {
             if (!enabled())
                 return {};
+            const Timed timed{*this};
             const std::string stem = utcNow(true) + "-" + code + "-" + kind;
             std::string name = stem + ".log";
             for (int n = 2; std::filesystem::exists(std::filesystem::path(dir_) / name); ++n)
@@ -300,6 +374,9 @@ namespace wotm_net::diag
         {
             if (!enabled() || file.empty())
                 return;
+            const Timed timed{*this};
+            if (onWrite_)
+                onWrite_();
             const std::filesystem::path path = std::filesystem::path(dir_) / file;
             auto it = files_.find(file);
             if (it == files_.end())
@@ -331,6 +408,7 @@ namespace wotm_net::diag
         {
             if (!enabled())
                 return;
+            const Timed timed{*this};
             namespace fs = std::filesystem;
             struct Entry
             {
@@ -390,5 +468,15 @@ namespace wotm_net::diag
             bool serverClosed = false, clientClosed = false;   // the "truncated" line was written for that kind of line
         };
         std::map<std::string, FileState> files_;      // every file this process has appended to
+        PassTimer::Clock::duration busy_{};
+        std::function<void()> onWrite_;
+
+        // adds the time from its construction to its end to busy_
+        struct Timed
+        {
+            Archive &a;
+            PassTimer::Clock::time_point t0 = PassTimer::Clock::now();
+            ~Timed() { a.busy_ += PassTimer::Clock::now() - t0; }
+        };
     };
 }
