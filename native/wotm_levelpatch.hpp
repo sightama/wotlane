@@ -45,8 +45,17 @@ constexpr Arena arenaFor(bool bigMap, uint32_t ramSize)
 constexpr int kCsPool = 1024;
 constexpr double kCsPerMonster = 7.6;   // measured: 16 monsters on CENTRAL leave 61 fewer free than 8 (689 against 750)
 // The free scene objects: CsPool::m_inactiveList at `head` (CsNode: cs@0, next@4) walked from the head's next to the head, whose
-// cs is 0. Reads `ram` only, each address folded by `ramMask`; a broken list stops the count at kCsPool.
+// cs is 0. Reads `ram` (ramMask + 1 bytes) only: a pointer is taken with its segment bits off, and one whose node would not fit in
+// RAM ends the count; a loop that never comes back stops it at kCsPool.
 int csFree(const uint8_t *ram, uint32_t ramMask, uint32_t head);
+// The fight's monsters at its first frame: the entries of TheGame's monster table that hold one (0 is an empty seat; the runtime's
+// other readers of the table skip 0 too), and of those the ones whose Monster::m_cs is 0. A pointer whose monster would not fit in
+// RAM is none.
+struct FightMonsters
+{
+    int monsters = 0, without = 0;
+};
+FightMonsters csMonsters(const uint8_t *ram, uint32_t ramMask, const std::vector<uint32_t> &entries);
 // The stage's row of kStageScene, or nullptr for a stage that was not measured (a custom one)
 const StageScene *stageScene(const std::string &stage);
 // What a fight on the stage needs free at its first frame: its peak rounded up to 50, never more than the stock stage leaves free

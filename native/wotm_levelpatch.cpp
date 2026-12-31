@@ -66,6 +66,8 @@ constexpr uint16_t kActAnimMonster = 0x1800;   // ACTANIM_PLAYER | ACTANIM_AI: t
 bool cbOp(uint32_t o) { return o <= 4 || o == 6 || o == 11 || o == 17 || o == 30 || o == 40 || o == 41; }
 constexpr uint32_t kPickupLo = 0x12C0, kPickupHi = 0x13EC, kExclLo = 0x7D0, kExclHi = 0x898, kKeepLo = 0x1A90, kKeepHi = 0x1B58;
 constexpr int64_t kInteractiveSpare = 32;   // Interactives::s_dbInteractive (kInteractives, unchecked): spare for monsters etc.
+// A guest pointer with its segment bits off, or 0 when `bytes` from it would not lie in RAM (never folded into RAM: csFree, csMonsters)
+uint32_t ramPointer(uint32_t p, uint32_t bytes, uint32_t ramMask) { p &= 0x1FFFFFFFu; return p <= ramMask + 1u - bytes ? p : 0u; }
 // Actions (ActionDispatch.cpp, lvl.py GLOBAL_ACTS/DOMINO_OFF): ANIM, RUNSCRIPT and GENERICEVENT act on a fixed part of the stage (a copy
 // drops them); DelayAction::doIt ignores type 6 (what a DOMINO whose target was deleted becomes)
 bool globalAct(uint32_t t) { return t == 2 || t == 12 || t == 14; }
@@ -2097,9 +2099,16 @@ struct Stage
                               "%lld spare)", (long long)(interBefore[0] + interBefore[1] + interBefore[2]), (long long)interCap,
                               (long long)(b[0] + b[1] + b[2]), (long long)b[0], (long long)b[1], (long long)b[2]));
             interUsed = b[0] + b[1] + b[2];   // the count by entry is an upper bound (a copy reached twice); the props start here
+        }
+    }
+
+    // The patch's pickups line, logged once after every section (apply), so it counts whatever any of them added or removed
+    void logPickups(const json::Value &patch)
+    {
+        const json::Value *objs = patch.get("objects");
+        if (objs && objs->type == json::Value::Arr && !objs->arr.empty())
             log.push_back(fmt("pickups: %lld before the patch, %lld after (each takes one of the game's %d scene objects at load)",
                               (long long)pickBefore, (long long)pickups(), kCsPool));
-        }
     }
 
     // The disc's rules over the whole grid (lvl.py check_collision): each box by the rule, each path in its box's cells
@@ -3397,6 +3406,7 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     if (patch.get("peds") || opt.pedReport)
         for (std::string &l : pedReport(st, ram, opt.nets, pedsMade))
             st.log.push_back(std::move(l));
+    st.logPickups(patch);
     r.after = st.check();
     r.stats = st.stats;
     r.log = std::move(st.log);
@@ -3464,15 +3474,31 @@ bool stageInfo(const json::Value &patch, StageInfo &out, std::vector<std::string
 
 int csFree(const uint8_t *ram, uint32_t ramMask, uint32_t head)
 {
-    auto rd = [&](uint32_t a) { uint32_t v; std::memcpy(&v, ram + (a & ramMask), 4); return v; };
+    auto node = [&](uint32_t p) { return ramPointer(p, 8u, ramMask); };   // cs@0 and next@4
+    auto rd = [&](uint32_t a) { uint32_t v; std::memcpy(&v, ram + a, 4); return v; };
+    const uint32_t h = node(head);
     int n = 0;
-    for (uint32_t node = rd(head + 4u) & ramMask; node != (head & ramMask) && n < kCsPool; node = rd(node + 4u) & ramMask)
+    for (uint32_t p = h ? node(rd(h + 4u)) : 0u; p && p != h && n < kCsPool; p = node(rd(p + 4u)))
     {
-        if (node > ramMask - 8u || !rd(node))   // past the RAM, or a node whose cs is 0 (the head's)
+        if (!rd(p))   // a cs of 0: the head's
             break;
         ++n;
     }
     return n;
+}
+
+FightMonsters csMonsters(const uint8_t *ram, uint32_t ramMask, const std::vector<uint32_t> &entries)
+{
+    FightMonsters f;
+    for (const uint32_t e : entries)
+        if (const uint32_t m = ramPointer(e, 0x10u, ramMask))   // Monster::m_cs at +0xC
+        {
+            uint32_t cs;
+            std::memcpy(&cs, ram + m + 0xCu, 4);
+            ++f.monsters;
+            f.without += cs == 0;
+        }
+    return f;
 }
 
 const StageScene *stageScene(const std::string &stage)
@@ -3492,7 +3518,7 @@ std::string csRoomWarning(const std::string &stage, const std::string &mod, int 
 {
     const StageScene *scene = stageScene(stage);
     const int reserve = scene ? csFightReserve(*scene) : 0;
-    if (free >= reserve && without == 0)
+    if ((!scene || free >= reserve) && without == 0)   // an unmeasured stage: only monsters with none are named
         return {};
     const int need = reserve - std::min(free, reserve) + int(std::ceil(kCsPerMonster * without - 1e-6));   // tools/lvl.py rounds the same
     const std::string pool = "the game's " + std::to_string(kCsPool) + " scene objects";

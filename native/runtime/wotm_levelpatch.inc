@@ -301,13 +301,13 @@ void checkSceneObjects(const uint8_t *rdram)
         return;
     g_sceneCheck.pending = false;
     auto rd = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & (PS2_RAM_SIZE - 1u)), 4); return v; };
-    const uint32_t game = wotm::sym::shellGame, monsters = std::min<uint32_t>(rd(game + 0x1203D4u), wotm::bigfight::kMaxSlots);   // TheGame::m_numSlots
-    int without = 0;
-    for (uint32_t i = 0; i < monsters; ++i)
-        if (const uint32_t m = rd(wotm::bigfight::monsterEntryAddr(game, i)); !m || !rd(m + 0xCu))   // Monster::m_cs
-            ++without;
+    const uint32_t game = wotm::sym::shellGame, slots = std::min<uint32_t>(rd(game + 0x1203D4u), wotm::bigfight::kMaxSlots);   // TheGame::m_numSlots
+    std::vector<uint32_t> entries;
+    for (uint32_t i = 0; i < slots; ++i)
+        entries.push_back(rd(wotm::bigfight::monsterEntryAddr(game, i)));
+    const lp::FightMonsters f = lp::csMonsters(rdram, PS2_RAM_SIZE - 1u, entries);
     const int free = lp::csFree(rdram, PS2_RAM_SIZE - 1u, wotm::sym::x_6CsPool_m_inactiveList);
-    const std::string w = lp::csRoomWarning(g_sceneCheck.stage, g_sceneCheck.mod, free, int(monsters), without, g_sceneCheck.pickupsAdded);
+    const std::string w = lp::csRoomWarning(g_sceneCheck.stage, g_sceneCheck.mod, free, f.monsters, f.without, g_sceneCheck.pickupsAdded);
     if (!w.empty())
         std::fprintf(stderr, "[levels] %s\n", w.c_str());
 }

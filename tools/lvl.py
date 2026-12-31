@@ -1011,7 +1011,7 @@ def cs_room_warning(stage, mod, free, monsters, without, pickups_added):
     `without`: monsters that got none. The game logs the same words (wotm::levelpatch::csRoomWarning)."""
     scene = STAGE_SCENE.get(stage)
     reserve = cs_fight_reserve(*scene) if scene else 0
-    if free >= reserve and without == 0:
+    if (scene is None or free >= reserve) and without == 0:    # an unmeasured stage: only monsters with none are named
         return None
     need = reserve - min(free, reserve) + cs_per_monsters(without)
     pool = "the game's %d scene objects" % CS_POOL
@@ -2374,6 +2374,12 @@ class LevelPatch:
             self.log.append("interactives: %d of %d before the patch, %d after (%d taken at load, %d debris pickups at most, "
                             "%d spare)" % (sum(a), self.interactives_cap, sum(b), b[0], b[1], b[2]))
             self.interactives_used = sum(b)     # the count by entry is an upper bound (a copy reached twice); the props start here
+
+    def log_pickups(self, patch):
+        """The patch's pickups line (wotm::levelpatch Stage::logPickups), logged once after every section (objects, props,
+        pedestrians, the path cuts), so it counts whatever any of them added or removed."""
+        objs = patch.get("objects")
+        if isinstance(objs, list) and objs:
             self.log.append("pickups: %d before the patch, %d after (each takes one of the game's %d scene objects at load)" % (
                 self.pickups_before, self.pickups(), CS_POOL))
 
@@ -3354,6 +3360,7 @@ def cmd_patch(disc, name, path, shallow=False, mod_dir=None):
         lp.apply_peds(patch, nets)      # the hook's order: objects, props, pedestrians, then the path cuts
     except PatchError as err:           # only a full arena gets here
         lp.log.append("pedestrians: stopped halfway: %s" % err)
+    lp.log_pickups(patch)           # after every section, as the hook logs it
     for line in lp.log:
         print("  " + line)
     print("%s: %s" % (st.name, ", ".join("%s %d" % kv for kv in sorted(lp.stats.items())) or "nothing changed"))

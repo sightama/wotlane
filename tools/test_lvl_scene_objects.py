@@ -41,17 +41,26 @@ def check_counts(disc):
 
     car = next(o for o in listed if o["handle"] and lp.st.ident(o["node"]) - lvl.PICKUP_BASE in lvl.CAR_TYPES)
     copies = [{"pos": [car["pos"][0] + 40 * k, car["pos"][1], car["pos"][2]]} for k in range(1, 4)]
-    lp.apply({"objects": [entry(car, copies=copies)]})
+    patch = {"objects": [entry(car, copies=copies)]}
+    lp.apply(patch)
+    assert not pickups_line(lp), lp.log   # logged once, after every section
+    lp.log_pickups(patch)
     assert not lp.stats["skipped"], lp.log
     assert lp.pickups() == 118, lp.pickups()
     assert pickups_line(lp) == ["pickups: 115 before the patch, 118 after (each takes one of the game's 1024 scene objects at load)"], lp.log
     print("ok    three copies of a car add three pickups, and the log says so")
 
     lp = fresh(disc)
-    lp.apply({"objects": [entry(car, delete=True)]})
+    patch = {"objects": [entry(car, delete=True)]}
+    lp.apply(patch)
+    lp.log_pickups(patch)
     assert lp.pickups() == 114 and pickups_line(lp) == [
         "pickups: 115 before the patch, 114 after (each takes one of the game's 1024 scene objects at load)"], lp.log
     print("ok    a deleted car gives its pickup back")
+    lp = fresh(disc)
+    lp.log_pickups({"walls": "off"})
+    assert not pickups_line(lp), lp.log
+    print("ok    a patch without objects logs no pickups line")
 
     lp = fresh(disc)
     b = next(o for o in objs if o["kind"] == "destr" and o["handle"] and not o["nested"] and lp.weights([o["handle"]])[o["handle"]][2] == 0)
@@ -101,7 +110,7 @@ def check_warning():
                  "patch adds 5 pickups (cars, tanks, crates...), one scene object each: remove about 608 of them."), w
     print("ok    monsters with none: the harder line first, each counted at %.1f" % lvl.CS_PER_MONSTER)
 
-    assert lvl.cs_room_warning("MYSTAGE", "m", 3, 30, 0, 900) is None
+    assert lvl.cs_room_warning("MYSTAGE", "m", 3, 30, 0, 900) is None and lvl.cs_room_warning("MYSTAGE", "m", -10, 30, 0, 100) is None
     w = lvl.cs_room_warning("MYSTAGE", "m", 0, 30, 1, 900)
     assert w == ("MYSTAGE (m): 1 of its 30 monsters got none of the game's 1024 scene objects, so it is not drawn and nothing hits it. "
                  "The patch adds 900 pickups (cars, tanks, crates...), one scene object each: remove about 8 of them."), w
