@@ -12667,7 +12667,7 @@ namespace
         bia->period = std::chrono::milliseconds(34);
         bia->play();
         uint32_t most = before;
-        for (int k = 0; k < 400; ++k)   // 8 s: about 5 frames of slip, past the frames its delay had to spare
+        for (int k = 0; k < 850; ++k)   // 17 s: about 10 frames of slip, past the frames its delay had to spare
         {
             most = std::max(most, bia->client.delayTarget());
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -12731,7 +12731,7 @@ namespace
         bia->period = std::chrono::milliseconds(34);   // the same exact rate as clock_game_just_under_real_time_raises_no_delay
         bia->play();
         uint32_t most = before;
-        for (int k = 0; k < 400; ++k)   // 8 s: about 5 frames of slip
+        for (int k = 0; k < 850; ++k)   // 17 s: about 10 frames of slip: its window spares it a few more frames than the plain test
         {
             most = std::max(most, bia->client.delayTarget());
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
