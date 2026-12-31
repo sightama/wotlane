@@ -165,6 +165,9 @@ to the console) and starts once that many players are in; `--code <code> --name 
   refuses the join with "game configuration differs from the others: the mods (creations) differ", and the match does not start.
   A PC whose mods folder lacks the match's map or custom stage does not join at all: it shows "This match is on the map \"<id>\",
   which is not in your mods folder: you can't join it" (`[net] not joining:` in its log) and keeps no seat waiting.
+  PNG textures are the exception: a PNG named as a texture (`<file>_tNNNN.png`, `docs/passos/MODS.md`) outside `skins/`,
+  `monsters/`, `stages/`, `levels/` and `props/` only changes the picture, so it is not part of the mods digest. Players whose texture
+  mods differ meet in the same match, and each sees their own.
   In the browser the refused player's status line says their setup differs from the other players' (the first to join sets what
   the others are compared with), and the status line of each player already in names the first player who could not join for
   that reason (`web/log_status.js`).

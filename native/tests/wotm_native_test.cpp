@@ -15,6 +15,7 @@
 #include "wotm_personalpause.hpp"
 #include "wotm_pauseview.hpp"
 #include "wotm_mods.hpp"
+#include "wotm_texindex.hpp"
 #include "wotm_custommoves.hpp"
 #include "wotm_firecolor.hpp"
 #include "wotm_mecha.hpp"
@@ -25,6 +26,7 @@
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "keyboard_layout4_cases.h"
+#include "web_after_first_frame.h"
 #include "wotm_hudedge.hpp"
 #include "wotm_chasecam.hpp"
 #include "wotm_orbitturn.hpp"
@@ -5640,6 +5642,106 @@ namespace
         fs::remove_all(root);
     }
 
+    // PNG textures only change pixels, so they stay out of the digest (a page may start a fight before they arrive); every other
+    // file, a .png that is not named as a texture or sits in a folder the registry reads another way included, still counts
+    TEST(mod_digest_leaves_out_png_textures_only)
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "wotm_modtexdigest", a = root / "mods";
+        auto put = [](const fs::path &p, const std::string &s) {
+            fs::create_directories(p.parent_path());
+            std::ofstream(p, std::ios::binary) << s;
+        };
+        fs::remove_all(root);
+        put(a / "logo" / "MON" / "LIZARD1.TEX", "tex");
+        const uint64_t base = wotm::mods::digest(a);
+        for (const char *texture : {"SHELL/shell_t0140.png", "SHELL/SHELL_RTX_T0012.PNG", "MON/lizard0_t0004_sempaleta.png", "top_t7.png"}) {
+            put(a / "logo" / texture, "pixels");
+            CHECK(wotm::mods::digest(a) == base);
+            put(a / "logo" / texture, "other pixels");   // its contents don't count either
+            CHECK(wotm::mods::digest(a) == base);
+            fs::remove(a / "logo" / texture);
+        }
+        for (const char *counts : {"goliathprime.png", "SHELL/shell_t0140.txt", "SHELL/shell_t.png", "monsters/goliath/x_t0001.png",
+                                   "skins/green/lizard1_t0004.png", "stages/park/x_t0001.png", "levels/x_t0001.png", "props/TREE/x_t0001.png"}) {
+            put(a / "logo" / counts, "bytes");
+            CHECK(wotm::mods::digest(a) != base);
+            fs::remove(a / "logo" / counts);
+            CHECK(wotm::mods::digest(a) == base);
+        }
+        fs::remove_all(root);
+    }
+
+    // The registry's fake sectors go to the files the game can ask for: a PNG texture gets none (the texture index finds it by
+    // name), so a texture that arrives late or changes size moves no other file's sectors
+    TEST(mod_registry_gives_png_textures_no_fake_sectors)
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "wotm_modtexlsn";
+        auto put = [](const fs::path &p, const std::string &s) {
+            fs::create_directories(p.parent_path());
+            std::ofstream(p, std::ios::binary) << s;
+        };
+        fs::remove_all(root);
+        put(root / "with" / "m" / "AAA" / "a_t0001.png", std::string(5000, 'p'));
+        put(root / "with" / "m" / "MON" / "LIZARD1.TEX", "tex");
+        put(root / "without" / "m" / "MON" / "LIZARD1.TEX", "tex");
+        wotm::mods::Registry with, without;
+        StderrCapture err;
+        with.scan(root / "with");
+        without.scan(root / "without");
+        const wotm::mods::File *f = with.find("MON/LIZARD1.TEX"), *g = without.find("MON/LIZARD1.TEX");
+        CHECK(f && g && f->lsn == g->lsn);
+        CHECK(!with.find("AAA/A_T0001.PNG"));   // not a disc file the game can ask for
+        CHECK(with.textures().size() == 1 && with.textures().count("AAA/A_T0001.PNG") == 1);
+        CHECK(without.textures().empty());
+        fs::remove_all(root);
+    }
+
+    // Every file in mods/web_after_first_frame.txt, which an online match in the browser may start without, is one the mods digest
+    // leaves out: adding it to a mods folder keeps the digest
+    TEST(mod_files_after_first_frame_stay_out_of_the_digest)
+    {
+        namespace fs = std::filesystem;
+        const fs::path mods = fs::temp_directory_path() / "wotm_modafter";
+        fs::remove_all(mods);
+        fs::create_directories(mods / "recompiled_logo");
+        { std::ofstream(mods / "recompiled_logo" / "x.json") << "x"; }
+        const uint64_t before = wotm::mods::digest(mods);
+        int listed = 0;
+        std::istringstream in(kWebAfterFirstFrame);
+        for (std::string line; std::getline(in, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            ++listed;
+            const fs::path f = mods / fs::path(line);
+            fs::create_directories(f.parent_path());
+            { std::ofstream(f) << "png"; }
+            if (wotm::mods::digest(mods) != before) std::printf("    in the digest: %s\n", line.c_str());
+            CHECK(wotm::mods::digest(mods) == before);
+        }
+        CHECK(listed > 0);
+        fs::remove_all(mods);
+    }
+
+    // A PNG texture in mods/ at the start is found through the index, though the registry keeps it apart from the disc files
+    TEST(mod_texture_at_start_is_found_by_the_index)
+    {
+        namespace fs = std::filesystem;
+        const fs::path mods = fs::temp_directory_path() / "wotm_modtexstart";
+        fs::remove_all(mods);
+        fs::create_directories(mods / "recompiled_logo" / "SHELL");
+        { std::ofstream(mods / "recompiled_logo" / "SHELL" / "shell_t0140.png") << "png"; }
+        wotm::mods::Registry reg;
+        StderrCapture err;
+        reg.scan(mods);
+        wotm::texmods::Index ix(reg);
+        const wotm::texmods::Png *p = ix.find("SHELL", false, 140);
+        CHECK(p && p->mod == "recompiled_logo" && p->rel == "SHELL/SHELL_T0140.PNG");
+        CHECK(!ix.find("SHELL", false, 141));
+        fs::remove_all(mods);
+    }
+
     // The browser's disc range reads (wotm_webdisc.cpp): which 1 MiB chunks a read needs, clamped to the file, and the copy out of them
     TEST(disc_chunks_cover_a_read_and_clamp_at_the_end)
     {
@@ -7151,7 +7253,7 @@ TEST(mods_scan_paths_by_name_and_skips_links)
     StderrCapture err;
     reg.scan(root);
     const std::string log = err.take();
-    CHECK(reg.find("SHELL/SHELL_T0140.PNG") && reg.count() == 1);
+    CHECK(reg.textures().count("SHELL/SHELL_T0140.PNG") && reg.textures().size() == 1 && reg.count() == 0);
     CHECK(log.find("[mods] A/SHELL/SHELL_T0141.PNG ignored: a link") != std::string::npos);
     CHECK(reg.customStageById("good1") && reg.stagePngs().size() == 1);
     if (reg.stagePngs().size() == 1)
