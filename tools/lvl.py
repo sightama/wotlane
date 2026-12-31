@@ -24,6 +24,7 @@ import csv
 import json
 import math
 import os
+import re
 import struct
 import sys
 
@@ -887,14 +888,21 @@ INTERACTIVES_BIG = 2048         # the moved table behind the big-map gate (wotm_
 INTERACTIVE_SPARE = 32          # monsters, helicopters, bugs: what the budget keeps free besides slot 0
 # The game's scene objects (CsPool::m_csPool): 1024 _cs shared by the stage's pickups, the monsters, the HUD, and what a fight
 # makes (debris, thrown cars, weapons, power-ups). An empty pool hands out none: a monster then is not drawn and nothing hits it.
-# wotm_levelpatch.hpp has the same numbers (kCsPool, kCsPerMonster, kCsFightReserve) and the same warning.
+# wotm_levelpatch.hpp has the same numbers (kCsPool, kCsPerMonster) and the same warning.
 CS_POOL = 1024
-CS_PER_MONSTER = 7              # measured: 30 monsters of the ten species take 203 in a row
-CS_FIGHT_RESERVE = 0            # measured: the most a normal fight takes past its first frame, rounded up
-FIGHT_STAGES = ("CENTRAL", "VEGAS", "CANYON2", "METRO", "AIRPORT", "3-MILE", "SANFRAN", "ISLAND", "TOKYO", "UFO", "CAPITOL",
-                "CANYON1", "MINISF", "VOLCANO", "TOKYODM")
-# measured: the scene objects free at the first frame of a stock fight with 16 monsters (4 players), per stage
-STAGE_CS_FREE = {}
+CS_PER_MONSTER = 7.6            # measured: 16 monsters on CENTRAL leave 61 fewer free than 8 (689 against 750)
+
+
+def _stage_scene():
+    """native/wotm_scene_objects.hpp's measured table, one {"NAME", free, peak} row per line: {name: (free, peak)}. free: the scene
+    objects free at a stock fight's first frame with 16 monsters; peak: the most that fight took after it."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "wotm_scene_objects.hpp")
+    with open(path, encoding="utf-8") as f:
+        rows = re.findall(r'^\s*\{"([A-Z0-9-]+)", (\d+), (\d+)\},', f.read(), re.M)
+    return {name: (int(free), int(peak)) for name, free, peak in rows}
+
+
+STAGE_SCENE = _stage_scene()
 SCALE_MIN, SCALE_MAX = 0.1, 8.0     # the entry's "scale" range
 # nodes a collision path may not cross below a scaled handle: hdTraversePath rebuilds its matrix from TRANSLATE/ROTATE/ANIM_XFORM and
 # knows no SCALE, so the part's offset would stay unscaled in the collision while the drawing scales it
@@ -986,22 +994,40 @@ def debris_pickups(img, d):
     return n
 
 
+def cs_fight_reserve(free, peak):
+    """What a fight on a stage needs free at its first frame: its measured peak rounded up to 50, never more than the stock stage
+    leaves free (wotm::levelpatch::csFightReserve)."""
+    return min((peak + 49) // 50 * 50, free)
+
+
+def cs_per_monsters(n):
+    """The scene objects `n` monsters take, CS_PER_MONSTER each, rounded up as the game's warning does."""
+    return math.ceil(CS_PER_MONSTER * n - 1e-6)
+
+
 def cs_room_warning(stage, mod, free, monsters, without, pickups_added):
     """The warning for a map that leaves a fight too few scene objects (CS_POOL), or None while `free` (left at the fight's first
-    frame) keeps CS_FIGHT_RESERVE and every monster got one. `without`: monsters that got none. The game logs the same words
-    (wotm::levelpatch::csRoomWarning)."""
-    if free >= CS_FIGHT_RESERVE and without == 0:
+    frame; an estimate may be below 0) keeps the stage's reserve (STAGE_SCENE, cs_fight_reserve) and every monster got one.
+    `without`: monsters that got none. The game logs the same words (wotm::levelpatch::csRoomWarning)."""
+    scene = STAGE_SCENE.get(stage)
+    reserve = cs_fight_reserve(*scene) if scene else 0
+    if free >= reserve and without == 0:
         return None
-    need = CS_FIGHT_RESERVE - min(free, CS_FIGHT_RESERVE) + CS_PER_MONSTER * without
-    text = ("%s (%s): this map uses too many of the game's %d scene objects. With its %d monsters %d are left for the fight, and a "
-            "fight needs about %d for debris, thrown cars, weapons and pickups" % (stage, mod, CS_POOL, monsters, free, CS_FIGHT_RESERVE))
-    if without:
-        text += ("; 1 monster got none, so it is not drawn and nothing hits it" if without == 1 else
-                 "; %d monsters got none, so they are not drawn and nothing hits them" % without)
+    need = reserve - min(free, reserve) + cs_per_monsters(without)
+    pool = "the game's %d scene objects" % CS_POOL
+    fight = "a fight on %s takes up to %d for debris, thrown cars, weapons and pickups" % (stage, reserve)
+    text = "%s (%s): " % (stage, mod)
+    if without > 0:
+        text += "%d of its %d monsters got none of %s, %s" % (without, monsters, pool, "so it is not drawn and nothing hits it." if without == 1
+                                                              else "so they are not drawn and nothing hits them.")
+        if scene:
+            text += " %d are left for the fight, and %s." % (max(free, 0), fight)
+    else:
+        text += "with its %d monsters this map leaves %s of %s for the fight, and %s." % (monsters, free if free > 0 else "none", pool, fight)
     if pickups_added > 0:
-        return text + (". The patch adds %d pickups (cars, tanks, crates...), one scene object each: remove about %d of them."
+        return text + (" The patch adds %d pickups (cars, tanks, crates...), one scene object each: remove about %d of them."
                        % (pickups_added, need))
-    return text + ". The patch adds no pickup: remove about %d objects that move or break." % need
+    return text + " The patch adds no pickup: remove about %d objects that move or break." % need
 
 
 def _number(x):
@@ -1609,8 +1635,8 @@ class LevelPatch:
 
     def cs_free_estimate(self, monsters):
         """The scene objects a fight of `monsters` has left at its first frame on this image: the stock stage's room with 16
-        monsters (STAGE_CS_FREE), less each pickup the patch added and CS_PER_MONSTER for each monster past 16."""
-        return STAGE_CS_FREE[self.st.name] - (self.pickups() - self.pickups_before) - CS_PER_MONSTER * (monsters - 16)
+        monsters (STAGE_SCENE), less each pickup the patch added and CS_PER_MONSTER for each monster past 16 (cs_per_monsters)."""
+        return STAGE_SCENE[self.st.name][0] - (self.pickups() - self.pickups_before) - cs_per_monsters(monsters - 16)
 
     def mutable(self, n):
         """A node that keeps state per object: emitter (isActivated, cached matrix), SWITCH (whichChild), INTERACTIVE_STATE,
@@ -3342,14 +3368,15 @@ def cmd_patch(disc, name, path, shallow=False, mod_dir=None):
     for line in lines:
         print("  " + line)
     room_ok = True
-    if st.name in STAGE_CS_FREE:        # the game's scene objects left for the biggest fight the patch can see (30 on a big map)
+    if st.name in STAGE_SCENE:          # the game's scene objects left for the biggest fight the patch can see (30 on a big map)
         monsters = 30 if patch.get("bigMap") is True else 16
         mod = os.path.basename(os.path.normpath(mod_dir or os.path.dirname(os.path.dirname(os.path.abspath(path)))))
-        est = lp.cs_free_estimate(monsters)
-        without = min(monsters, (-est + CS_PER_MONSTER - 1) // CS_PER_MONSTER) if est < 0 else 0   # the last monsters get none
-        warning = cs_room_warning(st.name, mod, max(est, 0), monsters, without, lp.pickups() - lp.pickups_before)
+        # an estimate can't say which monsters go without (what comes after them at the first frame then gets none): it counts the
+        # shortfall in what to remove, and the game names monsters without one itself
+        warning = cs_room_warning(st.name, mod, lp.cs_free_estimate(monsters), monsters, 0, lp.pickups() - lp.pickups_before)
         if warning:
-            print("error: " + warning)
+            print("error: %s (lvl.py's estimate for %d monsters, from the stock stage's measured room; the game logs its own count at "
+                  "the fight's first frame)" % (warning, monsters))
             room_ok = False
     return 0 if ok and copies_ok and room_ok else 1
 

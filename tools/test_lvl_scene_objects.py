@@ -60,45 +60,64 @@ def check_counts(disc):
     print("ok    a copied building with no pickup on it adds none (its debris comes during the fight)")
 
 
+STOCK_FIGHT_STAGES = {"CENTRAL", "VEGAS", "CANYON2", "METRO", "AIRPORT", "3-MILE", "SANFRAN", "ISLAND", "TOKYO", "UFO", "CAPITOL",
+                      "CANYON1", "MINISF", "VOLCANO", "TOKYODM"}
+
+
 def check_warning():
-    reserve, per = lvl.CS_FIGHT_RESERVE, lvl.CS_PER_MONSTER
-    assert lvl.cs_room_warning("CENTRAL", "m", reserve, 16, 0, 0) is None
-    assert lvl.cs_room_warning("CENTRAL", "m", reserve + 300, 30, 0, 600) is None
-    print("ok    no warning while a fight keeps its %d scene objects" % reserve)
+    """The same cases and words as native/tests levelpatch_scene_object_warning."""
+    assert lvl.cs_fight_reserve(700, 587) == 600 and lvl.cs_fight_reserve(581, 516) == 550
+    assert lvl.cs_fight_reserve(837, 3) == 50 and lvl.cs_fight_reserve(600, 590) == 600 and lvl.cs_fight_reserve(600, 600) == 600
+    print("ok    a stage's reserve: its peak rounded up to 50, never past what the stock stage leaves free")
+    assert set(lvl.STAGE_SCENE) == STOCK_FIGHT_STAGES, sorted(lvl.STAGE_SCENE)
+    assert lvl.STAGE_SCENE["CENTRAL"] == (689, 587), lvl.STAGE_SCENE["CENTRAL"]
+    print("ok    native/wotm_scene_objects.hpp: a row for each of the 15 stock fight stages")
+    for stage, (free, _) in lvl.STAGE_SCENE.items():
+        assert lvl.cs_room_warning(stage, "m", free, 16, 0, 0) is None, stage
+    assert lvl.cs_room_warning("CENTRAL", "m", 600, 30, 0, 89) is None
+    print("ok    every stock stage, as measured, is silent with 16 monsters")
+
+    w = lvl.cs_room_warning("CENTRAL", "m", 550, 16, 0, 40)
+    assert w == ("CENTRAL (m): with its 16 monsters this map leaves 550 of the game's 1024 scene objects for the fight, and a fight on "
+                 "CENTRAL takes up to 600 for debris, thrown cars, weapons and pickups. The patch adds 40 pickups (cars, tanks, "
+                 "crates...), one scene object each: remove about 50 of them."), w
+    w = lvl.cs_room_warning("VEGAS", "m", 490, 16, 0, 0)
+    assert w == ("VEGAS (m): with its 16 monsters this map leaves 490 of the game's 1024 scene objects for the fight, and a fight on "
+                 "VEGAS takes up to 500 for debris, thrown cars, weapons and pickups. The patch adds no pickup: remove about 10 "
+                 "objects that move or break."), w
+    w = lvl.cs_room_warning("CENTRAL", "m", -100, 30, 0, 682)
+    assert w == ("CENTRAL (m): with its 30 monsters this map leaves none of the game's 1024 scene objects for the fight, and a fight "
+                 "on CENTRAL takes up to 600 for debris, thrown cars, weapons and pickups. The patch adds 682 pickups (cars, tanks, "
+                 "crates...), one scene object each: remove about 700 of them."), w
+    print("ok    the warning names the map, its monsters, what is left, what a fight on that stage takes and what to remove")
 
     w = lvl.cs_room_warning("CENTRAL", "bigmap_dense", 0, 30, 2, 682)
-    assert w == ("CENTRAL (bigmap_dense): this map uses too many of the game's 1024 scene objects. With its 30 monsters 0 are left "
-                 "for the fight, and a fight needs about %d for debris, thrown cars, weapons and pickups; 2 monsters got none, so "
-                 "they are not drawn and nothing hits them. The patch adds 682 pickups (cars, tanks, crates...), one scene object "
-                 "each: remove about %d of them." % (reserve, reserve + 2 * per)), w
-    print("ok    the warning names the map, its monsters, what is left, what a fight needs and how many pickups to remove")
+    assert w == ("CENTRAL (bigmap_dense): 2 of its 30 monsters got none of the game's 1024 scene objects, so they are not drawn and "
+                 "nothing hits them. 0 are left for the fight, and a fight on CENTRAL takes up to 600 for debris, thrown cars, weapons "
+                 "and pickups. The patch adds 682 pickups (cars, tanks, crates...), one scene object each: remove about 616 of them."), w
+    w = lvl.cs_room_warning("CENTRAL", "m", 0, 30, 1, 5)
+    assert w == ("CENTRAL (m): 1 of its 30 monsters got none of the game's 1024 scene objects, so it is not drawn and nothing hits it. "
+                 "0 are left for the fight, and a fight on CENTRAL takes up to 600 for debris, thrown cars, weapons and pickups. The "
+                 "patch adds 5 pickups (cars, tanks, crates...), one scene object each: remove about 608 of them."), w
+    print("ok    monsters with none: the harder line first, each counted at %.1f" % lvl.CS_PER_MONSTER)
 
-    w = lvl.cs_room_warning("CENTRAL", "m", reserve, 30, 1, 5)
-    assert w == ("CENTRAL (m): this map uses too many of the game's 1024 scene objects. With its 30 monsters %d are left for the "
-                 "fight, and a fight needs about %d for debris, thrown cars, weapons and pickups; 1 monster got none, so it is not "
-                 "drawn and nothing hits it. The patch adds 5 pickups (cars, tanks, crates...), one scene object each: remove about "
-                 "%d of them." % (reserve, reserve, per)), w
-    print("ok    one monster without one: said in the singular")
-
-    w = lvl.cs_room_warning("VEGAS", "m", reserve - 10, 16, 0, 0)
-    assert w == ("VEGAS (m): this map uses too many of the game's 1024 scene objects. With its 16 monsters %d are left for the "
-                 "fight, and a fight needs about %d for debris, thrown cars, weapons and pickups. The patch adds no pickup: "
-                 "remove about 10 objects that move or break." % (reserve - 10, reserve)), w
-    print("ok    with no pickup added it asks for objects to remove")
+    assert lvl.cs_room_warning("MYSTAGE", "m", 3, 30, 0, 900) is None
+    w = lvl.cs_room_warning("MYSTAGE", "m", 0, 30, 1, 900)
+    assert w == ("MYSTAGE (m): 1 of its 30 monsters got none of the game's 1024 scene objects, so it is not drawn and nothing hits it. "
+                 "The patch adds 900 pickups (cars, tanks, crates...), one scene object each: remove about 8 of them."), w
+    print("ok    a stage with no measurement: only monsters with none are named")
 
 
 def check_estimate(disc):
     lp = fresh(disc)
     est = lp.cs_free_estimate(16)
-    assert est == lvl.STAGE_CS_FREE["CENTRAL"], est
-    assert lvl.LevelPatch(lvl.Stage("CENTRAL", disc), False).cs_free_estimate(30) == est - 14 * lvl.CS_PER_MONSTER
+    assert est == lvl.STAGE_SCENE["CENTRAL"][0], est
+    assert lvl.LevelPatch(lvl.Stage("CENTRAL", disc), False).cs_free_estimate(30) == est - 107   # 14 more monsters at 7.6, rounded up
     car = next(o for o in lp.st.objects() if o["kind"] == "pickup" and o["handle"] and lp.st.ident(o["node"]) - lvl.PICKUP_BASE in lvl.CAR_TYPES)
     lp.apply({"objects": [entry(car, copies=[{"pos": [car["pos"][0] + 40, car["pos"][1], car["pos"][2]]}])]})
     assert lp.cs_free_estimate(16) == est - 1, lp.cs_free_estimate(16)
-    print("ok    the estimate: the stock stage's room at the first fight frame, less each pickup added and %d per monster past 16"
+    print("ok    the estimate: the stock stage's room at the first fight frame, less each pickup added and %.1f per monster past 16"
           % lvl.CS_PER_MONSTER)
-    assert set(lvl.STAGE_CS_FREE) == set(lvl.FIGHT_STAGES), sorted(lvl.STAGE_CS_FREE)
-    print("ok    every fight stage has its measured room")
 
 
 def check_patch_command(disc):
@@ -109,7 +128,9 @@ def check_patch_command(disc):
         status = lvl.cmd_patch(disc, "CENTRAL", dense)
     errors = [x for x in out.getvalue().splitlines() if x.startswith("error: ")]
     assert status == 1 and len(errors) == 1 and errors[0].startswith(
-        "error: CENTRAL (_bigmap_dense): this map uses too many of the game's 1024 scene objects. With its 30 monsters "), out.getvalue()[-2000:]
+        "error: CENTRAL (_bigmap_dense): with its 30 monsters this map leaves none of the game's 1024 scene objects") and errors[0].endswith(
+        " (lvl.py's estimate for 30 monsters, from the stock stage's measured room; the game logs its own count at the fight's first frame)"), \
+        out.getvalue()[-2000:]
     print("ok    lvl.py patch: the dense big map gets one error line and exit status 1")
     with tempfile.TemporaryDirectory() as tmp:
         small = os.path.join(tmp, "levels", "CENTRAL.json")

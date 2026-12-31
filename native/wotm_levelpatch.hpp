@@ -2,6 +2,7 @@
 // ABOUTME: image in guest RAM (objects, props, peds, grid, walls, clear, net cuts), as tools/lvl.py patch does.
 #pragma once
 #include "wotm_json.hpp"
+#include "wotm_scene_objects.hpp"
 
 #include <array>
 #include <cstdint>
@@ -39,15 +40,19 @@ constexpr Arena arenaFor(bool bigMap, uint32_t ramSize)
 
 // The game's scene objects (CsPool::m_csPool): 1024 _cs shared by the stage's pickups, the monsters, the HUD, and what a fight
 // makes (debris, thrown cars, weapons, power-ups). An empty pool hands out none: a monster then is not drawn and nothing hits it.
-// tools/lvl.py has the same numbers (CS_POOL, CS_PER_MONSTER, CS_FIGHT_RESERVE) and the same warning (cs_room_warning).
+// What each stock stage leaves free and uses in a fight is measured in wotm_scene_objects.hpp. tools/lvl.py reads that table and
+// has the same numbers (CS_POOL, CS_PER_MONSTER) and the same warning (cs_room_warning).
 constexpr int kCsPool = 1024;
-constexpr int kCsPerMonster = 7;      // measured: 30 monsters of the ten species take 203 in a row
-constexpr int kCsFightReserve = 0;    // measured: the most a normal fight takes past its first frame, rounded up
+constexpr double kCsPerMonster = 7.6;   // measured: 16 monsters on CENTRAL leave 61 fewer free than 8 (689 against 750)
 // The free scene objects: CsPool::m_inactiveList at `head` (CsNode: cs@0, next@4) walked from the head's next to the head, whose
 // cs is 0. Reads `ram` only, each address folded by `ramMask`; a broken list stops the count at kCsPool.
 int csFree(const uint8_t *ram, uint32_t ramMask, uint32_t head);
-// The warning for a map that leaves a fight too few scene objects, or "" while `free` (left at the fight's first frame) keeps
-// kCsFightReserve and every monster got one. `without`: monsters that got none; `pickupsAdded`: Result::pickupsAdded.
+// The stage's row of kStageScene, or nullptr for a stage that was not measured (a custom one)
+const StageScene *stageScene(const std::string &stage);
+// What a fight on the stage needs free at its first frame: its peak rounded up to 50, never more than the stock stage leaves free
+int csFightReserve(const StageScene &s);
+// The warning for a map that leaves a fight too few scene objects, or "" while `free` (left at the fight's first frame) keeps the
+// stage's csFightReserve and every monster got one. `without`: monsters that got none; `pickupsAdded`: Result::pickupsAdded.
 std::string csRoomWarning(const std::string &stage, const std::string &mod, int free, int monsters, int without, int64_t pickupsAdded);
 
 // The traffic and pedestrian path nets (PathNet::fodder and ::ped) in guest RAM, which the patch cuts around each moved, turned or

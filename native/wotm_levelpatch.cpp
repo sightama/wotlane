@@ -3475,21 +3475,42 @@ int csFree(const uint8_t *ram, uint32_t ramMask, uint32_t head)
     return n;
 }
 
+const StageScene *stageScene(const std::string &stage)
+{
+    for (const StageScene &s : kStageScene)
+        if (stage == s.stage)
+            return &s;
+    return nullptr;
+}
+
+int csFightReserve(const StageScene &s)
+{
+    return std::min((s.peak + 49) / 50 * 50, s.free);
+}
+
 std::string csRoomWarning(const std::string &stage, const std::string &mod, int free, int monsters, int without, int64_t pickupsAdded)
 {
-    if (free >= kCsFightReserve && without == 0)
+    const StageScene *scene = stageScene(stage);
+    const int reserve = scene ? csFightReserve(*scene) : 0;
+    if (free >= reserve && without == 0)
         return {};
-    const int need = kCsFightReserve - std::min(free, kCsFightReserve) + kCsPerMonster * without;
-    std::string text = stage + " (" + mod + "): this map uses too many of the game's " + std::to_string(kCsPool) + " scene objects. With its " +
-                       std::to_string(monsters) + " monsters " + std::to_string(free) + " are left for the fight, and a fight needs about " +
-                       std::to_string(kCsFightReserve) + " for debris, thrown cars, weapons and pickups";
-    if (without == 1)
-        text += "; 1 monster got none, so it is not drawn and nothing hits it";
-    else if (without > 1)
-        text += "; " + std::to_string(without) + " monsters got none, so they are not drawn and nothing hits them";
+    const int need = reserve - std::min(free, reserve) + int(std::ceil(kCsPerMonster * without - 1e-6));   // tools/lvl.py rounds the same
+    const std::string pool = "the game's " + std::to_string(kCsPool) + " scene objects";
+    const std::string fight = "a fight on " + stage + " takes up to " + std::to_string(reserve) + " for debris, thrown cars, weapons and pickups";
+    std::string text = stage + " (" + mod + "): ";
+    if (without > 0)
+    {
+        text += std::to_string(without) + " of its " + std::to_string(monsters) + " monsters got none of " + pool +
+                (without == 1 ? ", so it is not drawn and nothing hits it." : ", so they are not drawn and nothing hits them.");
+        if (scene)
+            text += " " + std::to_string(std::max(free, 0)) + " are left for the fight, and " + fight + ".";
+    }
+    else
+        text += "with its " + std::to_string(monsters) + " monsters this map leaves " + (free > 0 ? std::to_string(free) : "none") + " of " + pool +
+                " for the fight, and " + fight + ".";
     if (pickupsAdded > 0)
-        return text + ". The patch adds " + std::to_string(pickupsAdded) + " pickups (cars, tanks, crates...), one scene object each: remove about " +
+        return text + " The patch adds " + std::to_string(pickupsAdded) + " pickups (cars, tanks, crates...), one scene object each: remove about " +
                std::to_string(need) + " of them.";
-    return text + ". The patch adds no pickup: remove about " + std::to_string(need) + " objects that move or break.";
+    return text + " The patch adds no pickup: remove about " + std::to_string(need) + " objects that move or break.";
 }
 }

@@ -408,13 +408,16 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   deleted object gives its slots back, so copies after it can take them. The log prints the table's use after the entries
   (`interactives: 348 of 1024 before the patch, 358 after (...)`) and, with props, the total that counts the destructible props too
   (`interactives: 926 of 1024 with the props (568 destructible props, one slot each)`).
-- Every pickup (car, tank, crate...) also takes one of the game's 1024 scene objects when the stage loads, the pool the monsters (7
-  each), the HUD and what a fight makes (debris, thrown cars, weapons) share. The log counts them (`pickups: 115 before the patch,
-  797 after (...)`). At the fight's first frame the game checks what is left, and when a fight would run short (fewer than
-  `kCsFightReserve` left, or a monster with none: it is not drawn and nothing hits it) it logs one `[levels]` line naming the map,
-  its monsters, what is left, what a fight needs and about how many pickups to remove. It only warns: the fight goes on.
-  `python tools/lvl.py patch` prints the same check as an `error:` line from an estimate (the stock stage's room with 16 monsters,
-  measured per stage, less each pickup added and 7 per monster past 16; 30 monsters for a big-map patch).
+- Every pickup (car, tank, crate...) also takes one of the game's 1024 scene objects when the stage loads, the pool the monsters
+  (7.6 each), the HUD and what a fight makes (debris, thrown cars, weapons) share. The log counts them (`pickups: 115 before the
+  patch, 797 after (...)`). What each stock stage leaves free at a fight's first frame with 16 monsters, and the most a fight on it
+  takes after that, is measured in `native/wotm_scene_objects.hpp`; a stage's reserve is that peak rounded up to 50, never more than
+  the stock stage leaves free, so a stock stage never warns. At the fight's first frame the game checks what is left, and when a
+  fight would run short (less than the stage's reserve, or a monster with none: it is not drawn and nothing hits it, named first)
+  it logs one `[levels]` line naming the map, its monsters, what is left, what a fight on that stage takes and about how many
+  pickups to remove. It only warns: the fight goes on. `python tools/lvl.py patch` prints the same check as an `error:` line from
+  an estimate (the stock stage's room less each pickup added and 7.6 per monster past 16, for 30 monsters with `bigMap`, 16
+  without), which says how many monsters it counted for.
 - Objects that sit on a building (roof tanks, items on its sidewalk) are pickups of their own: move or delete them in the same patch.
 - Traffic and pedestrians follow their own paths, never the collision, so the patch cuts those paths around each collision box in its
   new place: a vehicle link whose lane crosses a box is removed both ways, and a pedestrian segment keeps its free parts. A box
