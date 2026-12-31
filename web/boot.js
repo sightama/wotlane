@@ -272,8 +272,8 @@
   Promise.all([discWarm, wasmWarm]).then(() => window.wotmGamePrefetch?.start(out));
 
   // the built-in mods' manifest and, when this browser does not have them yet, their files (null: none served, or unreadable)
-  async function modBytes(path) {
-    const f = await fetch('mods/' + path.split('/').map(encodeURIComponent).join('/'));
+  async function modBytes(path, priority = 'auto') {
+    const f = await fetch('mods/' + path.split('/').map(encodeURIComponent).join('/'), { priority });
     if (!f.ok) throw new Error(`mods/${path}: HTTP ${f.status}`);
     return new Uint8Array(await f.arrayBuffer());
   }
@@ -349,7 +349,7 @@
         finishLoading();
         if (match) window.wotmMatchPrefetch.warmer.stop();
         clearInterval(loaded);
-        deliverTextures();
+        storeTextures();
       }, 200);
     }
     document.addEventListener('visibilitychange', tellHidden);
@@ -423,7 +423,7 @@
   // mirrors the built-in mods served with the page into the browser's mods folder (web/builtin_mods.js); a failure is logged and
   // the game starts anyway (with whatever mods are there). Their files come down while the visitor is on the front panel
   // (builtinMods, started with the page): at the game's start only the copy is left. An online match (`defer`) starts without the
-  // PNG textures, which only change the picture: deliverTextures hands them to the game once the fight is on screen
+  // PNG textures, which only change the picture: storeTextures keeps them for the next start once the fight is on screen
   let modsManifest = null;
   async function syncMods(defer) {
     try {
@@ -441,24 +441,15 @@
       out('[mods] built-in mods not updated: ' + e.message);
     }
   }
-  // the built-in mods' textures an online match started without, fetched now and written by the game itself (native/wotm_webfs.cpp
-  // wotm_web_mod_file_begin): drawn from the next stage on. One that fails is fetched again on the next visit
-  async function deliverTextures() {
-    const m = window.Module;
-    if (!modsManifest || !m?._wotm_web_mod_file_begin) return;
-    const give = (path, bytes) => {
-      const name = new TextEncoder().encode(path);
-      const at = m._wotm_web_mod_file_begin(name.length, bytes.length);
-      const heap = new Uint8Array(m.HEAPF32.buffer);   // the exported view of the game's memory, as it is after the buffer grew it
-      heap.set(name, at);
-      heap.set(bytes, at + name.length);
-      return m._wotm_web_mod_file_end() === 1;
-    };
+  // the built-in mods' textures an online match started without, fetched at the lowest priority once the fight is on screen and stored
+  // in mods/ for the next start (the game read its mods at this start: this match draws the originals). One that fails comes next visit
+  async function storeTextures() {
+    if (!modsManifest) return;
     try {
-      const took = await wotmDeliverTextures(await navigator.storage.getDirectory(), modsManifest, modBytes, give);
-      if (took) out(`[mods] ${took} built-in texture(s) arrived, shown from the next stage`);
+      const stored = await wotmStoreTextures(await navigator.storage.getDirectory(), modsManifest, (path) => modBytes(path, 'low'));
+      if (stored) out(`[mods] ${stored} built-in texture(s) stored for the next start`);
     } catch (e) {
-      out('[mods] built-in textures not delivered: ' + e.message);
+      out('[mods] built-in textures not stored: ' + e.message);
     }
   }
   // a test link with a direct match skips the front panel

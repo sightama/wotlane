@@ -5697,9 +5697,6 @@ namespace
         fs::remove_all(root);
     }
 
-    // A texture the page hands over after the game started (texmods::Index::receive): written into the mods folder, then findable
-    // only from the next level change (applyLate, which Scene::invalidate calls with its caches cleared), so a fight never decodes
-    // anything again on its frame and an original already drawn is not left cached beside a newer PNG
     // A PNG texture in mods/ at the start is found through the index, though the registry keeps it apart from the disc files
     TEST(mod_texture_at_start_is_found_by_the_index)
     {
@@ -5716,38 +5713,6 @@ namespace
         CHECK(p && p->mod == "recompiled_logo" && p->rel == "SHELL/SHELL_T0140.PNG");
         CHECK(!ix.find("SHELL", false, 141));
         fs::remove_all(mods);
-    }
-
-    TEST(mod_texture_received_late_is_found_after_the_next_level_change)
-    {
-        namespace fs = std::filesystem;
-        const fs::path root = fs::temp_directory_path() / "wotm_modtexlate", mods = root / "mods";
-        fs::remove_all(root);
-        fs::create_directories(mods / "Goliath Prime");
-        { std::ofstream(mods / "Goliath Prime" / "x.txt") << "x"; }
-        wotm::mods::Registry reg;
-        StderrCapture err;
-        reg.scan(mods);
-        wotm::texmods::Index ix(reg);
-        CHECK(!ix.find("SHELL", false, 140));
-        const uint32_t gen = ix.gen();
-        const std::string png = "a png's bytes";
-        CHECK(ix.receive(mods, "recompiled_logo/SHELL/shell_t0140.png", reinterpret_cast<const uint8_t *>(png.data()), png.size()));
-        std::ifstream in(mods / "recompiled_logo" / "SHELL" / "shell_t0140.png", std::ios::binary);
-        CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == png);
-        CHECK(!ix.find("SHELL", false, 140));   // not before the level changes
-        CHECK(ix.gen() == gen);
-        CHECK(ix.applyLate());
-        CHECK(ix.gen() == gen + 1);   // the selection's model caches reload too
-        const wotm::texmods::Png *p = ix.find("SHELL", false, 140);
-        CHECK(p && p->mod == "recompiled_logo" && p->rel == "SHELL/shell_t0140.png" && fs::path(p->host) == mods / "recompiled_logo" / "SHELL" / "shell_t0140.png");
-        CHECK(!ix.applyLate() && ix.gen() == gen + 1);   // nothing more: no other bump
-        // only PNG textures, inside the mods folder
-        for (const char *bad : {"recompiled_logo/MON/LIZARD1.TEX", "recompiled_logo/goliathprime.png", "../outside_t0001.png",
-                                "recompiled_logo/../../outside_t0001.png", "/abs/x_t0001.png", "noslash_t0001.png", "m/skins/g/t0004.png"})
-            CHECK(!ix.receive(mods, bad, reinterpret_cast<const uint8_t *>(png.data()), png.size()));
-        CHECK(!fs::exists(root / "outside_t0001.png") && !ix.applyLate());
-        fs::remove_all(root);
     }
 
     // The browser's disc range reads (wotm_webdisc.cpp): which 1 MiB chunks a read needs, clamped to the file, and the copy out of them

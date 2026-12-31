@@ -1150,7 +1150,6 @@ public:
     }
 
     void invalidate() {
-        texmods::Index::get().applyLate();   // PNG textures that arrived during the fight: drawn from the next level on
         cache_.clear();
         for (auto &kv : tex_) if (kv.second.id) UnloadTexture(kv.second);
         tex_.clear();

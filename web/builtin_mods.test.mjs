@@ -96,7 +96,7 @@ test('the files can be downloaded before the game starts, and the copy then writ
 });
 
 // PNG textures (named like native/wotm_mods.hpp isTextureFile accepts) only change the picture: an online match leaves them for after
-// the fight's first frame, then hands them to the game, which writes them and draws them from the next level on
+// the fight's first frame, then stores them for the next start
 const TEX = {
   ...FILES,
   'recompiled_logo/SHELL/shell_t0140.png': 'L0',
@@ -140,14 +140,18 @@ test('a texture missing from mods/ is copied at the next start without deferral,
   assert.equal(await syncBuiltinMods(root, manifest('h1', TEX), again.fetchBytes), 0);
 });
 
-test('the missing textures are handed to the game one by one; a refused one is counted out and tried again next visit', async () => {
+test('after the fight\'s first frame only the missing textures are stored; with other built-in mods recorded nothing is touched', async () => {
+  const { storeTextures } = createRequire(import.meta.url)('./builtin_mods.js');
   const root = new Dir();
   await syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true });
-  const { deliverTextures } = createRequire(import.meta.url)('./builtin_mods.js');
-  const given = [];
-  const give = (path, bytes) => { given.push([path, new TextDecoder().decode(bytes)]); return !path.includes('RTX'); };
-  assert.equal(await deliverTextures(root, manifest('h1', TEX), server(TEX).fetchBytes, give), 1);
-  assert.deepEqual(given.sort(), [['recompiled_logo/SHELL/SHELL_RTX_T0012.PNG', 'L1'], ['recompiled_logo/SHELL/shell_t0140.png', 'L0']]);
-  // the game writes what it took into the same folder (the page never does): nothing written here, so both are still missing
+  // the copy at the start did not finish (another hash recorded): the running game's mods stay as they are
+  const other = server(TEX);
+  assert.equal(await storeTextures(root, manifest('h2', TEX), other.fetchBytes), 0);
+  assert.deepEqual(other.fetched, []);
   assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+  const later = server(TEX);
+  assert.equal(await storeTextures(root, manifest('h1', TEX), later.fetchBytes), 2);
+  assert.deepEqual(later.fetched.sort(), ['recompiled_logo/SHELL/SHELL_RTX_T0012.PNG', 'recompiled_logo/SHELL/shell_t0140.png']);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), TEX);
+  assert.equal(await storeTextures(root, manifest('h1', TEX), later.fetchBytes), 0);
 });

@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <string>
@@ -69,68 +68,12 @@ public:
         }
         m_gen.fetch_add(1, std::memory_order_release);
     }
-    // Bumped by every replaceSkin and every applyLate that added a texture: a cache of textures decoded through find() compares
-    // it and drops what it holds when it changed
+    // Bumped by every replaceSkin: a cache of textures decoded through find() compares it and drops what it holds when it changed
     uint32_t gen() const { return m_gen.load(std::memory_order_acquire); }
 
     // "lizard0_t0004.png" -> (LIZARD0, false, 4); "shell_rtx_t0012.png" -> (SHELL, true, 12)
     static bool parseName(const std::string &file, std::string &stem, bool &rtx, uint32_t &id) {
         return mods::textureName(file, stem, rtx, id);
-    }
-
-    // "<mod>/<path in the mod>" that receive takes: inside an enabled mod folder (no '_' or '.' first), no "." or ".." part, a
-    // texture by mods::isTextureFile
-    static bool receivable(const std::string &rel) {
-        const size_t slash = rel.find('/');
-        if (rel.empty() || rel[0] == '/' || slash == std::string::npos || slash == 0 || rel[0] == '_' || rel[0] == '.') return false;
-        for (const std::filesystem::path &part : std::filesystem::path(rel))
-            if (part == ".." || part == ".") return false;
-        return mods::isTextureFile(rel.substr(slash + 1));
-    }
-
-    // A PNG texture the page hands over after the game started (the browser's built-in mods: web/builtin_mods.js leaves them for
-    // after an online fight's first frame). `rel` (receivable) is inside `modsDir`. Writes the bytes there unless the file already
-    // holds as many, and keeps the texture for applyLate. false: refused (nothing written) or the write failed.
-    bool receive(const std::filesystem::path &modsDir, const std::string &rel, const uint8_t *data, size_t len) {
-        namespace fs = std::filesystem;
-        if (!receivable(rel)) return false;
-        const size_t slash = rel.find('/');
-        const fs::path host = modsDir / fs::path(rel);
-        std::error_code ec;
-        if (fs::file_size(host, ec) != len || ec) {
-            fs::create_directories(host.parent_path(), ec);
-            std::ofstream out(host, std::ios::binary | std::ios::trunc);
-            out.write(reinterpret_cast<const char *>(data), std::streamsize(len));
-            if (!out) {
-                std::fprintf(stderr, "[mods] %s: could not write the texture\n", rel.c_str());
-                return false;
-            }
-        }
-        std::lock_guard<std::mutex> lk(m_m);
-        m_late.push_back({host.string(), rel.substr(0, slash), rel.substr(slash + 1)});
-        return true;
-    }
-
-    // Makes the textures receive() kept findable. Scene::invalidate calls it when a level changes, with its caches of decoded
-    // textures cleared, so a texture first drawn as the original is drawn again from the PNG and a fight never decodes anything again
-    // on its frame. Bumps gen() when one went in (the selection's model caches); false: none was waiting.
-    bool applyLate() {
-        {
-            std::lock_guard<std::mutex> lk(m_m);
-            if (m_late.empty()) return false;
-            buildLocked();
-            for (const Png &p : m_late) {
-                std::string stem; bool rtx = false; uint32_t id = 0;
-                if (!parseName(p.rel.substr(p.rel.find_last_of('/') + 1), stem, rtx, id)) continue;
-                const Key k{stem, rtx, id};
-                if (const auto it = m_png.find(k); it != m_png.end()) m_retired.push_back(m_png.extract(it));
-                m_png.emplace(k, p);
-            }
-            std::fprintf(stderr, "[mods] %zu PNG texture(s) arrived\n", m_late.size());
-            m_late.clear();
-        }
-        m_gen.fetch_add(1, std::memory_order_release);
-        return true;
     }
 
 private:
@@ -139,10 +82,9 @@ private:
         std::string stem; bool rtx; uint32_t id;
         bool operator<(const Key &o) const { return stem != o.stem ? stem < o.stem : rtx != o.rtx ? rtx < o.rtx : id < o.id; }
     };
-    std::mutex m_m;   // m_png, m_retired, m_built, m_late
+    std::mutex m_m;   // m_png, m_retired, m_built
     std::map<Key, Png> m_png;
     std::vector<std::map<Key, Png>::node_type> m_retired;   // replaced entries: a find() caller may still be reading one
-    std::vector<Png> m_late;   // received textures waiting for applyLate
     bool m_built = false;
     std::atomic<uint32_t> m_gen{0};
 

@@ -76,7 +76,7 @@ async function writeMod(modsDir, path, bytes) {
   await writeFile(dir, parts[parts.length - 1], bytes);
 }
 
-// The manifest's textures that are not in mods/ (an online match's first visit leaves them for the game to write, deliverTextures)
+// The manifest's textures that are not in mods/ (an online match stores them after its first frame, or a later start copies them)
 async function missingTextures(root, manifest) {
   const out = [];
   for (const { path } of manifest.files) if (isTextureFile(path) && !(await exists(root, path))) out.push(path);
@@ -92,7 +92,7 @@ async function toCopy(root, manifest, defer) {
 }
 
 // root: the OPFS root directory; manifest: { hash, files: [{ path: '<mod>/<...>' }] }; fetchBytes(path) gives a file's bytes.
-// defer: an online match, whose textures come after the fight's first frame (deliverTextures). Returns how many files were copied
+// defer: an online match, which stores its textures after the fight's first frame. Returns how many files were copied
 // (0 when the same built-in mods are already there)
 async function syncBuiltinMods(root, manifest, fetchBytes, { defer = false } = {}) {
   const record = await readRecord(root);
@@ -116,16 +116,17 @@ async function downloadBuiltinMods(root, manifest, fetchBytes, { defer = false }
   return bytes;
 }
 
-// Hands the textures missing from mods/ to the running game, one at a time: give(path, bytes) is true when the game took one (it
-// writes it there itself, so its save folder in memory writes it back too). Returns how many it took; one refused is fetched again on
-// the next visit
-async function deliverTextures(root, manifest, fetchBytes, give) {
-  let took = 0;
-  for (const path of await missingTextures(root, manifest)) if (give(path, await fetchBytes(path))) ++took;
-  return took;
+// Writes the textures missing from mods/ while a game runs (an online match, after its first frame), for the next start: only when
+// the same built-in mods are recorded, so a copy that did not finish never has the running game's mods removed. Returns how many
+async function storeTextures(root, manifest, fetchBytes) {
+  if ((await readRecord(root)).hash !== manifest.hash) return 0;
+  const modsDir = await root.getDirectoryHandle('mods', { create: true });
+  const paths = await missingTextures(root, manifest);
+  for (const path of paths) await writeMod(modsDir, path, await fetchBytes(path));
+  return paths.length;
 }
 
-const api = { syncBuiltinMods, downloadBuiltinMods, isTextureFile, missingTextures, deliverTextures };
+const api = { syncBuiltinMods, downloadBuiltinMods, storeTextures, isTextureFile, missingTextures };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else Object.assign(globalThis, { wotmSyncBuiltinMods: syncBuiltinMods, wotmDownloadBuiltinMods: downloadBuiltinMods,
-  wotmDeliverTextures: deliverTextures });
+  wotmStoreTextures: storeTextures });
