@@ -26,6 +26,7 @@
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "keyboard_layout4_cases.h"
+#include "web_after_first_frame.h"
 #include "wotm_hudedge.hpp"
 #include "wotm_chasecam.hpp"
 #include "wotm_orbitturn.hpp"
@@ -5695,6 +5696,32 @@ namespace
         CHECK(with.textures().size() == 1 && with.textures().count("AAA/A_T0001.PNG") == 1);
         CHECK(without.textures().empty());
         fs::remove_all(root);
+    }
+
+    // Every file in mods/web_after_first_frame.txt, which an online match in the browser may start without, is one the mods digest
+    // leaves out: adding it to a mods folder keeps the digest
+    TEST(mod_files_after_first_frame_stay_out_of_the_digest)
+    {
+        namespace fs = std::filesystem;
+        const fs::path mods = fs::temp_directory_path() / "wotm_modafter";
+        fs::remove_all(mods);
+        fs::create_directories(mods / "recompiled_logo");
+        { std::ofstream(mods / "recompiled_logo" / "x.json") << "x"; }
+        const uint64_t before = wotm::mods::digest(mods);
+        int listed = 0;
+        std::istringstream in(kWebAfterFirstFrame);
+        for (std::string line; std::getline(in, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            ++listed;
+            const fs::path f = mods / fs::path(line);
+            fs::create_directories(f.parent_path());
+            { std::ofstream(f) << "png"; }
+            if (wotm::mods::digest(mods) != before) std::printf("    in the digest: %s\n", line.c_str());
+            CHECK(wotm::mods::digest(mods) == before);
+        }
+        CHECK(listed > 0);
+        fs::remove_all(mods);
     }
 
     // A PNG texture in mods/ at the start is found through the index, though the registry keeps it apart from the disc files

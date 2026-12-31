@@ -40,7 +40,9 @@ class Dir {
   }
 }
 
-const manifest = (hash, files) => ({ hash, files: Object.keys(files).map((path) => ({ path })) });
+// the dist's manifest: the files tools/web_mods.py marks afterFirstFrame (mods/web_after_first_frame.txt) in `later`
+const LATER = new Set(['recompiled_logo/SHELL/shell_t0140.png', 'recompiled_logo/SHELL/SHELL_RTX_T0012.PNG']);
+const manifest = (hash, files) => ({ hash, files: Object.keys(files).map((path) => (LATER.has(path) ? { path, afterFirstFrame: true } : { path })) });
 const server = (files) => {
   const fetched = [];
   const fetchBytes = async (path) => { fetched.push(path); return new TextEncoder().encode(files[path]); };
@@ -95,23 +97,21 @@ test('the files can be downloaded before the game starts, and the copy then writ
   assert.equal(fetched.length, 2);
 });
 
-// PNG textures (named like native/wotm_mods.hpp isTextureFile accepts) only change the picture: an online match leaves them for after
-// the fight's first frame, then stores them for the next start
+// the files the manifest marks afterFirstFrame only change the picture: an online match leaves them for after the fight's first frame,
+// then stores them for the next start
 const TEX = {
   ...FILES,
   'recompiled_logo/SHELL/shell_t0140.png': 'L0',
   'recompiled_logo/SHELL/SHELL_RTX_T0012.PNG': 'L1',
 };
 
-test('a texture is a PNG named <file>_t<number> outside the folders the game reads another way, as native decides', async () => {
-  const { isTextureFile } = createRequire(import.meta.url)('./builtin_mods.js');
-  for (const p of ['A/SHELL/shell_t0140.png', 'A/SHELL/SHELL_RTX_T0012.PNG', 'A/MON/lizard0_t0004_sempaleta.png', 'A/top_t7.png',
-    'A/x_t000001.png', 'A/_rtx_t0001.png'])
-    assert.equal(isTextureFile(p), true, p);
-  for (const p of ['A/goliathprime.png', 'A/SHELL/shell_t0140.txt', 'A/SHELL/shell_t.png', 'A/monsters/goliath/x_t0001.png',
-    'A/skins/green/t0004.png', 'A/stages/park/x_t0001.png', 'A/levels/x_t0001.png', 'A/PROPS/TREE/x_t0001.png', 'A/_t0001.png',
-    'A/x_t1234567.png', 'A/x_t12a.png', 'A/é_t0001.png', 'A/t0001.png', 'shell_t0140.png'])
-    assert.equal(isTextureFile(p), false, p);
+test('an online match copies before the fight every file the manifest does not mark, whatever its name', async () => {
+  const root = new Dir();
+  const files = { ...TEX, 'Cerebulon/MON/lizard0_t0004.png': 'P' };
+  const { fetched, fetchBytes } = server(files);
+  assert.equal(await syncBuiltinMods(root, manifest('h1', files), fetchBytes, { defer: true }), 3);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), { ...FILES, 'Cerebulon/MON/lizard0_t0004.png': 'P' });
+  assert.deepEqual(fetched.sort(), ['Cerebulon/MON/lizard0_t0004.png', ...Object.keys(FILES)].sort());
 });
 
 test('an online match downloads and copies no texture before the fight; they are listed as missing', async () => {

@@ -4,36 +4,6 @@
 
 const RECORD = 'builtin_mods.json';   // at the OPFS root, outside mods/: a file inside would change the mods digest
 
-// A PNG texture's name, as native/wotm_mods.hpp textureName reads it: "<file>[_rtx]_t<number>[_sempaleta].png", any case. A name
-// with other than ASCII is never one here (the two upper-casings could differ): such a file is copied before the game like any other
-function textureName(file) {
-  if (/[^\x00-\x7f]/.test(file)) return false;
-  let n = file.toUpperCase();
-  if (n.length < 7 || !n.endsWith('.PNG')) return false;
-  n = n.slice(0, -4);
-  if (n.length > 10 && n.endsWith('_SEMPALETA')) n = n.slice(0, -10);
-  const t = n.lastIndexOf('_T');
-  if (t <= 0 || t + 2 >= n.length) return false;
-  let v = 0;
-  for (const c of n.slice(t + 2)) {
-    if (c < '0' || c > '9' || v > 99999) return false;
-    v = v * 10 + (c.charCodeAt(0) - 48);
-  }
-  let stem = n.slice(0, t);
-  if (stem.length > 4 && stem.endsWith('_RTX')) stem = stem.slice(0, -4);
-  return stem.length > 0;
-}
-
-// path: "<mod>/<path in the mod>". A file that only changes the picture (native isTextureFile): a texture name outside the folders the
-// game reads another way. The mods digest leaves it out, so an online match can start without it
-function isTextureFile(path) {
-  const slash = path.indexOf('/');
-  if (slash <= 0) return false;
-  const inMod = path.slice(slash + 1);
-  if (/^(skins|monsters|stages|levels|props)\//i.test(inMod)) return false;
-  return textureName(inMod.slice(inMod.lastIndexOf('/') + 1));
-}
-
 async function readRecord(root) {
   try {
     return JSON.parse(await (await (await root.getFileHandle(RECORD)).getFile()).text());
@@ -76,18 +46,19 @@ async function writeMod(modsDir, path, bytes) {
   await writeFile(dir, parts[parts.length - 1], bytes);
 }
 
-// The manifest's textures that are not in mods/ (an online match stores them after its first frame, or a later start copies them)
+// The files the manifest marks afterFirstFrame (mods/web_after_first_frame.txt, tools/web_mods.py: only pictures, which the mods digest
+// leaves out) that are not in mods/: an online match stores them after its first frame, or a later start copies them
 async function missingTextures(root, manifest) {
   const out = [];
-  for (const { path } of manifest.files) if (isTextureFile(path) && !(await exists(root, path))) out.push(path);
+  for (const { path, afterFirstFrame } of manifest.files) if (afterFirstFrame && !(await exists(root, path))) out.push(path);
   return out;
 }
 
-// What the copy at the game's start writes: every file when the built-in mods changed (textures too unless `defer`), else the
-// textures missing from mods/ unless `defer`
+// What the copy at the game's start writes: every file when the built-in mods changed (the afterFirstFrame ones too unless `defer`),
+// else the afterFirstFrame ones missing from mods/ unless `defer`
 async function toCopy(root, manifest, defer) {
   if ((await readRecord(root)).hash !== manifest.hash)
-    return manifest.files.map((f) => f.path).filter((path) => !defer || !isTextureFile(path));
+    return manifest.files.filter((f) => !defer || !f.afterFirstFrame).map((f) => f.path);
   return defer ? [] : missingTextures(root, manifest);
 }
 
@@ -126,7 +97,7 @@ async function storeTextures(root, manifest, fetchBytes) {
   return paths.length;
 }
 
-const api = { syncBuiltinMods, downloadBuiltinMods, storeTextures, isTextureFile, missingTextures };
+const api = { syncBuiltinMods, downloadBuiltinMods, storeTextures, missingTextures };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else Object.assign(globalThis, { wotmSyncBuiltinMods: syncBuiltinMods, wotmDownloadBuiltinMods: downloadBuiltinMods,
   wotmStoreTextures: storeTextures });

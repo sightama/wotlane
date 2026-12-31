@@ -48,6 +48,25 @@ class WebModsTest(unittest.TestCase):
         manifest = web_mods.build(self.root / 'none', self.out)
         self.assertEqual(manifest['files'], [])
 
+    def test_files_on_the_after_first_frame_list_are_marked_and_the_rest_not(self):
+        (self.repo / 'Cerebulon' / 'logo_t0001.png').write_bytes(b'png')
+        (self.repo / web_mods.AFTER_FIRST_FRAME).write_text('# a comment\n\nCerebulon/logo_t0001.png\n')
+        manifest = web_mods.build(self.repo, self.out)
+        self.assertEqual(manifest['files'], [{'path': 'Cerebulon/a.json'}, {'path': 'Cerebulon/logo_t0001.png', 'afterFirstFrame': True},
+                                             {'path': 'Goliath Prime/monsters/goliath/monster.json'}])
+        self.assertFalse((self.out / web_mods.AFTER_FIRST_FRAME).exists())
+
+    def test_a_listed_file_that_is_not_an_enabled_mod_file_fails_the_build(self):
+        (self.repo / web_mods.AFTER_FIRST_FRAME).write_text('Cerebulon/gone_t0001.png\n')
+        with self.assertRaisesRegex(SystemExit, 'Cerebulon/gone_t0001.png'):
+            web_mods.build(self.repo, self.out)
+
+    def test_the_repo_list_names_only_files_of_the_repo_mods(self):
+        repo_mods = Path(__file__).resolve().parent.parent / 'mods'
+        manifest = web_mods.build(repo_mods, self.out)
+        self.assertEqual([f['path'] for f in manifest['files'] if f.get('afterFirstFrame')],
+                         ['recompiled_logo/SHELL/shell_t0140.png', 'recompiled_logo/SHELL/shell_t0141.png'])
+
 
 if __name__ == '__main__':
     unittest.main()

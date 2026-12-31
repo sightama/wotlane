@@ -8,6 +8,17 @@ import shutil
 import sys
 from pathlib import Path
 
+# in the repo's mods/ (a file there is no mod): the built-in files an online match may start without, one "<mod>/<path>" a line
+AFTER_FIRST_FRAME = 'web_after_first_frame.txt'
+
+
+def after_first_frame(repo_mods):
+    """The paths listed in repo_mods/AFTER_FIRST_FRAME (none without the file); '#' lines and blank lines are skipped."""
+    listed = Path(repo_mods) / AFTER_FIRST_FRAME
+    if not listed.is_file():
+        return set()
+    return {line.strip() for line in listed.read_text().splitlines() if line.strip() and not line.startswith('#')}
+
 
 def build(repo_mods, out):
     """Replaces `out` with the enabled mods of `repo_mods` and their manifest; returns the manifest."""
@@ -26,7 +37,11 @@ def build(repo_mods, out):
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, out / rel)
         digest.update(rel.encode() + b'\0' + src.read_bytes() + b'\0')
-    manifest = {'hash': digest.hexdigest()[:16], 'files': [{'path': rel} for rel in files]}
+    later = after_first_frame(repo_mods)
+    if later - set(files):
+        sys.exit(f"{AFTER_FIRST_FRAME}: not an enabled mod file: {', '.join(sorted(later - set(files)))}")
+    entries = [{'path': rel, 'afterFirstFrame': True} if rel in later else {'path': rel} for rel in files]
+    manifest = {'hash': digest.hexdigest()[:16], 'files': entries}
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=1) + '\n')
     return manifest
 
