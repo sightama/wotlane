@@ -96,15 +96,16 @@ async function downloadBuiltinMods(root, manifest, fetchBytes, { defer = false }
   return bytes;
 }
 
-// Writes the textures missing from mods/ while a game runs (an online match, after its first frame), for the next start, each under
-// the page's lock and only while the same built-in mods are recorded (looked at again right before the write, after the download):
-// a copy that did not finish, or another tab's copy of newer ones, never gets files of these. Returns how many it wrote
+// Writes the textures missing from mods/ while a game runs (an online match, after its first frame), for the next start, and only
+// while the same built-in mods are recorded: a copy that did not finish, or another tab's copy of newer ones, never gets files of
+// these. Each download runs outside the page's lock, so another tab's start never waits for it; the lock covers the record's look
+// right before the write, and the write. Returns how many it wrote
 async function storeTextures(root, manifest, fetchBytes, { locks = globalThis.navigator?.locks ?? null } = {}) {
   let stored = 0;
   for (const path of await missingTextures(root, manifest)) {
+    if ((await readRecord(root)).hash !== manifest.hash) break;
+    const bytes = await fetchBytes(path);
     const wrote = await locked(locks, async () => {
-      if ((await readRecord(root)).hash !== manifest.hash) return false;
-      const bytes = await fetchBytes(path);
       if ((await readRecord(root)).hash !== manifest.hash) return false;
       await writeMod(await root.getDirectoryHandle('mods', { create: true }), path, bytes);
       return true;

@@ -216,3 +216,24 @@ test('a stored texture is still there at the next online start, which copies and
   assert.deepEqual(next.fetched, []);
   assert.deepEqual((await root.getDirectoryHandle('mods')).list(), TEX);
 });
+
+// navigator.locks for one lock name: callers run one after the other, in order
+const oneLock = () => {
+  let tail = Promise.resolve();
+  return { request: (name, fn) => { const run = tail.then(fn); tail = run.catch(() => {}); return run; } };
+};
+
+test('a store holds the page\'s lock only to check and write: another tab\'s start does not wait for the download', async () => {
+  const root = new Dir();
+  const locks = oneLock();
+  await syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true, locks });
+  const synced = [];
+  const fetchBytes = async (path) => {   // another tab starts with the same built-in mods while this one downloads
+    const start = syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true, locks }).then(() => 'done');
+    synced.push(await Promise.race([start, new Promise((r) => setTimeout(() => r('waiting'), 50))]));
+    return new TextEncoder().encode(TEX[path]);
+  };
+  assert.equal(await storeTextures(root, manifest('h1', TEX), fetchBytes, { locks }), 2);
+  assert.deepEqual(synced, ['done', 'done']);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), TEX);
+});
