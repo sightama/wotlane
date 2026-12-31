@@ -5700,6 +5700,24 @@ namespace
     // A texture the page hands over after the game started (texmods::Index::receive): written into the mods folder, then findable
     // only from the next level change (applyLate, which Scene::invalidate calls with its caches cleared), so a fight never decodes
     // anything again on its frame and an original already drawn is not left cached beside a newer PNG
+    // A PNG texture in mods/ at the start is found through the index, though the registry keeps it apart from the disc files
+    TEST(mod_texture_at_start_is_found_by_the_index)
+    {
+        namespace fs = std::filesystem;
+        const fs::path mods = fs::temp_directory_path() / "wotm_modtexstart";
+        fs::remove_all(mods);
+        fs::create_directories(mods / "recompiled_logo" / "SHELL");
+        { std::ofstream(mods / "recompiled_logo" / "SHELL" / "shell_t0140.png") << "png"; }
+        wotm::mods::Registry reg;
+        StderrCapture err;
+        reg.scan(mods);
+        wotm::texmods::Index ix(reg);
+        const wotm::texmods::Png *p = ix.find("SHELL", false, 140);
+        CHECK(p && p->mod == "recompiled_logo" && p->rel == "SHELL/SHELL_T0140.PNG");
+        CHECK(!ix.find("SHELL", false, 141));
+        fs::remove_all(mods);
+    }
+
     TEST(mod_texture_received_late_is_found_after_the_next_level_change)
     {
         namespace fs = std::filesystem;
