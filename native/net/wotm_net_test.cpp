@@ -12645,8 +12645,9 @@ namespace
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
-    // a member whose game runs just under real time (33 ms of sleep a frame, plus its loop, against a 33.3 ms frame) slips behind the
-    // sealed frames by a frame every second or so: its proposals come later and later, which no delay helps, so its delay does not move
+    // a member whose game runs just under real time (a frame every 34 ms by the clock against a 33.3 ms frame: 98%) slips behind the
+    // sealed frames by a frame every 1.7 s: its proposals come later and later, which no delay helps, so its delay does not move. An
+    // exact rate: a sleep a frame gives whatever rate the machine makes of it (under emulation or load, another one)
     TEST(clock_game_just_under_real_time_raises_no_delay)
     {
         CopyStarts starts;
@@ -12663,10 +12664,10 @@ namespace
         const uint32_t before = bia->client.delayTarget();
         bia->halt();
         bia->stop = false;
-        bia->pace = std::chrono::milliseconds(33);
+        bia->period = std::chrono::milliseconds(34);
         bia->play();
         uint32_t most = before;
-        for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip, past the frames its delay had to spare
+        for (int k = 0; k < 400; ++k)   // 8 s: about 5 frames of slip, past the frames its delay had to spare
         {
             most = std::max(most, bia->client.delayTarget());
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
