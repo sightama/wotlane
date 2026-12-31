@@ -3,6 +3,12 @@
 'use strict';
 
 const RECORD = 'builtin_mods.json';   // at the OPFS root, outside mods/: a file inside would change the mods digest
+const LOCK = 'wotlane-builtin-mods';  // every tab's copy and store of the built-in mods, one at a time
+
+// fn under the page's lock (`locks`: navigator.locks, or null where there is none: then as it comes)
+function locked(locks, fn) {
+  return locks ? locks.request(LOCK, fn) : fn();
+}
 
 async function readRecord(root) {
   try {
@@ -54,28 +60,31 @@ async function missingTextures(root, manifest) {
   return out;
 }
 
-// What the copy at the game's start writes: every file when the built-in mods changed (the afterFirstFrame ones too unless `defer`),
-// else the afterFirstFrame ones missing from mods/ unless `defer`
-async function toCopy(root, manifest, defer) {
-  if ((await readRecord(root)).hash !== manifest.hash)
+// What the copy at the game's start writes, by the record read once: every file when the built-in mods changed (the afterFirstFrame
+// ones too unless `defer`), else the afterFirstFrame ones missing from mods/ unless `defer`
+async function toCopy(root, record, manifest, defer) {
+  if (record.hash !== manifest.hash)
     return manifest.files.filter((f) => !defer || !f.afterFirstFrame).map((f) => f.path);
   return defer ? [] : missingTextures(root, manifest);
 }
 
 // root: the OPFS root directory; manifest: { hash, files: [{ path: '<mod>/<...>' }] }; fetchBytes(path) gives a file's bytes.
-// defer: an online match, which stores its textures after the fight's first frame. Returns how many files were copied
-// (0 when the same built-in mods are already there)
-async function syncBuiltinMods(root, manifest, fetchBytes, { defer = false } = {}) {
-  const record = await readRecord(root);
-  const paths = await toCopy(root, manifest, defer);
-  const modsDir = await root.getDirectoryHandle('mods', { create: true });
-  if (record.hash !== manifest.hash) {
-    const names = [...new Set(manifest.files.map((f) => f.path.split('/')[0]))];
-    for (const name of new Set([...record.mods, ...names])) await remove(modsDir, name);   // mirrored whole, like rsync --delete
-    for (const path of paths) await writeMod(modsDir, path, await fetchBytes(path));
-    await writeFile(root, RECORD, JSON.stringify({ hash: manifest.hash, mods: names }));
-  } else for (const path of paths) await writeMod(modsDir, path, await fetchBytes(path));
-  return paths.length;
+// defer: an online match, which stores its textures after the fight's first frame. Under the page's lock, so another tab's copy
+// never runs between its look at the record and its writes. Returns how many files were copied (0 when the same built-in mods are
+// already there)
+async function syncBuiltinMods(root, manifest, fetchBytes, { defer = false, locks = globalThis.navigator?.locks ?? null } = {}) {
+  return locked(locks, async () => {
+    const record = await readRecord(root);
+    const paths = await toCopy(root, record, manifest, defer);
+    const modsDir = await root.getDirectoryHandle('mods', { create: true });
+    if (record.hash !== manifest.hash) {
+      const names = [...new Set(manifest.files.map((f) => f.path.split('/')[0]))];
+      for (const name of new Set([...record.mods, ...names])) await remove(modsDir, name);   // mirrored whole, like rsync --delete
+      for (const path of paths) await writeMod(modsDir, path, await fetchBytes(path));
+      await writeFile(root, RECORD, JSON.stringify({ hash: manifest.hash, mods: names }));
+    } else for (const path of paths) await writeMod(modsDir, path, await fetchBytes(path));
+    return paths.length;
+  });
 }
 
 // The bytes of every file syncBuiltinMods would copy (an empty Map when the same built-in mods are already there), path -> bytes.
@@ -83,18 +92,27 @@ async function syncBuiltinMods(root, manifest, fetchBytes, { defer = false } = {
 // downloading on the way to the first frame
 async function downloadBuiltinMods(root, manifest, fetchBytes, { defer = false } = {}) {
   const bytes = new Map();
-  for (const path of await toCopy(root, manifest, defer)) bytes.set(path, await fetchBytes(path));
+  for (const path of await toCopy(root, await readRecord(root), manifest, defer)) bytes.set(path, await fetchBytes(path));
   return bytes;
 }
 
-// Writes the textures missing from mods/ while a game runs (an online match, after its first frame), for the next start: only when
-// the same built-in mods are recorded, so a copy that did not finish never has the running game's mods removed. Returns how many
-async function storeTextures(root, manifest, fetchBytes) {
-  if ((await readRecord(root)).hash !== manifest.hash) return 0;
-  const modsDir = await root.getDirectoryHandle('mods', { create: true });
-  const paths = await missingTextures(root, manifest);
-  for (const path of paths) await writeMod(modsDir, path, await fetchBytes(path));
-  return paths.length;
+// Writes the textures missing from mods/ while a game runs (an online match, after its first frame), for the next start, each under
+// the page's lock and only while the same built-in mods are recorded (looked at again right before the write, after the download):
+// a copy that did not finish, or another tab's copy of newer ones, never gets files of these. Returns how many it wrote
+async function storeTextures(root, manifest, fetchBytes, { locks = globalThis.navigator?.locks ?? null } = {}) {
+  let stored = 0;
+  for (const path of await missingTextures(root, manifest)) {
+    const wrote = await locked(locks, async () => {
+      if ((await readRecord(root)).hash !== manifest.hash) return false;
+      const bytes = await fetchBytes(path);
+      if ((await readRecord(root)).hash !== manifest.hash) return false;
+      await writeMod(await root.getDirectoryHandle('mods', { create: true }), path, bytes);
+      return true;
+    });
+    if (!wrote) break;
+    ++stored;
+  }
+  return stored;
 }
 
 const api = { syncBuiltinMods, downloadBuiltinMods, storeTextures, missingTextures };

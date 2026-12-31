@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { syncBuiltinMods, downloadBuiltinMods } = createRequire(import.meta.url)('./builtin_mods.js');
+const { syncBuiltinMods, downloadBuiltinMods, storeTextures } = createRequire(import.meta.url)('./builtin_mods.js');
 
 // an in-memory stand-in for the parts of the OPFS directory API the module uses
 class Dir {
@@ -154,4 +154,65 @@ test('after the fight\'s first frame only the missing textures are stored; with 
   assert.deepEqual(later.fetched.sort(), ['recompiled_logo/SHELL/SHELL_RTX_T0012.PNG', 'recompiled_logo/SHELL/shell_t0140.png']);
   assert.deepEqual((await root.getDirectoryHandle('mods')).list(), TEX);
   assert.equal(await storeTextures(root, manifest('h1', TEX), later.fetchBytes), 0);
+});
+
+// a root whose `n`th look at the record once armed waits for `gate` (another tab's work done meanwhile); `plain`: the same folder
+// without the gate, the other tab's view
+function heldRoot(n, gate) {
+  const root = new Dir();
+  let looks = null, reached;
+  const held = new Promise((r) => { reached = r; });
+  const get = root.getFileHandle.bind(root);
+  root.getFileHandle = async (name, opts) => {
+    if (name === 'builtin_mods.json' && !opts?.create && looks !== null && ++looks === n) { looks = null; reached(); await gate; }
+    return get(name, opts);
+  };
+  const plain = Object.create(root);
+  plain.getFileHandle = get;
+  return { root, plain, held, arm: () => { looks = 0; } };
+}
+
+test('a sync reads the record once: another tab that synced meanwhile never leaves this one with the mods removed', async () => {
+  let open;
+  const gate = new Promise((r) => { open = r; });
+  const { root, plain, held, arm } = heldRoot(2, gate);
+  await syncBuiltinMods(root, manifest('h1', FILES), server(FILES).fetchBytes, { locks: null });
+  arm();
+  const first = syncBuiltinMods(root, manifest('h2', FILES), server(FILES).fetchBytes, { locks: null });
+  await Promise.race([held, first]);
+  await syncBuiltinMods(plain, manifest('h2', FILES), server(FILES).fetchBytes, { locks: null });   // the other tab, all the way
+  open();
+  await first;
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+});
+
+test('two syncs at once, under the page\'s lock, run one after the other', async () => {
+  const root = new Dir();
+  const order = [];
+  const slow = (tag) => async (path) => { order.push(`${tag} ${path}`); await new Promise((r) => setTimeout(r, 5)); return new TextEncoder().encode(FILES[path]); };
+  await Promise.all([syncBuiltinMods(root, manifest('h1', FILES), slow('a')), syncBuiltinMods(root, manifest('h1', FILES), slow('b'))]);
+  assert.deepEqual(order.map((o) => o[0]), ['a', 'a']);   // the second found the same built-in mods there: nothing to copy
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+});
+
+test('a store checks the record again right before it writes: a sync of other built-in mods meanwhile stops it', async () => {
+  const root = new Dir();
+  await syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true });
+  const fetchBytes = async (path) => {   // another tab's page copies newer built-in mods while this one downloads
+    await syncBuiltinMods(root, manifest('h2', FILES), server(FILES).fetchBytes, { locks: null });
+    return new TextEncoder().encode(TEX[path]);
+  };
+  assert.equal(await storeTextures(root, manifest('h1', TEX), fetchBytes, { locks: null }), 0);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+});
+
+test('a stored texture is still there at the next online start, which copies and fetches nothing', async () => {
+  const root = new Dir();
+  await syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true });
+  await storeTextures(root, manifest('h1', TEX), server(TEX).fetchBytes);
+  const next = server(TEX);
+  assert.equal((await downloadBuiltinMods(root, manifest('h1', TEX), next.fetchBytes, { defer: true })).size, 0);
+  assert.equal(await syncBuiltinMods(root, manifest('h1', TEX), next.fetchBytes, { defer: true }), 0);
+  assert.deepEqual(next.fetched, []);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), TEX);
 });
