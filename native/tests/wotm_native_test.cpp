@@ -5663,7 +5663,7 @@ namespace
             fs::remove(a / "logo" / texture);
         }
         for (const char *counts : {"goliathprime.png", "SHELL/shell_t0140.txt", "SHELL/shell_t.png", "monsters/goliath/x_t0001.png",
-                                   "skins/green/t0004.png", "stages/park/x_t0001.png", "levels/x_t0001.png", "props/TREE/x_t0001.png"}) {
+                                   "skins/green/lizard1_t0004.png", "stages/park/x_t0001.png", "levels/x_t0001.png", "props/TREE/x_t0001.png"}) {
             put(a / "logo" / counts, "bytes");
             CHECK(wotm::mods::digest(a) != base);
             fs::remove(a / "logo" / counts);

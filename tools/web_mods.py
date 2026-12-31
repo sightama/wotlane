@@ -31,15 +31,16 @@ def build(repo_mods, out):
         for mod in sorted(p for p in repo_mods.iterdir() if p.is_dir() and not p.name.startswith(('_', '.'))):
             for f in sorted(p for p in mod.rglob('*') if p.is_file()):
                 files.append(f.relative_to(repo_mods).as_posix())
+    later = after_first_frame(repo_mods)
+    if later - set(files):
+        sys.exit(f"{AFTER_FIRST_FRAME}: not an enabled mod file: {', '.join(sorted(later - set(files)))}")
+    # the marks count too: a file taken off the list changes the hash, so a browser that skipped it copies the built-in mods again
     digest = hashlib.sha256()
     for rel in files:
         src = repo_mods / rel
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, out / rel)
-        digest.update(rel.encode() + b'\0' + src.read_bytes() + b'\0')
-    later = after_first_frame(repo_mods)
-    if later - set(files):
-        sys.exit(f"{AFTER_FIRST_FRAME}: not an enabled mod file: {', '.join(sorted(later - set(files)))}")
+        digest.update(rel.encode() + b'\0' + src.read_bytes() + b'\0' + (b'afterFirstFrame\0' if rel in later else b''))
     entries = [{'path': rel, 'afterFirstFrame': True} if rel in later else {'path': rel} for rel in files]
     manifest = {'hash': digest.hexdigest()[:16], 'files': entries}
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=1) + '\n')

@@ -56,6 +56,14 @@ class WebModsTest(unittest.TestCase):
                                              {'path': 'Goliath Prime/monsters/goliath/monster.json'}])
         self.assertFalse((self.out / web_mods.AFTER_FIRST_FRAME).exists())
 
+    def test_the_hash_changes_when_a_file_goes_on_or_off_the_list(self):
+        (self.repo / 'Cerebulon' / 'logo_t0001.png').write_bytes(b'png')
+        unlisted = web_mods.build(self.repo, self.out)['hash']
+        (self.repo / web_mods.AFTER_FIRST_FRAME).write_text('Cerebulon/logo_t0001.png\n')
+        self.assertNotEqual(web_mods.build(self.repo, self.out)['hash'], unlisted)
+        (self.repo / web_mods.AFTER_FIRST_FRAME).write_text('# none\n')
+        self.assertEqual(web_mods.build(self.repo, self.out)['hash'], unlisted)
+
     def test_a_listed_file_that_is_not_an_enabled_mod_file_fails_the_build(self):
         (self.repo / web_mods.AFTER_FIRST_FRAME).write_text('Cerebulon/gone_t0001.png\n')
         with self.assertRaisesRegex(SystemExit, 'Cerebulon/gone_t0001.png'):
