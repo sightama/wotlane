@@ -69,22 +69,33 @@ async function toCopy(root, record, manifest, defer) {
 }
 
 // root: the OPFS root directory; manifest: { hash, files: [{ path: '<mod>/<...>' }] }; fetchBytes(path) gives a file's bytes.
-// defer: an online match, which stores its textures after the fight's first frame. Under the page's lock, so another tab's copy
-// never runs between its look at the record and its writes. Returns how many files were copied (0 when the same built-in mods are
-// already there)
+// defer: an online match, which stores its textures after the fight's first frame. Every byte is downloaded first, outside the page's
+// lock, so a failed download touches nothing and another tab's start never waits for it. The lock covers the look at the record and
+// the writes, so another tab's copy never runs between them; a tab that already did the work leaves nothing to do. While the folders
+// are rewritten the record names no built-in mods (an empty hash) and lists the old and the new ones: a copy cut off in the middle is
+// trusted by no build and redone whole at the next start. Returns how many files were copied (0 when the same built-in mods are there)
 async function syncBuiltinMods(root, manifest, fetchBytes, { defer = false, locks = globalThis.navigator?.locks ?? null } = {}) {
-  return locked(locks, async () => {
-    const record = await readRecord(root);
-    const paths = await toCopy(root, record, manifest, defer);
-    const modsDir = await root.getDirectoryHandle('mods', { create: true });
-    if (record.hash !== manifest.hash) {
-      const names = [...new Set(manifest.files.map((f) => f.path.split('/')[0]))];
-      for (const name of new Set([...record.mods, ...names])) await remove(modsDir, name);   // mirrored whole, like rsync --delete
-      for (const path of paths) await writeMod(modsDir, path, await fetchBytes(path));
-      await writeFile(root, RECORD, JSON.stringify({ hash: manifest.hash, mods: names }));
-    } else for (const path of paths) await writeMod(modsDir, path, await fetchBytes(path));
-    return paths.length;
-  });
+  const bytes = new Map();
+  for (;;) {
+    for (const path of await toCopy(root, await readRecord(root), manifest, defer))
+      if (!bytes.has(path)) bytes.set(path, await fetchBytes(path));
+    const copied = await locked(locks, async () => {
+      const record = await readRecord(root);
+      const paths = await toCopy(root, record, manifest, defer);
+      if (paths.some((path) => !bytes.has(path))) return null;   // another tab recorded other built-in mods meanwhile
+      const modsDir = await root.getDirectoryHandle('mods', { create: true });
+      if (record.hash !== manifest.hash) {
+        const names = [...new Set(manifest.files.map((f) => f.path.split('/')[0]))];
+        const all = [...new Set([...record.mods, ...names])];
+        await writeFile(root, RECORD, JSON.stringify({ hash: '', mods: all }));
+        for (const name of all) await remove(modsDir, name);   // mirrored whole, like rsync --delete
+        for (const path of paths) await writeMod(modsDir, path, bytes.get(path));
+        await writeFile(root, RECORD, JSON.stringify({ hash: manifest.hash, mods: names }));
+      } else for (const path of paths) await writeMod(modsDir, path, bytes.get(path));
+      return paths.length;
+    });
+    if (copied !== null) return copied;
+  }
 }
 
 // The bytes of every file syncBuiltinMods would copy (an empty Map when the same built-in mods are already there), path -> bytes.

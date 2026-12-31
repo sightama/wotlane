@@ -50,6 +50,27 @@ const server = (files) => {
 };
 const FILES = { 'Goliath Prime/monsters/goliath/monster.json': '{"g":1}', 'Cerebulon/monsters/jelly/monster.json': '{"j":1}' };
 
+// navigator.locks for one lock name: callers run one after the other, in order
+const oneLock = () => {
+  let tail = Promise.resolve();
+  return { request: (name, fn) => { const run = tail.then(fn); tail = run.catch(() => {}); return run; } };
+};
+
+// while it runs, the `n`th mod file written (the record not counted) fails, as when the tab is closed in the middle of a copy
+async function failingAtWrite(n, run) {
+  const get = Dir.prototype.getFileHandle;
+  let writes = 0;
+  Dir.prototype.getFileHandle = async function (name, opts) {
+    if (opts?.create && name !== 'builtin_mods.json' && ++writes === n) throw new Error('tab closed');
+    return get.call(this, name, opts);
+  };
+  try {
+    await run();
+  } finally {
+    Dir.prototype.getFileHandle = get;
+  }
+}
+
 test('copies every built-in mod file into mods/, keeping the folders', async () => {
   const root = new Dir();
   const { fetchBytes } = server(FILES);
@@ -186,13 +207,67 @@ test('a sync reads the record once: another tab that synced meanwhile never leav
   assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
 });
 
-test('two syncs at once, under the page\'s lock, run one after the other', async () => {
+test('two syncs at once, under the page\'s lock: one copies, the other finds the work done', async () => {
   const root = new Dir();
-  const order = [];
-  const slow = (tag) => async (path) => { order.push(`${tag} ${path}`); await new Promise((r) => setTimeout(r, 5)); return new TextEncoder().encode(FILES[path]); };
-  await Promise.all([syncBuiltinMods(root, manifest('h1', FILES), slow('a')), syncBuiltinMods(root, manifest('h1', FILES), slow('b'))]);
-  assert.deepEqual(order.map((o) => o[0]), ['a', 'a']);   // the second found the same built-in mods there: nothing to copy
+  const locks = oneLock();
+  const slow = async (path) => { await new Promise((r) => setTimeout(r, 5)); return new TextEncoder().encode(FILES[path]); };
+  const copied = await Promise.all([syncBuiltinMods(root, manifest('h1', FILES), slow, { locks }),
+    syncBuiltinMods(root, manifest('h1', FILES), slow, { locks })]);
+  assert.deepEqual(copied, [2, 0]);
   assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+});
+
+test('a sync holds the page\'s lock only to look and write: another tab\'s start does not wait for its download', async () => {
+  const root = new Dir();
+  const locks = oneLock();
+  await syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true, locks });
+  const synced = [];
+  const fetchBytes = async (path) => {   // a game alone downloads the textures; another tab starts an online match meanwhile
+    const start = syncBuiltinMods(root, manifest('h1', TEX), server(TEX).fetchBytes, { defer: true, locks }).then(() => 'done');
+    synced.push(await Promise.race([start, new Promise((r) => setTimeout(() => r('waiting'), 50))]));
+    return new TextEncoder().encode(TEX[path]);
+  };
+  assert.equal(await syncBuiltinMods(root, manifest('h1', TEX), fetchBytes, { locks }), 2);
+  assert.deepEqual(synced, ['done', 'done']);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), TEX);
+});
+
+test('a sync that finds other built-in mods recorded when it comes to write downloads what it lacks and copies its own', async () => {
+  const root = new Dir();
+  await syncBuiltinMods(root, manifest('h1', FILES), server(FILES).fetchBytes);
+  const OTHER = { 'Zorr/monsters/zorr/monster.json': '{"z":1}' };
+  let first = true;
+  const locks = { request: async (name, fn) => {   // another tab copies other built-in mods just before this one takes the lock
+    if (first) { first = false; await syncBuiltinMods(root, manifest('h2', OTHER), server(OTHER).fetchBytes, { locks: null }); }
+    return fn();
+  } };
+  const mine = server(FILES);
+  assert.equal(await syncBuiltinMods(root, manifest('h1', FILES), mine.fetchBytes, { locks }), 2);
+  assert.deepEqual(mine.fetched.sort(), Object.keys(FILES).sort());
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+});
+
+test('a download that fails leaves the mods as they were', async () => {
+  const root = new Dir();
+  await syncBuiltinMods(root, manifest('h1', FILES), server(FILES).fetchBytes);
+  const NEW = { 'Zorr/monsters/zorr/monster.json': '{"z":1}', ...FILES };   // the failing file first, before any write
+  const fetchBytes = async (path) => { if (path.startsWith('Zorr/')) throw new Error('offline'); return new TextEncoder().encode(NEW[path]); };
+  await assert.rejects(syncBuiltinMods(root, manifest('h2', NEW), fetchBytes), /offline/);
+  assert.deepEqual((await root.getDirectoryHandle('mods')).list(), FILES);
+  assert.equal(await syncBuiltinMods(root, manifest('h1', FILES), server(FILES).fetchBytes), 0);
+});
+
+test('a copy cut off in the middle is redone at the next start, with the old built-in mods or the new ones', async () => {
+  const OLD = { 'Goliath Prime/monsters/goliath/monster.json': '{"g":1}' };
+  const NEW = { 'Goliath Prime/monsters/goliath/monster.json': '{"g":2}', 'Zorr/monsters/zorr/monster.json': '{"z":1}' };
+  for (const [hash, files] of [['h1', OLD], ['h2', NEW]]) {
+    const root = new Dir();
+    await syncBuiltinMods(root, manifest('h1', OLD), server(OLD).fetchBytes);
+    await failingAtWrite(2, () => assert.rejects(syncBuiltinMods(root, manifest('h2', NEW), server(NEW).fetchBytes), /tab closed/));
+    assert.equal(await storeTextures(root, manifest('h1', OLD), server(OLD).fetchBytes), 0);   // no build trusts the half copy
+    await syncBuiltinMods(root, manifest(hash, files), server(files).fetchBytes);
+    assert.deepEqual((await root.getDirectoryHandle('mods')).list(), files, hash);
+  }
 });
 
 test('a store checks the record again right before it writes: a sync of other built-in mods meanwhile stops it', async () => {
@@ -216,12 +291,6 @@ test('a stored texture is still there at the next online start, which copies and
   assert.deepEqual(next.fetched, []);
   assert.deepEqual((await root.getDirectoryHandle('mods')).list(), TEX);
 });
-
-// navigator.locks for one lock name: callers run one after the other, in order
-const oneLock = () => {
-  let tail = Promise.resolve();
-  return { request: (name, fn) => { const run = tail.then(fn); tail = run.catch(() => {}); return run; } };
-};
 
 test('a store holds the page\'s lock only to check and write: another tab\'s start does not wait for the download', async () => {
   const root = new Dir();
