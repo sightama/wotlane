@@ -12728,10 +12728,10 @@ namespace
         const uint32_t before = bia->client.delayTarget();
         bia->halt();
         bia->stop = false;
-        bia->pace = std::chrono::milliseconds(33);
+        bia->period = std::chrono::milliseconds(34);   // the same exact rate as clock_game_just_under_real_time_raises_no_delay
         bia->play();
         uint32_t most = before;
-        for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip
+        for (int k = 0; k < 400; ++k)   // 8 s: about 5 frames of slip
         {
             most = std::max(most, bia->client.delayTarget());
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
