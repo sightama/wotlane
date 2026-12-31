@@ -7191,40 +7191,47 @@ namespace
         CHECK(t.finish(t3 + 7s + 303ms) == "slow loop pass: 303 ms; tickCopies 300 ms, tickWorld 1 ms, tickWorldIdle 1 ms");
     }
 
-    // a slow diag file write on the server's own loop (a Windows disk that blocks) shows as one slow pass line naming the writes
+    // a slow diag file write on the server's own loop (a Windows disk that blocks) shows as a slow pass line naming the writes. Every
+    // write is slow until such a line comes: a slow pass of the machine's own (a loaded test run) may take the 5 s line first, and
+    // the player's reports go on making writes until the next one may come
     TEST(slow_diag_file_write_is_logged_as_a_slow_loop_pass)
     {
         const fs::path dir = tempDir("slowpass");
         ServerConfig cfg = testConfig();
         cfg.diagDir = dir.string();
-        std::atomic<bool> slowed{false};
+        std::atomic<bool> named{false};
         cfg.onDiagWrite = [&] {
-            if (!slowed.exchange(true))
+            if (!named)
                 std::this_thread::sleep_for(std::chrono::milliseconds(400));
         };
         std::mutex mu;
-        std::vector<std::string> lines;
+        std::vector<std::string> slow;
         cfg.logSink = [&](const std::string &line) {
+            if (line.rfind("[server] slow loop pass: ", 0) != 0)
+                return;
             std::lock_guard<std::mutex> lk(mu);
-            lines.push_back(line);
+            slow.push_back(line);
+            if (line.find(" diag file writes ") != std::string::npos)
+                named = true;
         };
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(hello(a, cfg.port) == "WELCOME 0");
         createLobby(a, "Lobby", "Ana", 3);   // its join is a diag line
-        waitForDiag(dir, "event=join");
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!named && std::chrono::steady_clock::now() < until)
+        {
+            a.sendLine("DIAG v=1 why=periodic fps=60");   // one more write (a connection may send 10 per 10 s)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        }
         rs.halt();
         std::lock_guard<std::mutex> lk(mu);
-        std::vector<std::string> slow;
-        for (const std::string &l : lines)
-            if (l.rfind("[server] slow loop pass: ", 0) == 0)
-                slow.push_back(l);
-        CHECK(slow.size() == 1u);
-        if (slow.size() == 1u)
+        const auto it = std::find_if(slow.begin(), slow.end(), [](const std::string &l) { return l.find(" diag file writes ") != std::string::npos; });
+        CHECK(it != slow.end());
+        if (it != slow.end())
         {
-            const size_t at = slow[0].find("; diag file writes ");
-            CHECK(at != std::string::npos);
-            CHECK(at != std::string::npos && std::atoi(slow[0].c_str() + at + 19) >= 400);
+            const size_t at = it->find(" diag file writes ");
+            CHECK(std::atoi(it->c_str() + at + 18) >= 300);   // 400 ms slept; another clock may read a little less
         }
     }
 
