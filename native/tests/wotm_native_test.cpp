@@ -9012,6 +9012,86 @@ TEST(levelpatch_copy_and_hp)
     CHECK((p.r32(s.d1 + 4) & 0xFFFF) == 0 && (p.r32(s.d1 + 4) >> 16) == 400);   // class 0, 400 hit points
     CHECK(r.hpNodes.size() >= 3);
     CHECK(lpLogHas(r, "interactives: "));
+    // the stage's one pickup (gP) stays one: copying a building adds none
+    CHECK(lpLogHas(r, "pickups: 1 before the patch, 1 after (each takes one of the game's 1024 scene objects at load)") && r.pickupsAdded == 0);
+}
+
+// CsPool's free scene objects: the inactive list's nodes (CsNode: cs@0, next@4, prev@8) from its head's next round to the head, whose
+// cs is 0. A pointer is read with its segment bits off and never folded into RAM: one whose node would not fit in RAM ends the count,
+// and a loop that never comes back stops it at kCsPool
+TEST(levelpatch_scene_objects_free)
+{
+    std::vector<uint8_t> ram(0x10000, 0);
+    const uint32_t head = 0x100, mask = 0xFFFF;
+    auto put = [&](uint32_t a, uint32_t v) { std::memcpy(ram.data() + a, &v, 4); };
+    put(head + 4, head);   // empty: the head points at itself
+    CHECK(lp::csFree(ram.data(), mask, head) == 0);
+    put(head + 4, 0x200), put(0x200, 0x9000), put(0x204, 0x210), put(0x210, 0x90B0), put(0x214, 0x220), put(0x220, 0x9160), put(0x224, head);
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    put(0x224, 0x20000000u | head);   // the uncached segment's address of the head is the head
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    put(0x224, 0x200);   // a loop that never reaches the head
+    CHECK(lp::csFree(ram.data(), mask, head) == lp::kCsPool);
+    put(0x5678, 0x9210), put(0x567C, 0x200);   // what a pointer past the RAM would fold onto: a node that looks whole
+    put(0x224, 0x12345678u);
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    put(0x224, mask - 6u);   // a node whose next would lie past the end
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    CHECK(lp::csFree(ram.data(), mask, 0x12340100u) == 0 && lp::csFree(ram.data(), mask, mask - 3u) == 0);   // a head out of RAM
+}
+
+// The fight's monsters at its first frame: an empty seat (0 in TheGame's monster table) is no monster,
+// and of those that exist, the ones whose Monster::m_cs (+0xC) is 0 got no scene object; a pointer past the RAM is no monster
+TEST(levelpatch_scene_object_monsters)
+{
+    std::vector<uint8_t> ram(0x10000, 0);
+    const uint32_t mask = 0xFFFF;
+    auto put = [&](uint32_t a, uint32_t v) { std::memcpy(ram.data() + a, &v, 4); };
+    put(0x100 + 0xC, 0x9000);   // a monster with its _cs
+    // 0x200: a monster without one
+    lp::FightMonsters f = lp::csMonsters(ram.data(), mask, {0x100, 0, 0x200, 0x20000100u, 0, 0x12345678u, mask - 0xE});
+    CHECK(f.monsters == 3 && f.without == 1);
+    f = lp::csMonsters(ram.data(), mask, {0, 0, 0});
+    CHECK(f.monsters == 0 && f.without == 0);
+}
+
+// The warning for a map that leaves a fight too few of the game's scene objects: the words tools/lvl.py cs_room_warning prints
+TEST(levelpatch_scene_object_warning)
+{
+    // a stage's reserve: its measured peak rounded up to 50, never past what the stock stage leaves free
+    CHECK(lp::csFightReserve({"X", 700, 587}) == 600 && lp::csFightReserve({"X", 581, 516}) == 550);
+    CHECK(lp::csFightReserve({"X", 837, 3}) == 50 && lp::csFightReserve({"X", 600, 590}) == 600 && lp::csFightReserve({"X", 600, 600}) == 600);
+    CHECK(lp::stageScene("CENTRAL") && lp::csFightReserve(*lp::stageScene("CENTRAL")) == 600 && !lp::stageScene("MYSTAGE"));
+    for (const lp::StageScene &s : lp::kStageScene)   // every stock stage, as measured, is silent
+        CHECK(lp::csRoomWarning(s.stage, "m", s.free, 16, 0, 0).empty());
+    CHECK(lp::csRoomWarning("CENTRAL", "m", 600, 30, 0, 89).empty());
+    CHECK(lp::csRoomWarning("CENTRAL", "m", 550, 16, 0, 40) ==
+          "CENTRAL (m): with its 16 monsters this map leaves 550 of the game's 1024 scene objects for the fight, and a fight on CENTRAL "
+          "takes up to 600 for debris, thrown cars, weapons and pickups. The patch adds 40 pickups (cars, tanks, crates...), one scene "
+          "object each: remove about 50 of them.");
+    CHECK(lp::csRoomWarning("VEGAS", "m", 490, 16, 0, 0) ==
+          "VEGAS (m): with its 16 monsters this map leaves 490 of the game's 1024 scene objects for the fight, and a fight on VEGAS "
+          "takes up to 500 for debris, thrown cars, weapons and pickups. The patch adds no pickup: remove about 10 objects that move or "
+          "break.");
+    // lvl.py's estimate can fall below 0: "none", and the shortfall is in what to remove
+    CHECK(lp::csRoomWarning("CENTRAL", "m", -100, 30, 0, 682) ==
+          "CENTRAL (m): with its 30 monsters this map leaves none of the game's 1024 scene objects for the fight, and a fight on CENTRAL "
+          "takes up to 600 for debris, thrown cars, weapons and pickups. The patch adds 682 pickups (cars, tanks, crates...), one scene "
+          "object each: remove about 700 of them.");
+    // monsters with none: the harder line first, each one counted at kCsPerMonster (7.6) rounded up
+    CHECK(lp::csRoomWarning("CENTRAL", "bigmap_dense", 0, 30, 2, 682) ==
+          "CENTRAL (bigmap_dense): 2 of its 30 monsters got none of the game's 1024 scene objects, so they are not drawn and nothing "
+          "hits them. 0 are left for the fight, and a fight on CENTRAL takes up to 600 for debris, thrown cars, weapons and pickups. The "
+          "patch adds 682 pickups (cars, tanks, crates...), one scene object each: remove about 616 of them.");
+    CHECK(lp::csRoomWarning("CENTRAL", "m", 0, 30, 1, 5) ==
+          "CENTRAL (m): 1 of its 30 monsters got none of the game's 1024 scene objects, so it is not drawn and nothing hits it. 0 are "
+          "left for the fight, and a fight on CENTRAL takes up to 600 for debris, thrown cars, weapons and pickups. The patch adds 5 "
+          "pickups (cars, tanks, crates...), one scene object each: remove about 608 of them.");
+    // a stage with no measurement (a custom one): only monsters with none are named
+    CHECK(lp::csRoomWarning("MYSTAGE", "m", 3, 30, 0, 900).empty() && lp::csRoomWarning("MYSTAGE", "m", -10, 30, 0, 100).empty());
+    CHECK(lp::csRoomWarning("MYSTAGE", "m", 0, 30, 1, 900) ==
+          "MYSTAGE (m): 1 of its 30 monsters got none of the game's 1024 scene objects, so it is not drawn and nothing hits it. The "
+          "patch adds 900 pickups (cars, tanks, crates...), one scene object each: remove about 8 of them.");
 }
 
 // "grid" grows the collision grid into the arena and lists every path again; a grid that does not hold the disc's is refused

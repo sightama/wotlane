@@ -24,6 +24,7 @@ import csv
 import json
 import math
 import os
+import re
 import struct
 import sys
 
@@ -885,6 +886,23 @@ HP_MIN_DAMAGE = 5               # the minimum damage of hit point classes 2 to 6
 INTERACTIVES = 1024            # Interactives::s_dbInteractive, unchecked
 INTERACTIVES_BIG = 2048         # the moved table behind the big-map gate (wotm_bigmap.hpp kInteractiveSlots)
 INTERACTIVE_SPARE = 32          # monsters, helicopters, bugs: what the budget keeps free besides slot 0
+# The game's scene objects (CsPool::m_csPool): 1024 _cs shared by the stage's pickups, the monsters, the HUD, and what a fight
+# makes (debris, thrown cars, weapons, power-ups). An empty pool hands out none: a monster then is not drawn and nothing hits it.
+# wotm_levelpatch.hpp has the same numbers (kCsPool, kCsPerMonster) and the same warning.
+CS_POOL = 1024
+CS_PER_MONSTER = 7.6            # measured: 16 monsters on CENTRAL leave 61 fewer free than 8 (689 against 750)
+
+
+def _stage_scene():
+    """native/wotm_scene_objects.hpp's measured table, one {"NAME", free, peak} row per line: {name: (free, peak)}. free: the scene
+    objects free at a stock fight's first frame with 16 monsters; peak: the most that fight took after it."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "wotm_scene_objects.hpp")
+    with open(path, encoding="utf-8") as f:
+        rows = re.findall(r'^\s*\{"([A-Z0-9-]+)", (\d+), (\d+)\},', f.read(), re.M)
+    return {name: (int(free), int(peak)) for name, free, peak in rows}
+
+
+STAGE_SCENE = _stage_scene()
 SCALE_MIN, SCALE_MAX = 0.1, 8.0     # the entry's "scale" range
 # nodes a collision path may not cross below a scaled handle: hdTraversePath rebuilds its matrix from TRANSLATE/ROTATE/ANIM_XFORM and
 # knows no SCALE, so the part's offset would stay unscaled in the collision while the drawing scales it
@@ -976,6 +994,42 @@ def debris_pickups(img, d):
     return n
 
 
+def cs_fight_reserve(free, peak):
+    """What a fight on a stage needs free at its first frame: its measured peak rounded up to 50, never more than the stock stage
+    leaves free (wotm::levelpatch::csFightReserve)."""
+    return min((peak + 49) // 50 * 50, free)
+
+
+def cs_per_monsters(n):
+    """The scene objects `n` monsters take, CS_PER_MONSTER each, rounded up as the game's warning does."""
+    return math.ceil(CS_PER_MONSTER * n - 1e-6)
+
+
+def cs_room_warning(stage, mod, free, monsters, without, pickups_added):
+    """The warning for a map that leaves a fight too few scene objects (CS_POOL), or None while `free` (left at the fight's first
+    frame; an estimate may be below 0) keeps the stage's reserve (STAGE_SCENE, cs_fight_reserve) and every monster got one.
+    `without`: monsters that got none. The game logs the same words (wotm::levelpatch::csRoomWarning)."""
+    scene = STAGE_SCENE.get(stage)
+    reserve = cs_fight_reserve(*scene) if scene else 0
+    if (scene is None or free >= reserve) and without == 0:    # an unmeasured stage: only monsters with none are named
+        return None
+    need = reserve - min(free, reserve) + cs_per_monsters(without)
+    pool = "the game's %d scene objects" % CS_POOL
+    fight = "a fight on %s takes up to %d for debris, thrown cars, weapons and pickups" % (stage, reserve)
+    text = "%s (%s): " % (stage, mod)
+    if without > 0:
+        text += "%d of its %d monsters got none of %s, %s" % (without, monsters, pool, "so it is not drawn and nothing hits it." if without == 1
+                                                              else "so they are not drawn and nothing hits them.")
+        if scene:
+            text += " %d are left for the fight, and %s." % (max(free, 0), fight)
+    else:
+        text += "with its %d monsters this map leaves %s of %s for the fight, and %s." % (monsters, free if free > 0 else "none", pool, fight)
+    if pickups_added > 0:
+        return text + (" The patch adds %d pickups (cars, tanks, crates...), one scene object each: remove about %d of them."
+                       % (pickups_added, need))
+    return text + " The patch adds no pickup: remove about %d objects that move or break." % need
+
+
 def _number(x):
     """What the hook's json isInt() takes: a number or a bool."""
     return isinstance(x, (int, float))
@@ -1058,6 +1112,7 @@ class LevelPatch:
         self.anim_added = []
         self.interactives_before = self.interactives()
         self.interactives_used = sum(self.interactives_before)
+        self.pickups_before = self.pickups()
 
     # --- memory
     def w32(self, a, v):
@@ -1539,7 +1594,7 @@ class LevelPatch:
         return [] if self.op(n) == 38 else children(self.img, n)      # dbsTraverse does not go below ANIM_SCALE
 
     def weights(self, roots):
-        """node -> (Interactives taken at load, debris pickups at most) by what dbsTraverse visits under it, once per way down."""
+        """node -> (Interactives taken at load, debris pickups at most, pickups) by what dbsTraverse visits under it, once per way down."""
         img, st, memo = self.img, self.st, {}
         for r in roots:
             if r in memo:
@@ -1557,12 +1612,13 @@ class LevelPatch:
                     continue
                 stack.pop()
                 o = self.op(n)
-                load = 1 if o == 39 or (o in CB_OPS and PICKUP_IDS[0] <= st.ident(n) < PICKUP_IDS[1]) else 0
+                pick = 1 if o in CB_OPS and PICKUP_IDS[0] <= st.ident(n) < PICKUP_IDS[1] else 0
+                load = 1 if o == 39 or pick else 0
                 deb = debris_pickups(img, n) if o == 31 else 0
                 for c in ks:
                     if memo[c]:
-                        load, deb = load + memo[c][0], deb + memo[c][1]
-                memo[n] = (load, deb)
+                        load, deb, pick = load + memo[c][0], deb + memo[c][1], pick + memo[c][2]
+                memo[n] = (load, deb, pick)
         return memo
 
     def interactives(self):
@@ -1570,6 +1626,17 @@ class LevelPatch:
         roots = [r for r in self.st.roots if self.op(r) != 7]
         w = self.weights(roots)
         return 1 + sum(w[r][0] for r in roots), sum(w[r][1] for r in roots), INTERACTIVE_SPARE
+
+    def pickups(self):
+        """The pickups the stage registers at load (LevelPickups::createPickup), each taking one of the game's scene objects."""
+        roots = [r for r in self.st.roots if self.op(r) != 7]
+        w = self.weights(roots)
+        return sum(w[r][2] for r in roots)
+
+    def cs_free_estimate(self, monsters):
+        """The scene objects a fight of `monsters` has left at its first frame on this image: the stock stage's room with 16
+        monsters (STAGE_SCENE), less each pickup the patch added and CS_PER_MONSTER for each monster past 16 (cs_per_monsters)."""
+        return STAGE_SCENE[self.st.name][0] - (self.pickups() - self.pickups_before) - cs_per_monsters(monsters - 16)
 
     def mutable(self, n):
         """A node that keeps state per object: emitter (isActivated, cached matrix), SWITCH (whichChild), INTERACTIVE_STATE,
@@ -2307,6 +2374,14 @@ class LevelPatch:
             self.log.append("interactives: %d of %d before the patch, %d after (%d taken at load, %d debris pickups at most, "
                             "%d spare)" % (sum(a), self.interactives_cap, sum(b), b[0], b[1], b[2]))
             self.interactives_used = sum(b)     # the count by entry is an upper bound (a copy reached twice); the props start here
+
+    def log_pickups(self, patch):
+        """The patch's pickups line (wotm::levelpatch Stage::logPickups), logged once after every section (objects, props,
+        pedestrians, the path cuts), so it counts whatever any of them added or removed."""
+        objs = patch.get("objects")
+        if isinstance(objs, list) and objs:
+            self.log.append("pickups: %d before the patch, %d after (each takes one of the game's %d scene objects at load)" % (
+                self.pickups_before, self.pickups(), CS_POOL))
 
     MAX_PROP_CHAINS = 1024
 
@@ -3285,6 +3360,7 @@ def cmd_patch(disc, name, path, shallow=False, mod_dir=None):
         lp.apply_peds(patch, nets)      # the hook's order: objects, props, pedestrians, then the path cuts
     except PatchError as err:           # only a full arena gets here
         lp.log.append("pedestrians: stopped halfway: %s" % err)
+    lp.log_pickups(patch)           # after every section, as the hook logs it
     for line in lp.log:
         print("  " + line)
     print("%s: %s" % (st.name, ", ".join("%s %d" % kv for kv in sorted(lp.stats.items())) or "nothing changed"))
@@ -3298,7 +3374,18 @@ def cmd_patch(disc, name, path, shallow=False, mod_dir=None):
     lines, copies_ok = lp.check_copies()
     for line in lines:
         print("  " + line)
-    return 0 if ok and copies_ok else 1
+    room_ok = True
+    if st.name in STAGE_SCENE:          # the game's scene objects left for the biggest fight the patch can see (30 on a big map)
+        monsters = 30 if patch.get("bigMap") is True else 16
+        mod = os.path.basename(os.path.normpath(mod_dir or os.path.dirname(os.path.dirname(os.path.abspath(path)))))
+        # an estimate can't say which monsters go without (what comes after them at the first frame then gets none): it counts the
+        # shortfall in what to remove, and the game names monsters without one itself
+        warning = cs_room_warning(st.name, mod, lp.cs_free_estimate(monsters), monsters, 0, lp.pickups() - lp.pickups_before)
+        if warning:
+            print("error: %s (lvl.py's estimate for %d monsters, from the stock stage's measured room; the game logs its own count at "
+                  "the fight's first frame)" % (warning, monsters))
+            room_ok = False
+    return 0 if ok and copies_ok and room_ok else 1
 
 
 def cmd_peds(disc, name):

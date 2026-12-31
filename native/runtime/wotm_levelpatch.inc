@@ -42,6 +42,9 @@ std::string g_lastStage;       // stage name of the last load (wotm_levelreload.
 std::atomic<unsigned> g_loads{0}, g_applied{0};   // stage loads and applied patches (mesh cache key + reload staleness)
 std::atomic<bool> g_patched{false};               // true while the currently loaded stage has an applied level patch
 std::string stageName() { return g_lastStage; }
+// The last patched load, for the scene objects check at its fight's first frame (checkSceneObjects)
+struct SceneCheck { std::string stage, mod; int64_t pickupsAdded = 0; bool pending = false; };
+SceneCheck g_sceneCheck;
 struct PropPng { std::string host, mod, rel; };
 std::mutex g_propTexMu;
 std::map<uint32_t, PropPng> g_propTex;   // own textures of the current load's props (wotmPropTexture, read on the window thread)
@@ -283,9 +286,30 @@ bool applyPatch(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint
     dump(rdram, imageSize);
     wotm::levelpatch::StageInfo info;   // the big map's settings, logged from the JSON read here (the gate's own read is infoFor's)
     readInfo(stage, mod, v, info);
+    g_sceneCheck = {stage, mod, r.pickupsAdded, true};
     g_patched.store(true);
     g_applied.fetch_add(1);
     return true;
+}
+
+// The fight's first frame (rtMain(first), wotm_overrides.cpp) after a patched stage load: the scene objects left for the fight
+// (CsPool's free list) and the monsters that got none, read only, and once per load a warning when too few remain
+// (wotm::levelpatch::csRoomWarning). Nothing the game reads changes.
+void checkSceneObjects(const uint8_t *rdram)
+{
+    if (!g_sceneCheck.pending || !g_patched.load())
+        return;
+    g_sceneCheck.pending = false;
+    auto rd = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & (PS2_RAM_SIZE - 1u)), 4); return v; };
+    const uint32_t game = wotm::sym::shellGame, slots = std::min<uint32_t>(rd(game + 0x1203D4u), wotm::bigfight::kMaxSlots);   // TheGame::m_numSlots
+    std::vector<uint32_t> entries;
+    for (uint32_t i = 0; i < slots; ++i)
+        entries.push_back(rd(wotm::bigfight::monsterEntryAddr(game, i)));
+    const lp::FightMonsters f = lp::csMonsters(rdram, PS2_RAM_SIZE - 1u, entries);
+    const int free = lp::csFree(rdram, PS2_RAM_SIZE - 1u, wotm::sym::x_6CsPool_m_inactiveList);
+    const std::string w = lp::csRoomWarning(g_sceneCheck.stage, g_sceneCheck.mod, free, f.monsters, f.without, g_sceneCheck.pickupsAdded);
+    if (!w.empty())
+        std::fprintf(stderr, "[levels] %s\n", w.c_str());
 }
 } // namespace wotm_levelpatch
 

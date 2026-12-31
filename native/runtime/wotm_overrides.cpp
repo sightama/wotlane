@@ -1681,6 +1681,7 @@ namespace
             {
                 wotm_training::g_introArmed = true;   // this fight's intro can be skipped (wotm_training.inc)
                 g_damageNewFight = true;
+                wotm_levelpatch::checkSceneObjects(rdram);   // a patched stage that leaves the fight too few scene objects says so
             }
         }
         g_origRtMain(rdram, ctx, runtime);
