@@ -21,6 +21,14 @@ $makeMap = {
 # plus 50 copies of 0x2d85a0 without riders on a 10 x 5 lattice from (-1300, -1100), 260 and 440 apart, at its disc z 74.1.
 # make's --no-riders applies to a whole map, so the lattice is made as a second map and its copies are spliced into c1's edits
 # after c1's own copies (the loader's file order: piece edits, copies, power-up moves, power-up additions).
+# every option of settings.ini away from its default on one PC: net_checks.py writes the folder (from native/wotm_settings.hpp, so an
+# option added there is in it the day it is added) and says how many lines the game must count from it
+$makeOwnSave = { (& python (Join-Path $PSScriptRoot 'net_checks.py') --own-save) -split '\|' }
+$ownSave, $ownCount = & $makeOwnSave
+# the same options switched during the match through the personal pause (net_checks.py SWITCH_ENV: which rows, and DISPLAY MODE passed over)
+$makeSwitchSave = { (& python (Join-Path $PSScriptRoot 'net_checks.py') --switch-env) -split '\|', 3 }
+$switchSave, $switchEnv, $switchSecs = & $makeSwitchSave
+$ownExpect = { param($player) "${player}:settings\.ini: $ownCount from file|||${player}:health and energy bars over enemies" }
 # ENEMY BARS from one PC's settings.ini: its own save folder with only that key
 $barsSave = "$env:TEMP\wotm_bars_net"
 $makeBarsSave = {
@@ -68,6 +76,17 @@ $checks = [ordered]@{
     # both PCs (when that PC skipped them, the match desynced at block 0x780000)
     'enemy_bars_one_pc' = @{ Setup = $makeBarsSave; PlayerEnv = "2:WOTM_SETTINGS=1;WOTM_SAVEDIR=$barsSave"; Secs = 40
                              Expect = '2:health and energy bars over enemies' }
+    # every option of settings.ini away from its default on one PC, the other with none, the game AI on every seat: whatever a player
+    # can set on their own must leave the network state alone (1 v 1 and 4 players)
+    'own_options'   = @{ Setup = { & $makeOwnSave | Out-Null }; ExtraEnv = 'WOTM_AIVSAI=1'; PlayerEnv = "2:WOTM_SETTINGS=1;WOTM_SAVEDIR=$ownSave"
+                         Secs = 60; Expect = (& $ownExpect 2) }
+    'own_options_4p' = @{ Setup = { & $makeOwnSave | Out-Null }; Players = 4; ExtraEnv = 'WOTM_AIVSAI=1'
+                          PlayerEnv = "4:WOTM_SETTINGS=1;WOTM_SAVEDIR=$ownSave"; Secs = 60; Expect = (& $ownExpect 4) }
+    # player 2 switches every option of its own during the match, through its personal pause, from the defaults
+    'own_options_switched' = @{ Setup = { & $makeSwitchSave | Out-Null }; ExtraEnv = 'WOTM_AIVSAI=1'; Secs = [int]$switchSecs
+                                PlayerEnv = "2:WOTM_SETTINGS=1;WOTM_SAVEDIR=$switchSave;$switchEnv"
+                                Expect = '2:RECOMPILED OPTIONS opened|||2:ENEMY BARS = ON|||2:VIBRATION = OFF|||2:RECOMPILED OPTIONS closed|||2:personal menu closed'
+                                Reject = 'DISPLAY MODE =' }
     # photo mode on one PC only (WOTM_PHOTO: turns itself on 25 s after the first scene): it paused that PC and freed the camera; on the
     # network it stays off
     'photo'         = @{ PlayerEnv = '2:WOTM_PHOTO=25'; Secs = 50
