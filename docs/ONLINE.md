@@ -382,8 +382,9 @@ from before it), so the wire changes only by adding, and every addition is negot
   seats 17 to 30 ("Seats past 16"). Every per-seat field of the match messages carries up to `proto::kMaxSeats` (30) seats.
   Level 16 (`kWireStepSwitch`) is a private match's drop to 30 Hz (`Step`,
   `StepSeen`; "Dropping to 30 Hz" in "The server clock").
-- The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
-  (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
+- The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). `tools/net_lobby.py`
+  says its own (`WIRE`). The native game's lobby client (`wotm_lobby_client.cpp`) and the launcher say none yet, so they get only
+  level 0 lines, and a private match with one of them in it never drops to 30 Hz (`Server::canSwitchStep`); one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
 - Match messages travel on the match connection (ENet or `/match`), which does not carry a level: a new match message goes only in a
   match whose members were all at its level when it started (the world's drop-in messages: a world fight with every member at 4),

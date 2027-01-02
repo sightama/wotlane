@@ -14436,8 +14436,8 @@ namespace
         CHECK(ms[0]->frame > 120u);   // the match ran meanwhile
     }
 
-    // a member that has not said StepSeen gets no input it could run the switch frame with: Bia's inputs stop short of it (by her rollback
-    // window, none here) while Ana's run past it
+    // a member that has not said StepSeen gets no input it could run the switch frame with: Bia's inputs stop kMaxClockWindow + 1 short of
+    // it (the most a rollback window can be, whatever hers is) while Ana's run past it
     TEST(step_switch_holds_back_a_member_that_has_not_seen_it)
     {
         ServerConfig cfg = privateClockConfig(true);
@@ -14450,7 +14450,7 @@ namespace
         const uint32_t from = bia->client.stepFrom(step);
         CHECK(waitFor([&] { return ana->frame > from + 30u; }, 10000));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        CHECK(bia->client.firstMissing() <= from - 1u && bia->frame < from);
+        CHECK(bia->client.firstMissing() == from - 1u - p::kMaxClockWindow && bia->frame < from);
         CHECK(!ana->failed);
     }
 

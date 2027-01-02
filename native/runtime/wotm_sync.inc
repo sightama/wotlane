@@ -1209,7 +1209,8 @@ namespace wotm_sync
     // A network match: the server's Step, taken once, at the end of each frame (g_index: the frame ending, its step already chosen). The
     // server picks its frame past every member's delay and the most a rollback window can be, and holds back every input from that frame
     // less kMaxClockWindow + 1 until the member said StepSeen (Server::switchToHalfRate, stepHold): no game can start the frame before
-    // the switch one before it has the Step. One that ran the switch frame or a later one anyway (the frame ending included) would run
+    // the switch one before it has the Step (it waits for those inputs at the end of the frame before it, in wotm_rollback::netFrame
+    // or netWaitFrame, and MatchClient answers a Step with StepSeen as it arrives; sampleInputs waits for nothing). One that ran the switch frame or a later one anyway (the frame ending included) would run
     // it on another step than the others: the match stops here, rather than desync
     void takeStep()
     {
