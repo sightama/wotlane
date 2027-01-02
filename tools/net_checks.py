@@ -30,6 +30,17 @@ def make_skin():
     (d / 'skin.json').write_text('{"monster": "togera", "id": "green", "name": "GREEN", "base": 1, "ai": false}\n', encoding='utf-8')
 
 
+# ENEMY BARS from one PC's settings.ini (the FEATURES tab, also open in a network match's personal pause), which no network profile
+# forces: its own save folder with only that key
+BARS_SAVE = Path(tempfile.gettempdir()) / 'wotm_bars_net'
+
+
+def make_bars_save():
+    shutil.rmtree(BARS_SAVE, ignore_errors=True)
+    BARS_SAVE.mkdir(parents=True)
+    (BARS_SAVE / 'settings.ini').write_text('WOTM_ENEMYBARS=1\n', encoding='utf-8')
+
+
 def make_map():
     for d in (MAP_MODS, NO_MAP):
         shutil.rmtree(d, ignore_errors=True)
@@ -109,6 +120,10 @@ CHECKS = {
     # different game options on each PC: the camera options are each player's own and travel with their input, lock-on is the fixed
     # profile's on both
     'pc_options': dict(player_env='1:WOTM_CAMERA=0;WOTM_CAMSENS=10;WOTM_CAMINVERT=1|||2:WOTM_CAMERA=1;WOTM_LOCKTOGGLE=1', secs=50),
+    # enemy bars on one PC only (its settings.ini): they replace the game's health icon on that PC's screen, and the game's own icon
+    # quads still go into s_polyBuffer on both PCs, so the state stays the same
+    'enemy_bars_one_pc': dict(setup=make_bars_save, player_env=f'2:WOTM_SETTINGS=1;WOTM_SAVEDIR={BARS_SAVE}', secs=40,
+                              expect=r'2:health and energy bars over enemies'),
     # photo mode on one PC only (WOTM_PHOTO: turns itself on 25 s after the first scene): on the network it stays off
     'photo': dict(player_env='2:WOTM_PHOTO=25', secs=50, reject=r'\[photo\] on|||\[photo\] automatic test'),
     # pause by player 1, X on RECOMPILED OPTIONS: on the network that line does not open the panel and the pause stays in lockstep
