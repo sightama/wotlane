@@ -23,6 +23,7 @@
 #include "../wotm_web.h"   // wotmWebRangeDiscRead: a stream loader's read of the range disc
 #endif
 #define WOTM_HAVE_SND 1
+bool wotmGameStopping();   // wotm_overrides.cpp: the game is stopping, or its network match is over (rejected, desynced, lost)
 
 namespace wotm_snd_hooks
 {
@@ -80,6 +81,50 @@ inline void callGuest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_
 }
 
 // LSN -> bytes: loose files (cdRoot, the runtime's LBNs) or the ISO from PS2X_CD_IMAGE
+// Where a disc LSN is on this PC: a file of the extracted disc, or the ISO. false: on neither (a mod's LSN is not a disc LSN)
+inline bool discLocation(uint32_t lsn, std::filesystem::path &path, uint64_t &offset, const char *&from)
+{
+    const ps2_stubs::CdDebugSnapshot snap = ps2_stubs::getCdDebugSnapshot();
+    for (const auto &f : snap.files)
+        if (lsn >= f.baseLbn && lsn < f.baseLbn + f.sectors)
+        {
+            if (f.hostPath.empty())   // a file the disc lists with no host copy: read from the ISO
+                break;
+            path = f.hostPath;
+            offset = uint64_t(lsn - f.baseLbn) * 2048;
+            from = "discroot";
+            return true;
+        }
+    if (snap.cdImage.empty())
+        return false;
+    path = snap.cdImage;
+    offset = uint64_t(lsn) * 2048;
+    from = "ISO";
+    return true;
+}
+// A read of `sectors` sectors from this LSN can go through on this PC: it starts in a mod's file that is there, or all of it is inside
+// a file of the extracted disc or inside the ISO. A read of any other span may fail every time, on every PC
+inline bool sectorsReadable(uint32_t lsn, uint32_t sectors)
+{
+    if (wotm::mods::Registry::isModLsn(lsn))
+    {
+        const auto *f = wotm::mods::Registry::get().findLsn(lsn);
+        std::error_code ec;
+        return f && std::filesystem::is_regular_file(f->host, ec);   // past the file's end a mod's read gives zeros
+    }
+    std::filesystem::path path;
+    uint64_t offset = 0;
+    const char *from = "?";
+    return discLocation(lsn, path, offset, from) && wotm::disc::sectorsIn(path, offset, sectors);
+}
+// The game's wait for a stream's header or a bank (Engine::readForGame): only for a span this PC can read, so a read that fails for
+// good fails at once, the same on every PC; and it ends when the game stops or its match is over
+static std::atomic<bool> g_gameReadWaiting{false};   // the game's thread waits for a sound read to go through (wotmPaused)
+inline const Engine::GameWait *gameWait()
+{
+    static const Engine::GameWait wait{sectorsReadable, [] { return wotmGameStopping(); }, [](bool on) { g_gameReadWaiting = on; }};
+    return &wait;
+}
 inline bool readLsnRaw(uint32_t lsn, uint32_t sectors, uint8_t *dst, const char *&from)
 {
     from = "discroot";
@@ -90,24 +135,10 @@ inline bool readLsnRaw(uint32_t lsn, uint32_t sectors, uint8_t *dst, const char 
         return wotm::mods::Registry::get().read(lsn, sectors, dst, bytes);
     }
     std::memset(dst, 0, bytes);
-    const ps2_stubs::CdDebugSnapshot snap = ps2_stubs::getCdDebugSnapshot();
     std::filesystem::path path;
     uint64_t offset = 0;
-    for (const auto &f : snap.files)
-        if (lsn >= f.baseLbn && lsn < f.baseLbn + f.sectors)
-        {
-            path = f.hostPath;
-            offset = uint64_t(lsn - f.baseLbn) * 2048;
-            break;
-        }
-    if (path.empty())
-    {
-        if (snap.cdImage.empty())
-            return false;
-        path = snap.cdImage;
-        offset = uint64_t(lsn) * 2048;
-        from = "ISO";
-    }
+    if (!discLocation(lsn, path, offset, from))
+        return false;
 #ifdef __EMSCRIPTEN__
     // a thread other than the main one (the sound engine's stream loader): the range disc read outside the file system's lock, which
     // the main thread's own reads hold across their fetch; Firefox serves no worker's request while the main thread waits on it
@@ -120,8 +151,31 @@ inline bool readLsnRaw(uint32_t lsn, uint32_t sectors, uint8_t *dst, const char 
     in.read(reinterpret_cast<char *>(dst), static_cast<std::streamsize>(bytes));
     return in.gcount() > 0;
 }
+// WOTM_SND_READFAIL=<n> (a test): on this PC each read of the game's own sound data (a stream's header, a bank: the hooks that pass
+// gameWait, on the game's thread) fails its first n tries, as a line that is down a while in the browser. The match goes on the same
+// on every PC (tools/net_checks.py sound_reads_fail_one_pc)
+static thread_local bool t_gameSoundRead = false;   // the game's thread is inside a hook that reads its sound data
+struct GameSoundRead
+{
+    GameSoundRead() { t_gameSoundRead = true; }
+    ~GameSoundRead() { t_gameSoundRead = false; }
+};
+inline bool failGameSoundRead(uint32_t lsn, uint32_t sectors)
+{
+    static const int tries = std::getenv("WOTM_SND_READFAIL") ? std::max(0, std::atoi(std::getenv("WOTM_SND_READFAIL"))) : 0;
+    if (!tries || !t_gameSoundRead)
+        return false;
+    static std::map<uint64_t, int> failed;   // tries failed so far, by LSN and sector count (only the game's thread gets here)
+    int &n = failed[(uint64_t(lsn) << 32) | sectors];
+    if (n >= tries)
+        return false;
+    ++n;
+    return true;
+}
 inline bool readLsn(uint32_t lsn, uint32_t sectors, uint8_t *dst)
 {
+    if (failGameSoundRead(lsn, sectors))
+        return wotmBoot("sound: LSN %u, %u sectors FAILED (WOTM_SND_READFAIL)", lsn, sectors), false;
     const char *from = "?";
     const auto t0 = std::chrono::steady_clock::now();
     const bool ok = readLsnRaw(lsn, sectors, dst, from);
@@ -170,7 +224,8 @@ void bankLoadByLoc(uint8_t *, R5900Context *ctx, PS2Runtime *)
     dropCryBank();
     preloadOwnBanks();
     g_lastBankLsn = arg(ctx, 0);
-    const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1));
+    const GameSoundRead reading;
+    const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1), gameWait());
     setReturnU32(ctx, h);
 }
 void bankLoadByLocCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
@@ -178,7 +233,8 @@ void bankLoadByLocCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     dropCryBank();
     preloadOwnBanks();
     g_lastBankLsn = arg(ctx, 0);
-    const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1));
+    const GameSoundRead reading;
+    const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1), gameWait());
     callGuest(rdram, ctx, rt, arg(ctx, 2), h, arg(ctx, 3));
 }
 void unloadBank(uint8_t *, R5900Context *ctx, PS2Runtime *) { SND_LOG("UnloadBank %#x\n", arg(ctx, 0)); Engine::get().unloadBank(arg(ctx, 0)); }
@@ -293,9 +349,11 @@ void setParamsCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 }
 
 // --- .VPK/.VAG streams: snd_PlayVAGStreamByLoc(lsn, lsn2, off1, off2, vol, pan, group, queue, [stack] flags) [, cb, user on stack]
+// The header is waited for as gameWait says (#642)
 inline uint32_t playStreamFromArgs(uint8_t *rdram, R5900Context *ctx)
 {
-    const uint32_t h = Engine::get().playStream(arg(ctx, 0), sarg(ctx, 4), sarg(ctx, 5), sarg(ctx, 6));
+    const GameSoundRead reading;
+    const uint32_t h = Engine::get().playStream(arg(ctx, 0), sarg(ctx, 4), sarg(ctx, 5), sarg(ctx, 6), gameWait());
     if (arg(ctx, 1) || arg(ctx, 2) || arg(ctx, 3) || arg(ctx, 7))
         std::fprintf(stderr, "[snd] PlayVAGStream with unhandled parameters: lsn2 %u off %u/%u queue %u\n", arg(ctx, 1), arg(ctx, 2),
                      arg(ctx, 3), arg(ctx, 7));

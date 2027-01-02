@@ -393,6 +393,10 @@ CHECKS = {
     'rollback_mispredict': dict(rtt=60, wins=1, extra_env='WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;WOTM_ROLLBACK_MISPREDICT=1;'
                                 'WOTM_CHEATS=vencer=8', player_env='1:PS2X_PAD=34:0.3:cross|||2:PS2X_PAD=12:0.3:square', secs=60,
                                 expect=r'\[dialog\] 5 opened|||round 2 ended|||[1-9]\d* rollbacks|||*:through the unwind'),
+    # player 2's reads of the game's sound data (streams' headers, banks) fail their first 3 tries (WOTM_SND_READFAIL): that PC waits
+    # for each until it goes through, and the match goes on the same on both (#642)
+    'sound_reads_fail_one_pc': dict(player_env='2:WOTM_SND_READFAIL=3', secs=45,
+                                    expect=r'2:\[snd\] stream at LSN \d+: read failed \(1 tries\)|||2:\[snd\] bank at LSN \d+: read failed \(1 tries\)'),
     # every prediction wrong, and at frame 300 each PC loads one more sound bank and unloads it 3 frames later (WOTM_SND_BANKCHURN): the
     # restores that go back past the load or the unload bring the banks back, and the final frames match
     'rollback_bank_change': dict(rtt=60, extra_env='WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;WOTM_ROLLBACK_MISPREDICT=1;WOTM_SND_BANKCHURN=300;WOTM_BACKGROUND=2',
