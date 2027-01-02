@@ -14233,6 +14233,43 @@ namespace
         CHECK(!ana->failed && !bia->failed);
     }
 
+    // a healthy game slowed once to 18 frames a second for 4 s (shaders, another program) and then at full speed again catches up within
+    // the allowance: no switch, the match keeps 60 Hz. Until Pace has a slip's history (kSpan plus kRecent, 3.5 s) each late second raises
+    // its delay, and each change of delay starts RateWatch's count again, so a slowdown switches only once it has lasted about 6.5 s
+    TEST(step_switch_none_for_a_4_s_slowdown_of_a_healthy_member)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t, WorldMember &, ClientConfig &c) { c.wire = p::kWireStepSwitch; });
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 600 && bia->frame > 600; }, 20000));   // 10 s in: past the warmup and the grace
+        bia->halt();
+        bia->stop = false;
+        bia->period = std::chrono::milliseconds(55);
+        bia->play();
+        uint32_t most = 0;   // how far Bia trails Ana: past the steep rule's 60 frames, so the rule is what is tested
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(4000); std::chrono::steady_clock::now() < until;)
+        {
+            const uint32_t a = ana->frame, b = bia->frame;
+            most = std::max(most, a > b ? a - b : 0u);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most >= 120u);
+        bia->halt();
+        bia->stop = false;
+        bia->period = std::chrono::milliseconds(0);
+        bia->pace = std::chrono::milliseconds(0);   // as fast as the frames come: it runs the ones sealed meanwhile
+        bia->play();
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+        uint8_t step = 0;
+        CHECK(ana->client.stepFrom(step) == MatchClient::kNoFrame);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed);
+    }
+
     // ServerConfig::testStepAt: the switch with no slow member, once the sealed frames reach it (the native determinism check's)
     TEST(step_switch_test_flag_forces_it_at_a_frame)
     {
