@@ -14195,6 +14195,33 @@ namespace
         CHECK(!ana->failed && !bia->failed);
     }
 
+    // a game at 33 frames a second (a frame every 30 ms) falls behind 60 Hz by more than a frame in every two, so it is switched soon
+    // enough that the frames it still has to run at 60 (up to the switch) leave it under clockBehindMs: at 30 Hz its 33 catch up, with
+    // the server's own allowances (clockBehindMs 5 s, clockLoadMs 20 s), and nobody is taken out
+    TEST(step_switch_keeps_a_member_at_33_fps_in)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t i, WorldMember &w, ClientConfig &c) {
+                                          c.wire = p::kWireStepSwitch;
+                                          if (i == 1u)
+                                              w.period = std::chrono::milliseconds(30);
+                                      });
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        uint8_t step = 0;
+        CHECK(waitFor([&] { return ana->client.stepFrom(step) != MatchClient::kNoFrame; }, 20000));
+        CHECK(step == 2u);
+        // about 30 s past the switch, where the taken-out member is long gone (clockGraceMs 10 s, then clockLoadMs 20 s behind)
+        CHECK(waitFor([&] { return bia->client.status() != MatchClient::Status::Running; }, 30000) == false);
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 60000));   // at 30 a second its 33 catch up
+        const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 5u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed);
+    }
+
     // ServerConfig::testStepAt: the switch with no slow member, once the sealed frames reach it (the native determinism check's)
     TEST(step_switch_test_flag_forces_it_at_a_frame)
     {
