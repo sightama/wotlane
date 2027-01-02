@@ -1691,10 +1691,11 @@ namespace
     // native code from the arguments (wotm::screenPolyFromCall), without reading s_polyBuffer.
     constexpr uint32_t kPolyBuildPrim = wotm::fn::polyBuildPrim__FiiiRQ211ScreenPolys8PolyDataP6QwData;
     PS2Runtime::RecompiledFunction g_origPolyBuild = nullptr;
+    bool g_screenPolyHidden = false;   // the quad being built is game state only, not drawn (the health icon under the enemy bars)
 
     void polyBuildPrimTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        if (ctx->pc == kPolyBuildPrim)
+        if (ctx->pc == kPolyBuildPrim && !g_screenPolyHidden)
             wotmScreenPoly(rdram, static_cast<int>(GPR_U32(ctx, 4)), static_cast<int>(GPR_U32(ctx, 5)), static_cast<int>(GPR_U32(ctx, 6)), GPR_U32(ctx, 7));
         g_origPolyBuild(rdram, ctx, runtime);
     }
@@ -2504,7 +2505,7 @@ namespace
     // Health and energy bars over enemies (mod, WOTM_ENEMYBARS=1; launcher's "QoL features" group), replacing the health icon (the little ball
     // with the player number that changes color with health). Hud::drawHealthIcon(monster, n) projects the monster's head and sends two
     // quads to ScreenPolys::addPoly at the same point: the number (white) and the ring (color from +0x686C/+0x6870). Here the hook on
-    // drawHealthIcon saves the monster, and the one on addPoly, when called from inside it, replaces the two quads with two untextured
+    // drawHealthIcon saves the monster, and the one on addPoly, when called from inside it, replaces the two quads on screen with two untextured
     // bars (wotmBarRect, drawn with the screen rectangles) centered where the first would be: health (m_health/m_maxHealth,
     // +0x44C/+0x448, with recent damage in red) and, below it, energy (StaminaMeter at +0x460: cur/max; gray while exhausted),
     // in the style of the player's HUD bars. The rest of the HUD doesn't change.
@@ -2514,7 +2515,7 @@ namespace
     constexpr uint32_t kXform2d = wotm::fn::mathfTransform3dTo2d__FiP8_fvectorT1;
     PS2Runtime::RecompiledFunction g_origDrawHealthIcon = nullptr, g_origAddPolyBars = nullptr, g_origXform2dBars = nullptr;
     uint32_t g_barMonster = 0;   // monster of the last drawHealthIcon (0 = bars off: the game's icon stays)
-    bool g_barDone = false;      // its bars are already out (the second quad just disappears)
+    bool g_barDone = false;      // its bars are already out (the second quad is only hidden)
     float g_barRawX = 0.f;       // projected head x (GS pixels), before drawHealthIcon's clamp
     bool g_barRawOk = false;
     float g_barWorld[3] = {};    // the world point that drawHealthIcon projected (photo mode: bars and icon follow the camera)
@@ -2847,7 +2848,11 @@ namespace
             wotmHudAnchorEnd();
         }
         g_barDone = true;
-        ctx->pc = ra;   // the icon's quad is not built
+        // the icon's quad is not drawn, but the game still builds it: s_polyBuffer is in the network state hash and the bars are this
+        // PC's own setting, so every PC's buffer gets the same quads
+        g_screenPolyHidden = true;
+        g_origAddPolyBars(rdram, ctx, runtime);
+        g_screenPolyHidden = false;
     }
 }
 
