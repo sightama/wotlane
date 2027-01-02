@@ -2092,6 +2092,17 @@ namespace
         CHECK(p::framesSpanning(5000, 1000, 2, 1000, 1, 2) == 300u && p::framesSpanning(5000, 1030, 2, 1000, 1, 2) == 270u);
     }
 
+    // how long frames [first, end) take, each by its own period: a member behind across the switch is behind by the sum
+    TEST(proto_span_of_frames_across_a_switch)
+    {
+        auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+        CHECK(near(p::spanMs(100, 160, 1), 1000.0) && near(p::spanMs(100, 130, 2), 1000.0));
+        CHECK(near(p::spanMs(100, 160, 2, 900, 1, 2), 1000.0));          // all before the switch: 60 Hz
+        CHECK(near(p::spanMs(1000, 1030, 2, 900, 1, 2), 1000.0));        // all from it: 30 Hz
+        CHECK(near(p::spanMs(840, 930, 2, 900, 1, 2), 2000.0));          // 60 frames at 60 Hz, then 30 at 30 Hz
+        CHECK(near(p::spanMs(160, 100, 1), 0.0));                        // nothing behind
+    }
+
     TEST(proto_score_roundtrip_and_bounds)
     {
         const p::Score s{123, {2, 0, 0, 0, 1, 0, 0, 65535}, {0, 1, 0, 0, 0, 0, 2, 0}};
@@ -14195,6 +14206,85 @@ namespace
         CHECK(!ana->failed && !bia->failed);
     }
 
+    // a game at 33 frames a second (a frame every 30 ms) falls behind 60 Hz by more than a frame in every two, so it is switched soon
+    // enough that the frames it still has to run at 60 (up to the switch) leave it under clockBehindMs: at 30 Hz its 33 catch up, with
+    // the server's own allowances (clockBehindMs 5 s, clockLoadMs 20 s), and nobody is taken out
+    TEST(step_switch_keeps_a_member_at_33_fps_in)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t i, WorldMember &w, ClientConfig &c) {
+                                          c.wire = p::kWireStepSwitch;
+                                          if (i == 1u)
+                                              w.period = std::chrono::milliseconds(30);
+                                      });
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        uint8_t step = 0;
+        CHECK(waitFor([&] { return ana->client.stepFrom(step) != MatchClient::kNoFrame; }, 20000));
+        CHECK(step == 2u);
+        // about 30 s past the switch, where the taken-out member is long gone (clockGraceMs 10 s, then clockLoadMs 20 s behind)
+        CHECK(waitFor([&] { return bia->client.status() != MatchClient::Status::Running; }, 30000) == false);
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 60000));   // at 30 a second its 33 catch up
+        const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 5u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f));
+        CHECK(!ana->failed && !bia->failed);
+    }
+
+    // a healthy game slowed once to 18 frames a second for 4 s (shaders, another program) and then at full speed again catches up within
+    // the allowance: no switch, the match keeps 60 Hz. Until Pace has a slip's history (kSpan plus kRecent, 3.5 s) each late second raises
+    // its delay, and each change of delay starts RateWatch's count again, so a slowdown switches only once it has lasted about 6.5 s
+    TEST(step_switch_none_for_a_4_s_slowdown_of_a_healthy_member)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t, WorldMember &, ClientConfig &c) { c.wire = p::kWireStepSwitch; });
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(waitFor([&] { return ana->frame > 600 && bia->frame > 600; }, 20000));   // 10 s in: past the warmup and the grace
+        bia->halt();
+        bia->stop = false;
+        bia->period = std::chrono::milliseconds(55);
+        bia->play();
+        uint32_t most = 0;   // how far Bia trails Ana: past the steep rule's 60 frames, so the rule is what is tested
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(4000); std::chrono::steady_clock::now() < until;)
+        {
+            const uint32_t a = ana->frame, b = bia->frame;
+            most = std::max(most, a > b ? a - b : 0u);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most >= 120u);
+        bia->halt();
+        bia->stop = false;
+        bia->period = std::chrono::milliseconds(0);
+        bia->pace = std::chrono::milliseconds(0);   // as fast as the frames come: it runs the ones sealed meanwhile
+        bia->play();
+        CHECK(waitFor([&] { return bia->frame + 10u >= ana->frame.load(); }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+        uint8_t step = 0;
+        CHECK(ana->client.stepFrom(step) == MatchClient::kNoFrame);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed);
+    }
+
+    // ServerConfig::testStepAt: the switch with no slow member, once the sealed frames reach it (the native determinism check's)
+    TEST(step_switch_test_flag_forces_it_at_a_frame)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.testStepAt = 300;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startPrivateMembers(cfg, {"Ana", "Bia"}, lobby, {p::kWireStepSwitch, p::kWireStepSwitch},
+                                      [](size_t, WorldMember &, ClientConfig &c) { c.wire = p::kWireStepSwitch; });
+        uint8_t step = 0;
+        CHECK(waitFor([&] { return ms[0]->client.stepFrom(step) != MatchClient::kNoFrame; }, 15000));
+        CHECK(ms[0]->client.stepFrom(step) > 300u && step == 2u);
+        CHECK(!ms[0]->failed && !ms[1]->failed);
+    }
+
     // a client whose game cannot switch (its wire below kWireStepSwitch) takes no Step and says no StepSeen, even when its HELLO said
     // the level (#599 review): the server then holds it back from the switch frame rather than feed a 60 Hz game the 30 Hz frames
     TEST(step_switch_client_below_its_wire_takes_no_step)
@@ -14331,8 +14421,23 @@ namespace
         CHECK(ms[0]->client.stepFrom(step) == MatchClient::kNoFrame && ms[1]->client.stepFrom(step) == MatchClient::kNoFrame);
     }
 
-    // a member that has not said StepSeen gets no input it could run the switch frame with: Bia's inputs stop short of it (by her rollback
-    // window, none here) while Ana's run past it
+    // ServerConfig::stepSwitch off (--no-step-switch): the private clock runs, Bia cannot hold 60, and the match stays at 60 Hz (the
+    // browser A/B that measures what the switch itself does)
+    TEST(step_switch_none_when_the_server_turns_it_off)
+    {
+        ServerConfig cfg = privateClockConfig(true);
+        cfg.stepSwitch = false;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<Member>> lobby;
+        auto ms = startSlowBia(cfg, lobby);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10000));
+        uint8_t step = 0;
+        CHECK(ms[0]->client.stepFrom(step) == MatchClient::kNoFrame && ms[1]->client.stepFrom(step) == MatchClient::kNoFrame);
+        CHECK(ms[0]->frame > 120u);   // the match ran meanwhile
+    }
+
+    // a member that has not said StepSeen gets no input it could run the switch frame with: Bia's inputs stop kMaxClockWindow + 1 short of
+    // it (the most a rollback window can be, whatever hers is) while Ana's run past it
     TEST(step_switch_holds_back_a_member_that_has_not_seen_it)
     {
         ServerConfig cfg = privateClockConfig(true);
@@ -14345,7 +14450,7 @@ namespace
         const uint32_t from = bia->client.stepFrom(step);
         CHECK(waitFor([&] { return ana->frame > from + 30u; }, 10000));
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        CHECK(bia->client.firstMissing() <= from - 1u && bia->frame < from);
+        CHECK(bia->client.firstMissing() == from - 1u - p::kMaxClockWindow && bia->frame < from);
         CHECK(!ana->failed);
     }
 

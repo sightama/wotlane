@@ -441,6 +441,7 @@ namespace wotm_rollback
         add(rb::memoryPiece("fixed-step: clock calls", &wotm_sync::g_ticCalls, sizeof wotm_sync::g_ticCalls));
         add(rb::memoryPiece("fixed-step: vsync parity", &wotm_sync::g_syncCalls, sizeof wotm_sync::g_syncCalls));
         add(rb::memoryPiece("fixed-step: frame index", &wotm_sync::g_index, sizeof wotm_sync::g_index));
+        add(rb::memoryPiece("fixed-step: step", &wotm_sync::g_fixedStep, sizeof wotm_sync::g_fixedStep));   // (#124: the step of that index)
         add(rb::memoryPiece("orbit camera: cameras", orbit::g_cam, sizeof orbit::g_cam));
         add(rb::memoryPiece("orbit camera: inputs", orbit::g_in, sizeof orbit::g_in));
         add(wotm_split4::rollbackPiece());

@@ -165,13 +165,16 @@ namespace wotm_net::clock
     // Whether a member's game cannot hold the clock's frame rate (#124: the match then drops to 30 Hz), from its clock lag (the frames its
     // game trails the sealed ones, as Pace gets it). The least lag of each kWindow is what the game keeps up with, a path's jitter left
     // out; a game too slow for the rate has it rising window after window: kRises rises in a row, kRise frames or more in all. A hitch
-    // (a stage load, a page in the background) steps it up once and a stop adds nothing (no proposals); a game catching up has it falling
+    // (a stage load, a page in the background) steps it up once and a stop adds nothing (no proposals); a game catching up has it falling.
+    // A steep fall, kSteepRises rises in a row and kSteep frames or more in all (a game at 40 frames a second or fewer), is switched
+    // sooner: it still runs the frames up to the switch at 60, and a game at 33 switched after kRises is too far behind by then to catch
+    // up within the clock's allowance at 30
     class RateWatch
     {
     public:
         using Clock = std::chrono::steady_clock;
         static constexpr std::chrono::milliseconds kWindow{1000};
-        static constexpr int kRises = 5, kRise = 15;
+        static constexpr int kRises = 5, kRise = 15, kSteepRises = 3, kSteep = 60;
 
         void add(Clock::time_point at, int lag)
         {
@@ -195,7 +198,10 @@ namespace wotm_net::clock
         // the member's delay changed: its lag reads off by the change, so the rises count again from the next window
         void restart() { started_ = false, rises_ = 0, runFrom_ = last_ = kNone; }
 
-        bool fallingBehind() const { return rises_ >= kRises && last_ - runFrom_ >= kRise; }
+        bool fallingBehind() const
+        {
+            return (rises_ >= kRises && last_ - runFrom_ >= kRise) || (rises_ >= kSteepRises && last_ - runFrom_ >= kSteep);
+        }
 
     private:
         static constexpr int kNone = std::numeric_limits<int>::max();

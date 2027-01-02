@@ -5808,7 +5808,7 @@ namespace wotm_net
         const Match::ClockState &c = m.clock;
         // not a world: it takes drop-ins, and a joiner loads a state that may be from before the switch while Step carries only the new
         // step; whoever lets drop-ins into a switched match must first send the step the fight started with
-        if (lobbies_[static_cast<size_t>(m.lobby)].world || !c.on || !c.moving || m.step != 1 || c.stepFrom != kNoFrame)
+        if (!cfg_.stepSwitch || lobbies_[static_cast<size_t>(m.lobby)].world || !c.on || !c.moving || m.step != 1 || c.stepFrom != kNoFrame)
             return false;
         auto knows = [](const Slot &s) { return s.gone || s.bot || s.helloWire >= proto::kWireStepSwitch; };
         return std::all_of(m.slots.begin(), m.slots.end(), knows) && std::all_of(m.watchers.begin(), m.watchers.end(), knows);
@@ -6061,6 +6061,8 @@ namespace wotm_net
                 all ? "" : ", not every member's game was there yet");
             diagEvent(l, "event=clock_start frame=" + std::to_string(c.sealed) + " ms=" + std::to_string(waited) + " all=" + (all ? "1" : "0"));
         }
+        if (cfg_.testStepAt > 0u && c.sealed >= cfg_.testStepAt && canSwitchStep(m))
+            switchToHalfRate(m, 0);
         for (int n = 0; n < kClockSealsPerTick && now >= clockDeadline(m, c.sealed); ++n)
         {
             // alone, no frame is sealed before the member's proposal for it, its first fight frame included (the frames may have moved
@@ -6145,7 +6147,7 @@ namespace wotm_net
                 c.behindSince[i] = now;
             if (now - c.behindSince[i] < std::chrono::milliseconds(behindFor))
                 continue;
-            const double behindS = (c.sealed - next) * proto::frameMs(m.step) / 1000.0;
+            const double behindS = proto::spanMs(next, c.sealed, m.step, c.stepFrom, c.stepBefore, c.stepTo) / 1000.0;
             if (demote(m, i, behindS))
             {
                 c.behindSince[i] = {};

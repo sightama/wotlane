@@ -36,8 +36,9 @@ namespace wotm_net::proto
     // holds a seat past 8; 12: a joiner that runs the game starts on the stream (HELLO promote=1, MATCH join=1 thin=1 promote=1): seated
     // at once as a thin player, given the state all the same, and a member that runs the game from the frame it names (Promote);
     // 13: parked seats (MATCH park=<the game's players>, WOTM_NETPARK): a bots-off world fight seats every place and parks the free ones until a player takes
-    // one (docs/investigacoes/2026-12-07/world-bots-off/README.md section 4)
-    constexpr int kWire = 15;
+    // one (docs/investigacoes/2026-12-07/world-bots-off/README.md section 4); 14: monsters past 16; 15: seats past 16; 16: a private
+    // match on the clock drops to 30 Hz mid-match (Step, StepSeen)
+    constexpr int kWire = 16;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
@@ -48,9 +49,7 @@ namespace wotm_net::proto
     constexpr int kWirePark = 13;
     constexpr int kWirePast16 = 14;   // MATCH past16=1: the client's game forms a fight past 16 monsters on the past-16 tables (WOTM_PAST16)
     constexpr int kWireSeatsPast16 = 15;   // seats 17 to kMaxSeats in a big-map fight of thin players (per-seat fields up to kMaxSeats)
-    // a private match on the clock drops to 30 Hz mid-match when a member's game cannot hold 60 (Step, StepSeen; #124): above kWire until
-    // this build's games switch
-    constexpr int kWireStepSwitch = 16;
+    constexpr int kWireStepSwitch = 16;   // a private match on the clock drops to 30 Hz when a member's game cannot hold 60 (#124)
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kSceneSeats = 32;   // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 32
     constexpr int kSceneSeatsByte = 8;   // the seats in SceneSeats' first byte, all a client or copy below kWireWideSeats knows
@@ -880,6 +879,16 @@ namespace wotm_net::proto
     inline double frameMs(int step) { return step * 1000.0 / 60.0; }
     // the frames before `upTo` that span `ms` (a spectate delay), each frame by its own period: `step` fields each, or across a switch of
     // the step (#124, Step) `before` fields each before frame `from` and `after` from it (from: 0xFFFFFFFF, none)
+    // the ms frames [first, end) take, each by its own period, with the same arguments as framesSpanning (0 when end is not past first)
+    inline double spanMs(uint32_t first, uint32_t end, int step, uint32_t from = 0xFFFFFFFFu, int before = 0, int after = 0)
+    {
+        if (end <= first)
+            return 0.0;
+        if (from == 0xFFFFFFFFu)
+            return (end - first) * frameMs(step);
+        const uint32_t split = std::min(std::max(from, first), end);   // the frames before it at `before`, the rest at `after`
+        return (split - first) * frameMs(before) + (end - split) * frameMs(after);
+    }
     inline uint32_t framesSpanning(double ms, uint32_t upTo, int step, uint32_t from = 0xFFFFFFFFu, int before = 0, int after = 0)
     {
         // whole frames, rounded up (never a delay shorter than asked; the epsilon keeps 2000 / 16.67 at 120)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# ABOUTME: Tests for the pure parts of tools/net_check.py: the per-player simulated round trips, the server's command line and the pace summary.
-# ABOUTME: Run: python tools/test_net_check.py
+# ABOUTME: Tests for the pure parts of tools/net_check.py (the per-player simulated round trips, the server's command line, the pace
+# ABOUTME: summary) and of tools/net_checks.py (a check's arguments). Run: python tools/test_net_check.py
 import argparse
 import socket
 import sys
@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import net_check  # noqa: E402
+import net_checks  # noqa: E402
 
 LOG = """[net] start: player 1 of 2, delay 5 frames, ping 61 ms
 [net] pace: frame 600, delay 5, ping 62 ms, 3 stalls (12.5 ms) in the last 600 frames
@@ -58,6 +59,19 @@ class ProxyStartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, self.assertRaises(SystemExit) as stop:
             net_check.start_proxy(a, Path(out))
         self.assertIn('lag proxy', str(stop.exception.code))
+
+
+class ChecksArgsTest(unittest.TestCase):
+    # a check's own server arguments (a list) go to net_check.py one --server-arg each, in order, written as --server-arg=<value> so a
+    # flag reads as a value
+    def test_a_list_repeats_its_flag(self):
+        self.assertEqual(net_checks.args_for(dict(secs=60, server_arg=['--test-step-at', '600'])),
+                         ['--secs', '60', '--server-arg=--test-step-at', '--server-arg=600'])
+
+    def test_the_step_switch_check_forces_the_switch_on_the_private_clock(self):
+        check = net_checks.CHECKS['step_switch']
+        self.assertEqual(check['server_arg'], ['--server-clock', '--private-clock', '--test-step-at', '600'])
+        self.assertIn('WOTM_ROLLBACK_MISPREDICT=1', check['extra_env'])
 
 
 if __name__ == '__main__':

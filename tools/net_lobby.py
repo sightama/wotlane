@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gamecheck  # noqa: E402
 
 PROTOCOL = 5   # native/net/wotm_net_proto.hpp kProtocol
-WIRE = 15   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7, packed at 8, following a seat at 9), thin players (10), seats past 8 (11), stream-first joins (12), parked seats (13), past 16 monsters (14), seats past 16 (15)
+WIRE = 16   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7, packed at 8, following a seat at 9), thin players (10), seats past 8 (11), stream-first joins (12), parked seats (13), past 16 monsters (14), seats past 16 (15), the private clock's drop to 30 Hz (16)
 MASTER_PORT = 7778   # wotm_server --master (proto::kDefaultMasterPort)
 DEFAULT_SERVER = '35.185.58.174:7777'   # the always-on game server everyone shares (tools/launcher LobbyClient.DefaultServer)
 REPO = Path(__file__).resolve().parent.parent
