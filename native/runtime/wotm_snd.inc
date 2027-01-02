@@ -80,6 +80,39 @@ inline void callGuest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_
 }
 
 // LSN -> bytes: loose files (cdRoot, the runtime's LBNs) or the ISO from PS2X_CD_IMAGE
+// Where a disc LSN is on this PC: a file of the extracted disc, or the ISO. false: on neither (a mod's LSN is not a disc LSN)
+inline bool discLocation(uint32_t lsn, std::filesystem::path &path, uint64_t &offset, const char *&from)
+{
+    const ps2_stubs::CdDebugSnapshot snap = ps2_stubs::getCdDebugSnapshot();
+    for (const auto &f : snap.files)
+        if (lsn >= f.baseLbn && lsn < f.baseLbn + f.sectors)
+        {
+            path = f.hostPath;
+            offset = uint64_t(lsn - f.baseLbn) * 2048;
+            from = "discroot";
+            return true;
+        }
+    if (snap.cdImage.empty())
+        return false;
+    path = snap.cdImage;
+    offset = uint64_t(lsn) * 2048;
+    from = "ISO";
+    return true;
+}
+// A read of this LSN can go through on this PC: it is in a mod's file, in a file of the extracted disc, or inside the ISO. A read of
+// any other LSN fails every time, on every PC
+inline bool lsnReadable(uint32_t lsn)
+{
+    if (wotm::mods::Registry::isModLsn(lsn))
+        return wotm::mods::Registry::get().findLsn(lsn) != nullptr;
+    std::filesystem::path path;
+    uint64_t offset = 0;
+    const char *from = "?";
+    if (!discLocation(lsn, path, offset, from))
+        return false;
+    std::error_code ec;
+    return std::strcmp(from, "ISO") != 0 || offset < std::filesystem::file_size(path, ec);
+}
 inline bool readLsnRaw(uint32_t lsn, uint32_t sectors, uint8_t *dst, const char *&from)
 {
     from = "discroot";
@@ -90,24 +123,10 @@ inline bool readLsnRaw(uint32_t lsn, uint32_t sectors, uint8_t *dst, const char 
         return wotm::mods::Registry::get().read(lsn, sectors, dst, bytes);
     }
     std::memset(dst, 0, bytes);
-    const ps2_stubs::CdDebugSnapshot snap = ps2_stubs::getCdDebugSnapshot();
     std::filesystem::path path;
     uint64_t offset = 0;
-    for (const auto &f : snap.files)
-        if (lsn >= f.baseLbn && lsn < f.baseLbn + f.sectors)
-        {
-            path = f.hostPath;
-            offset = uint64_t(lsn - f.baseLbn) * 2048;
-            break;
-        }
-    if (path.empty())
-    {
-        if (snap.cdImage.empty())
-            return false;
-        path = snap.cdImage;
-        offset = uint64_t(lsn) * 2048;
-        from = "ISO";
-    }
+    if (!discLocation(lsn, path, offset, from))
+        return false;
 #ifdef __EMSCRIPTEN__
     // a thread other than the main one (the sound engine's stream loader): the range disc read outside the file system's lock, which
     // the main thread's own reads hold across their fetch; Firefox serves no worker's request while the main thread waits on it
@@ -293,9 +312,11 @@ void setParamsCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 }
 
 // --- .VPK/.VAG streams: snd_PlayVAGStreamByLoc(lsn, lsn2, off1, off2, vol, pan, group, queue, [stack] flags) [, cb, user on stack]
+// A header that is on this disc is waited for (a read that failed only this time, a line down in the browser, is tried again; #642);
+// one that is not fails at once, the same on every PC
 inline uint32_t playStreamFromArgs(uint8_t *rdram, R5900Context *ctx)
 {
-    const uint32_t h = Engine::get().playStream(arg(ctx, 0), sarg(ctx, 4), sarg(ctx, 5), sarg(ctx, 6));
+    const uint32_t h = Engine::get().playStream(arg(ctx, 0), sarg(ctx, 4), sarg(ctx, 5), sarg(ctx, 6), lsnReadable(arg(ctx, 0)));
     if (arg(ctx, 1) || arg(ctx, 2) || arg(ctx, 3) || arg(ctx, 7))
         std::fprintf(stderr, "[snd] PlayVAGStream with unhandled parameters: lsn2 %u off %u/%u queue %u\n", arg(ctx, 1), arg(ctx, 2),
                      arg(ctx, 3), arg(ctx, 7));

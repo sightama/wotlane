@@ -635,13 +635,20 @@ public:
     }
     // snd_PlayVAGStreamByLoc: the stream starts from its header sector alone; its samples load on the engine's loader thread while it
     // plays (silence until they are in: on the browser they are still downloading), so a stage is on screen before its music arrived.
-    // The handle, the position and when the sound ends never depend on the load: they are the same on every player's PC
-    u32 playStream(u32 lsn, s32 vol, s32 pan, int group) {
+    // The handle, the position and when the sound ends never depend on the load: they are the same on every player's PC. The header
+    // read gives the stream's length and whether it starts at all, so the game's own call (`waitForHeader`) tries it again until it goes
+    // through, as the game's own disc reads are: a fight waits on this PC rather than go on differently from the others'. Without it
+    // (a spectator's Follower, tools) a failed read returns 0 at once
+    u32 playStream(u32 lsn, s32 vol, s32 pan, int group, bool waitForHeader = false) {
         Reader rd;
         { std::lock_guard<std::mutex> g(m_); rd = reader_; }
         std::vector<u8> head(2048);
         const auto readStart = std::chrono::steady_clock::now();
-        if (!rd || !rd(lsn, 1, head.data())) return log("[snd] stream at LSN %u: read failed\n", lsn), 0u;
+        for (u32 tries = 1; !rd || !rd(lsn, 1, head.data()); ++tries) {
+            if (!rd || !waitForHeader) return log("[snd] stream at LSN %u: read failed\n", lsn), 0u;
+            if (tries == 1 || tries % 10 == 0) log("[snd] stream at LSN %u: header read failed (%u tries), trying again\n", lsn, tries);
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<u32>(100u * tries, kHeaderRetryMaxMs)));
+        }
         // a header that came at once is in the page's cache (or on a disk): the rest of the stream is too, and nothing is gained by waiting
         const bool readAtOnce = std::chrono::steady_clock::now() - readStart < std::chrono::milliseconds(kAtOnceMs);
         StreamHeader hd;
@@ -949,6 +956,7 @@ private:
     static constexpr size_t kMusicBytes = 2u << 20;
     static constexpr size_t kMaxNamedLoadBytes = 128u << 20;   // the most the new loads of one restored state may read from the disc in all
     static constexpr int kAtOnceMs = 100;   // a stream's first read faster than this was not a download
+    static constexpr u32 kHeaderRetryMaxMs = 1000;   // the longest wait between two tries of a stream's header read
     static constexpr u32 kFadeSamples = 2400;   // 50 ms: the fade-in of music whose samples came late
     static constexpr u32 kMusicLoadFrames = 30;
 

@@ -2681,6 +2681,51 @@ namespace
         e.setReader(nullptr);
     }
 
+    // A stream's header read that fails a few times on one player's PC (in the browser, a line down for longer than the fetch's own
+    // retries) still starts the stream there as on every other PC: the same handle, and the same engine state, once the read went
+    // through. The game thread waits for it, as the game's own disc reads do (#642); a call that does not wait (a spectator's) gets 0
+    TEST(sound_engine_stream_whose_header_read_fails_at_first_starts_as_on_every_pc)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> small = testStream();
+        DiscLog log;
+        const wotm::snd::Engine::Reader good = discReader({{870, &small}}, log);
+        auto frame = [&] {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);   // what the frame queued for the output: none of it is left for the next test
+        };
+        e.setFrameLocked(true);
+        e.setReader(good);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before, clean, failing;
+        st.save(before, 0);
+        const uint32_t cleanHandle = e.playStream(870, 0x400, 0, 1, true);
+        frame();
+        st.save(clean, 1);
+        CHECK(st.load(before));
+        std::atomic<int> failures{3};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn == 870 && sectors == 1 && failures.fetch_sub(1) > 0)
+                return false;
+            return good(lsn, sectors, dst);
+        });
+        const uint32_t failingHandle = e.playStream(870, 0x400, 0, 1, true);
+        frame();
+        st.save(failing, 1);
+        e.setReader([](uint32_t, uint32_t, uint8_t *) { return false; });
+        CHECK(e.playStream(870, 0x400, 0, 1) == 0);
+        CHECK(cleanHandle != 0);
+        CHECK(failingHandle == cleanHandle);
+        CHECK(failures.load() < 0);   // the three failed reads were tried again until one went through
+        CHECK(st.compare(clean, failing).equal);
+        settleStreams(e, 2000);
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
 #ifndef __EMSCRIPTEN__
     TEST(sound_engine_music_loads_at_once_on_a_desktop_build)
     {
