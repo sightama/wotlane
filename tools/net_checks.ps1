@@ -1,8 +1,9 @@
 # ABOUTME: Network match checks (fixed network profile, lockstep dialogs): each runs tools\net_check.ps1 with 2 players (3 where it
 # ABOUTME: says so) and checks identical state on every frame plus the log. Usage: powershell -File tools\net_checks.ps1 [-Only <name>]; exits 1 if any fail.
 # Entry keys: the net_check.ps1 parameters (Players, PlayerEnv, ExtraEnv, Expect, Reject, ExpectRefused, Wins, Modifiers, Stage, Secs),
-# Setup (optional: a scriptblock run before the match; a failure fails the entry) and After (optional: a scriptblock run after a
-# passing match; a false result or an error fails the entry).
+# Setup (optional: a scriptblock run before the match, given the entry, which it may fill in; a failure fails the entry), After
+# (optional: a scriptblock run after a passing match; a false result or an error fails the entry) and Holder (own_options: the player
+# whose settings.ini has every option set).
 param([string]$Only = '')
 $ErrorActionPreference = 'Stop'
 $check = Join-Path $PSScriptRoot 'net_check.ps1'
@@ -21,14 +22,32 @@ $makeMap = {
 # plus 50 copies of 0x2d85a0 without riders on a 10 x 5 lattice from (-1300, -1100), 260 and 440 apart, at its disc z 74.1.
 # make's --no-riders applies to a whole map, so the lattice is made as a second map and its copies are spliced into c1's edits
 # after c1's own copies (the loader's file order: piece edits, copies, power-up moves, power-up additions).
-# every option of settings.ini away from its default on one PC: net_checks.py writes the folder (from native/wotm_settings.hpp, so an
-# option added there is in it the day it is added) and says how many lines the game must count from it
-$makeOwnSave = { (& python (Join-Path $PSScriptRoot 'net_checks.py') --own-save) -split '\|' }
-$ownSave, $ownCount = & $makeOwnSave
-# the same options switched during the match through the personal pause (net_checks.py SWITCH_ENV: which rows, and DISPLAY MODE passed over)
-$makeSwitchSave = { (& python (Join-Path $PSScriptRoot 'net_checks.py') --switch-env) -split '\|', 3 }
-$switchSave, $switchEnv, $switchSecs = & $makeSwitchSave
-$ownExpect = { param($player) "${player}:settings\.ini: $ownCount from file|||${player}:health and energy bars over enemies" }
+# every option of settings.ini away from its default on one PC, and the same switched during the match: net_checks.py knows the options
+# (native/wotm_settings.hpp, wotm_mainmenu.inc), so each of these checks asks it, when it runs, for its save folder and what to pass
+function Invoke-NetChecksPy([string]$flag, [int]$fields) {
+    $out = & python (Join-Path $PSScriptRoot 'net_checks.py') $flag
+    if ($LASTEXITCODE -ne 0) { throw "python net_checks.py $flag failed (exit $LASTEXITCODE)" }
+    $parts = "$out" -split '\|', $fields
+    if ($parts.Count -ne $fields -or ($parts | Where-Object { -not $_ })) { throw "python net_checks.py $flag printed '$out', not $fields fields" }
+    $parts
+}
+$ownSetup = {
+    param($entry)
+    $save, $count = Invoke-NetChecksPy '--own-save' 2
+    $p = $entry.Holder
+    $entry.PlayerEnv = "${p}:WOTM_SETTINGS=1;WOTM_SAVEDIR=$save"
+    $entry.Expect = "${p}:settings\.ini: $count from file|||${p}:health and energy bars over enemies"
+}
+$switchSetup = {
+    param($entry)
+    $save, $playerEnv, $secs = Invoke-NetChecksPy '--switch-env' 3
+    $entry.PlayerEnv = "2:WOTM_SETTINGS=1;WOTM_SAVEDIR=$save;$playerEnv"
+    $entry.Secs = [int]$secs
+}
+$switchAfter = {
+    & python (Join-Path $PSScriptRoot 'net_checks.py') --switch-verify | ForEach-Object { Write-Host $_ }
+    $LASTEXITCODE -eq 0
+}
 # ENEMY BARS from one PC's settings.ini: its own save folder with only that key
 $barsSave = "$env:TEMP\wotm_bars_net"
 $makeBarsSave = {
@@ -78,14 +97,12 @@ $checks = [ordered]@{
                              Expect = '2:health and energy bars over enemies' }
     # every option of settings.ini away from its default on one PC, the other with none, the game AI on every seat: whatever a player
     # can set on their own must leave the network state alone (1 v 1 and 4 players)
-    'own_options'   = @{ Setup = { & $makeOwnSave | Out-Null }; ExtraEnv = 'WOTM_AIVSAI=1'; PlayerEnv = "2:WOTM_SETTINGS=1;WOTM_SAVEDIR=$ownSave"
-                         Secs = 60; Expect = (& $ownExpect 2) }
-    'own_options_4p' = @{ Setup = { & $makeOwnSave | Out-Null }; Players = 4; ExtraEnv = 'WOTM_AIVSAI=1'
-                          PlayerEnv = "4:WOTM_SETTINGS=1;WOTM_SAVEDIR=$ownSave"; Secs = 60; Expect = (& $ownExpect 4) }
-    # player 2 switches every option of its own during the match, through its personal pause, from the defaults
-    'own_options_switched' = @{ Setup = { & $makeSwitchSave | Out-Null }; ExtraEnv = 'WOTM_AIVSAI=1'; Secs = [int]$switchSecs
-                                PlayerEnv = "2:WOTM_SETTINGS=1;WOTM_SAVEDIR=$switchSave;$switchEnv"
-                                Expect = '2:RECOMPILED OPTIONS opened|||2:ENEMY BARS = ON|||2:VIBRATION = OFF|||2:RECOMPILED OPTIONS closed|||2:personal menu closed'
+    'own_options'   = @{ Setup = $ownSetup; Holder = 2; ExtraEnv = 'WOTM_AIVSAI=1'; Secs = 60 }
+    'own_options_4p' = @{ Setup = $ownSetup; Holder = 4; Players = 4; ExtraEnv = 'WOTM_AIVSAI=1'; Secs = 60 }
+    # player 2 switches every option of its own during the match, through its personal pause, from the defaults; afterwards its
+    # settings.ini must have every option it could change away from the default (net_checks.py --switch-verify)
+    'own_options_switched' = @{ Setup = $switchSetup; After = $switchAfter; ExtraEnv = 'WOTM_AIVSAI=1'
+                                Expect = '2:RECOMPILED OPTIONS opened|||2:RECOMPILED OPTIONS closed|||2:personal menu closed'
                                 Reject = 'DISPLAY MODE =' }
     # photo mode on one PC only (WOTM_PHOTO: turns itself on 25 s after the first scene): it paused that PC and freed the camera; on the
     # network it stays off
@@ -171,7 +188,7 @@ foreach ($name in $checks.Keys) {
     $c = $checks[$name]
     Write-Host "== $name"
     if ($c.Setup) {
-        try { & $c.Setup | ForEach-Object { Write-Host "        $_" } } catch { Write-Host "FAILED  setup: $_"; $failed += $name; continue }
+        try { & $c.Setup $c | ForEach-Object { Write-Host "        $_" } } catch { Write-Host "FAILED  setup: $_"; $failed += $name; continue }
     }
     $players = if ($c.Players) { $c.Players } else { 2 }
     $a = @('-NoProfile', '-File', $check, '-Players', $players, '-Secs', $c.Secs)
