@@ -3730,6 +3730,16 @@ bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t &sea
 uint64_t wotmNetSceneWireBytes() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().wireBytes : 0u; }
 uint64_t wotmNetSceneUnopened() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().refused : 0u; }
 uint64_t wotmNetSceneFrames() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().frames : 0u; }
+bool wotmGameStopping()   // the window closing, or a network match that ended for this PC: the net waits end then too (wotm_sync.inc)
+{
+    using Status = wotm_net::MatchClient::Status;
+    if (wotm_sync::stopRequested())
+        return true;
+    if (!wotm_sync::g_net)
+        return false;
+    const Status s = wotm_sync::g_net->status();
+    return s == Status::Rejected || s == Status::Desynced || s == Status::Lost;
+}
 bool wotmNetRunning()   // and the window not closing
 {
     return wotm_sync::g_net && wotm_sync::g_net->status() == wotm_net::MatchClient::Status::Running && !wotm_sync::stopRequested();

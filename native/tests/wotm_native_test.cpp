@@ -15,6 +15,7 @@
 #include "wotm_personalpause.hpp"
 #include "wotm_pauseview.hpp"
 #include "wotm_mods.hpp"
+#include "wotm_disc.hpp"
 #include "wotm_texindex.hpp"
 #include "wotm_custommoves.hpp"
 #include "wotm_firecolor.hpp"
@@ -2690,6 +2691,7 @@ namespace
         const std::vector<uint8_t> small = testStream();
         DiscLog log;
         const wotm::snd::Engine::Reader good = discReader({{870, &small}}, log);
+        const wotm::snd::Engine::GiveUp never = [] { return false; };
         auto frame = [&] {
             e.advanceFrame(1);
             std::vector<int16_t> buf(2 * 800);
@@ -2701,9 +2703,11 @@ namespace
         st.add(e.rollbackPiece());
         rb::Snapshot before, clean, failing;
         st.save(before, 0);
-        const uint32_t cleanHandle = e.playStream(870, 0x400, 0, 1, true);
+        const uint32_t cleanHandle = e.playStream(870, 0x400, 0, 1, never);
         frame();
         st.save(clean, 1);
+        settleStreams(e, 2000);   // the clean stream's samples are in before its reader goes
+        CHECK(e.streamsLoaded());
         CHECK(st.load(before));
         std::atomic<int> failures{3};
         e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
@@ -2711,19 +2715,110 @@ namespace
                 return false;
             return good(lsn, sectors, dst);
         });
-        const uint32_t failingHandle = e.playStream(870, 0x400, 0, 1, true);
+        const uint32_t failingHandle = e.playStream(870, 0x400, 0, 1, never);
         frame();
         st.save(failing, 1);
+        settleStreams(e, 2000);
         e.setReader([](uint32_t, uint32_t, uint8_t *) { return false; });
         CHECK(e.playStream(870, 0x400, 0, 1) == 0);
         CHECK(cleanHandle != 0);
         CHECK(failingHandle == cleanHandle);
         CHECK(failures.load() < 0);   // the three failed reads were tried again until one went through
         CHECK(st.compare(clean, failing).equal);
-        settleStreams(e, 2000);
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
+    }
+
+    // The game's wait for a read always ends: with the read, when the game stops (the window closes, its match is over), or when the
+    // reader is taken away; soon after, not at the end of the back-off
+    TEST(sound_engine_wait_for_a_read_that_never_goes_through_ends_when_the_game_stops)
+    {
+        auto &e = wotm::snd::Engine::get();
+        using Clock = std::chrono::steady_clock;
+        auto waitEnds = [&](const std::function<void()> &stop, const wotm::snd::Engine::GiveUp &giveUp, bool bank) {
+            e.setReader([](uint32_t, uint32_t, uint8_t *) { return false; });
+            Clock::time_point stoppedAt{};
+            std::thread stopper([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // past the first tries: the back-off is at its longest
+                stoppedAt = Clock::now();
+                stop();
+            });
+            const uint32_t h = bank ? e.loadBank(700, 0, giveUp) : e.playStream(870, 0x400, 0, 1, giveUp);
+            const Clock::time_point returnedAt = Clock::now();
+            stopper.join();
+            CHECK(h == 0);
+            CHECK(returnedAt >= stoppedAt);
+            CHECK(returnedAt - stoppedAt < std::chrono::milliseconds(250));
+        };
+        std::atomic<bool> stopping{false};
+        const wotm::snd::Engine::GiveUp whenStopping = [&] { return stopping.load(); };
+        waitEnds([&] { stopping = true; }, whenStopping, false);
+        stopping = false;
+        waitEnds([&] { stopping = true; }, whenStopping, true);
+        stopping = false;
+        waitEnds([&] { e.setReader(nullptr); }, whenStopping, false);
+        waitEnds([&] { e.setReader(nullptr); }, whenStopping, true);
+        e.setReader(nullptr);
+    }
+
+    // A bank whose reads fail a few times on one player's PC loads there as on every other PC: the same handle and engine state (#642)
+    TEST(sound_engine_bank_whose_reads_fail_at_first_loads_as_on_every_pc)
+    {
+        auto &e = wotm::snd::Engine::get();
+        std::vector<uint8_t> disc = testSoundBank();
+        disc.resize((disc.size() + 2047) / 2048 * 2048);
+        const wotm::snd::Engine::Reader good = [&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 700 || size_t(sectors) * 2048 > disc.size())
+                return false;
+            std::memcpy(dst, disc.data(), size_t(sectors) * 2048);
+            return true;
+        };
+        const wotm::snd::Engine::GiveUp never = [] { return false; };
+        e.setReader(good);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before, clean, failing;
+        st.save(before, 0);
+        const uint32_t cleanHandle = e.loadBank(700, 0, never);
+        st.save(clean, 1);
+        e.unloadBank(cleanHandle);   // not frame locked: the engine keeps no copy to bring back
+        CHECK(st.load(before));
+        std::atomic<int> reads{0};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const int n = ++reads;
+            if (n == 1 || n == 2 || n == 4)   // the header read fails twice, then the whole bank's once
+                return false;
+            return good(lsn, sectors, dst);
+        });
+        const uint32_t failingHandle = e.loadBank(700, 0, never);
+        st.save(failing, 1);
+        CHECK(cleanHandle != 0);
+        CHECK(failingHandle == cleanHandle);
+        CHECK(reads.load() == 5);   // both reads were tried again until they went through
+        CHECK(st.compare(clean, failing).equal);
+        e.setReader([](uint32_t, uint32_t, uint8_t *) { return false; });
+        e.unloadBank(failingHandle);
+        CHECK(e.loadBank(700, 0) == 0);   // a call that does not wait (a spectator's) gets 0 at once
+        e.setReader(nullptr);
+    }
+
+    // The game waits for a read only where a whole sector is inside a file that is there (wotm_snd.inc lsnReadable)
+    TEST(disc_whole_sector_in_a_file)
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "wotm_test_whole_sector";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const fs::path file = dir / "TWO.BIN";
+        std::ofstream(file, std::ios::binary) << std::string(2 * 2048 + 100, 'x');   // two sectors and a piece of a third
+        CHECK(wotm::disc::wholeSectorIn(file, 0));
+        CHECK(wotm::disc::wholeSectorIn(file, 2048));
+        CHECK(!wotm::disc::wholeSectorIn(file, 2 * 2048));   // the piece at the end is not a whole sector
+        CHECK(!wotm::disc::wholeSectorIn(file, 3 * 2048));
+        CHECK(!wotm::disc::wholeSectorIn(dir / "MISSING.BIN", 0));
+        CHECK(!wotm::disc::wholeSectorIn(fs::path(), 0));
+        fs::remove_all(dir);
     }
 
 #ifndef __EMSCRIPTEN__

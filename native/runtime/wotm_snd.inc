@@ -23,6 +23,7 @@
 #include "../wotm_web.h"   // wotmWebRangeDiscRead: a stream loader's read of the range disc
 #endif
 #define WOTM_HAVE_SND 1
+bool wotmGameStopping();   // wotm_overrides.cpp: the game is stopping, or its network match is over (rejected, desynced, lost)
 
 namespace wotm_snd_hooks
 {
@@ -87,6 +88,8 @@ inline bool discLocation(uint32_t lsn, std::filesystem::path &path, uint64_t &of
     for (const auto &f : snap.files)
         if (lsn >= f.baseLbn && lsn < f.baseLbn + f.sectors)
         {
+            if (f.hostPath.empty())   // a file the disc lists with no host copy: read from the ISO
+                break;
             path = f.hostPath;
             offset = uint64_t(lsn - f.baseLbn) * 2048;
             from = "discroot";
@@ -99,19 +102,28 @@ inline bool discLocation(uint32_t lsn, std::filesystem::path &path, uint64_t &of
     from = "ISO";
     return true;
 }
-// A read of this LSN can go through on this PC: it is in a mod's file, in a file of the extracted disc, or inside the ISO. A read of
-// any other LSN fails every time, on every PC
+// A read of this LSN can go through on this PC: it is in a mod's file that is there, or a whole sector of it is inside a file of the
+// extracted disc or inside the ISO. A read of any other LSN fails every time, on every PC
 inline bool lsnReadable(uint32_t lsn)
 {
     if (wotm::mods::Registry::isModLsn(lsn))
-        return wotm::mods::Registry::get().findLsn(lsn) != nullptr;
+    {
+        const auto *f = wotm::mods::Registry::get().findLsn(lsn);
+        std::error_code ec;
+        return f && std::filesystem::is_regular_file(f->host, ec);   // past the file's end a mod's read gives zeros
+    }
     std::filesystem::path path;
     uint64_t offset = 0;
     const char *from = "?";
-    if (!discLocation(lsn, path, offset, from))
-        return false;
-    std::error_code ec;
-    return std::strcmp(from, "ISO") != 0 || offset < std::filesystem::file_size(path, ec);
+    return discLocation(lsn, path, offset, from) && wotm::disc::wholeSectorIn(path, offset);
+}
+// The game's wait for a stream's header or a bank (Engine::readForGame): only for an LSN this PC can read, so a read that fails for
+// good (an LSN on no disc) fails at once, the same on every PC; and it ends when the game stops or its match is over
+inline Engine::GiveUp gameReadGiveUp(uint32_t lsn)
+{
+    if (!lsnReadable(lsn))
+        return nullptr;
+    return [] { return wotmGameStopping(); };
 }
 inline bool readLsnRaw(uint32_t lsn, uint32_t sectors, uint8_t *dst, const char *&from)
 {
@@ -189,7 +201,7 @@ void bankLoadByLoc(uint8_t *, R5900Context *ctx, PS2Runtime *)
     dropCryBank();
     preloadOwnBanks();
     g_lastBankLsn = arg(ctx, 0);
-    const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1));
+    const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1), gameReadGiveUp(arg(ctx, 0)));
     setReturnU32(ctx, h);
 }
 void bankLoadByLocCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
@@ -197,7 +209,7 @@ void bankLoadByLocCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     dropCryBank();
     preloadOwnBanks();
     g_lastBankLsn = arg(ctx, 0);
-    const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1));
+    const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1), gameReadGiveUp(arg(ctx, 0)));
     callGuest(rdram, ctx, rt, arg(ctx, 2), h, arg(ctx, 3));
 }
 void unloadBank(uint8_t *, R5900Context *ctx, PS2Runtime *) { SND_LOG("UnloadBank %#x\n", arg(ctx, 0)); Engine::get().unloadBank(arg(ctx, 0)); }
@@ -312,11 +324,10 @@ void setParamsCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 }
 
 // --- .VPK/.VAG streams: snd_PlayVAGStreamByLoc(lsn, lsn2, off1, off2, vol, pan, group, queue, [stack] flags) [, cb, user on stack]
-// A header that is on this disc is waited for (a read that failed only this time, a line down in the browser, is tried again; #642);
-// one that is not fails at once, the same on every PC
+// The header is waited for as gameReadGiveUp says (#642)
 inline uint32_t playStreamFromArgs(uint8_t *rdram, R5900Context *ctx)
 {
-    const uint32_t h = Engine::get().playStream(arg(ctx, 0), sarg(ctx, 4), sarg(ctx, 5), sarg(ctx, 6), lsnReadable(arg(ctx, 0)));
+    const uint32_t h = Engine::get().playStream(arg(ctx, 0), sarg(ctx, 4), sarg(ctx, 5), sarg(ctx, 6), gameReadGiveUp(arg(ctx, 0)));
     if (arg(ctx, 1) || arg(ctx, 2) || arg(ctx, 3) || arg(ctx, 7))
         std::fprintf(stderr, "[snd] PlayVAGStream with unhandled parameters: lsn2 %u off %u/%u queue %u\n", arg(ctx, 1), arg(ctx, 2),
                      arg(ctx, 3), arg(ctx, 7));
