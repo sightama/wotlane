@@ -22,13 +22,14 @@ struct Source {
     bool ok() const { return !path.empty(); }
 };
 
-// A whole 2048-byte sector at `offset` is inside the file at `path`; false when there is no such file or its size can't be had. On
-// the browser's range disc the size is the one the page mounted the file with (WOTM_DISC_SIZES, wotm_webfs.cpp): no request
-inline bool wholeSectorIn(const std::filesystem::path &path, uint64_t offset) {
-    if (path.empty()) return false;
+// `sectors` whole 2048-byte sectors from `offset` are inside the file at `path`; false when there is no such file or its size can't
+// be had. On the browser's range disc the size is the one the page mounted the file with (WOTM_DISC_SIZES, wotm_webfs.cpp): no request
+inline bool sectorsIn(const std::filesystem::path &path, uint64_t offset, uint32_t sectors) {
+    if (path.empty() || sectors == 0) return false;
     std::error_code ec;
     const uintmax_t size = std::filesystem::file_size(path, ec);
-    return !ec && size >= 2048 && offset <= size - 2048;
+    const uint64_t bytes = uint64_t(sectors) * 2048;
+    return !ec && size >= bytes && offset <= size - bytes;
 }
 
 inline int seek64(FILE *f, uint64_t off) {

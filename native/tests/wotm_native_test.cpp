@@ -2691,7 +2691,7 @@ namespace
         const std::vector<uint8_t> small = testStream();
         DiscLog log;
         const wotm::snd::Engine::Reader good = discReader({{870, &small}}, log);
-        const wotm::snd::Engine::GiveUp never = [] { return false; };
+        const wotm::snd::Engine::GameWait wait{[](uint32_t, uint32_t) { return true; }, [] { return false; }};
         auto frame = [&] {
             e.advanceFrame(1);
             std::vector<int16_t> buf(2 * 800);
@@ -2703,7 +2703,7 @@ namespace
         st.add(e.rollbackPiece());
         rb::Snapshot before, clean, failing;
         st.save(before, 0);
-        const uint32_t cleanHandle = e.playStream(870, 0x400, 0, 1, never);
+        const uint32_t cleanHandle = e.playStream(870, 0x400, 0, 1, &wait);
         frame();
         st.save(clean, 1);
         settleStreams(e, 2000);   // the clean stream's samples are in before its reader goes
@@ -2715,7 +2715,7 @@ namespace
                 return false;
             return good(lsn, sectors, dst);
         });
-        const uint32_t failingHandle = e.playStream(870, 0x400, 0, 1, never);
+        const uint32_t failingHandle = e.playStream(870, 0x400, 0, 1, &wait);
         frame();
         st.save(failing, 1);
         settleStreams(e, 2000);
@@ -2731,34 +2731,42 @@ namespace
     }
 
     // The game's wait for a read always ends: with the read, when the game stops (the window closes, its match is over), or when the
-    // reader is taken away; soon after, not at the end of the back-off
+    // reader is taken away; soon after, inside a long back-off, not at its end
     TEST(sound_engine_wait_for_a_read_that_never_goes_through_ends_when_the_game_stops)
     {
         auto &e = wotm::snd::Engine::get();
         using Clock = std::chrono::steady_clock;
-        auto waitEnds = [&](const std::function<void()> &stop, const wotm::snd::Engine::GiveUp &giveUp, bool bank) {
-            e.setReader([](uint32_t, uint32_t, uint8_t *) { return false; });
+        std::atomic<bool> stopping{false}, waiting{false};
+        const wotm::snd::Engine::GameWait wait{[](uint32_t, uint32_t) { return true; }, [&] { return stopping.load(); },
+                                               [&](bool on) { waiting = on; }};
+        auto waitEnds = [&](const std::function<void()> &stop, bool bank) {
+            std::atomic<int> reads{0};
+            e.setReader([&](uint32_t, uint32_t, uint8_t *) { return ++reads, false; });
             Clock::time_point stoppedAt{};
+            bool waitingBeforeStop = false;
             std::thread stopper([&] {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // past the first tries: the back-off is at its longest
+                while (reads.load() < 7)   // the seventh failed try starts a back-off of 700 ms
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                waitingBeforeStop = waiting.load();
                 stoppedAt = Clock::now();
                 stop();
             });
-            const uint32_t h = bank ? e.loadBank(700, 0, giveUp) : e.playStream(870, 0x400, 0, 1, giveUp);
+            const uint32_t h = bank ? e.loadBank(700, 0, &wait) : e.playStream(870, 0x400, 0, 1, &wait);
             const Clock::time_point returnedAt = Clock::now();
             stopper.join();
             CHECK(h == 0);
+            CHECK(reads.load() == 7);   // no try after the stop
+            CHECK(waitingBeforeStop && !waiting.load());   // the game was told it waits, and that the wait ended
             CHECK(returnedAt >= stoppedAt);
-            CHECK(returnedAt - stoppedAt < std::chrono::milliseconds(250));
+            CHECK(returnedAt - stoppedAt < std::chrono::milliseconds(250));   // 600 ms were left of the back-off
         };
-        std::atomic<bool> stopping{false};
-        const wotm::snd::Engine::GiveUp whenStopping = [&] { return stopping.load(); };
-        waitEnds([&] { stopping = true; }, whenStopping, false);
+        waitEnds([&] { stopping = true; }, false);
         stopping = false;
-        waitEnds([&] { stopping = true; }, whenStopping, true);
+        waitEnds([&] { stopping = true; }, true);
         stopping = false;
-        waitEnds([&] { e.setReader(nullptr); }, whenStopping, false);
-        waitEnds([&] { e.setReader(nullptr); }, whenStopping, true);
+        waitEnds([&] { e.setReader(nullptr); }, false);
+        waitEnds([&] { e.setReader(nullptr); }, true);
         e.setReader(nullptr);
     }
 
@@ -2774,13 +2782,13 @@ namespace
             std::memcpy(dst, disc.data(), size_t(sectors) * 2048);
             return true;
         };
-        const wotm::snd::Engine::GiveUp never = [] { return false; };
+        const wotm::snd::Engine::GameWait wait{[](uint32_t, uint32_t) { return true; }, [] { return false; }};
         e.setReader(good);
         rb::State st;
         st.add(e.rollbackPiece());
         rb::Snapshot before, clean, failing;
         st.save(before, 0);
-        const uint32_t cleanHandle = e.loadBank(700, 0, never);
+        const uint32_t cleanHandle = e.loadBank(700, 0, &wait);
         st.save(clean, 1);
         e.unloadBank(cleanHandle);   // not frame locked: the engine keeps no copy to bring back
         CHECK(st.load(before));
@@ -2791,7 +2799,7 @@ namespace
                 return false;
             return good(lsn, sectors, dst);
         });
-        const uint32_t failingHandle = e.loadBank(700, 0, never);
+        const uint32_t failingHandle = e.loadBank(700, 0, &wait);
         st.save(failing, 1);
         CHECK(cleanHandle != 0);
         CHECK(failingHandle == cleanHandle);
@@ -2803,21 +2811,70 @@ namespace
         e.setReader(nullptr);
     }
 
-    // The game waits for a read only where a whole sector is inside a file that is there (wotm_snd.inc lsnReadable)
-    TEST(disc_whole_sector_in_a_file)
+    // A bank that ends too early on this PC (its header says more than the file holds) or whose header is broken fails at once: the
+    // game waits only for the sectors a read asks for, and only where they are all there (wotm_snd.inc sectorsReadable)
+    TEST(sound_engine_bank_that_ends_too_early_or_is_broken_fails_at_once)
+    {
+        auto &e = wotm::snd::Engine::get();
+        auto put32 = [](std::vector<uint8_t> &b, size_t at, uint32_t v) { std::memcpy(b.data() + at, &v, 4); };
+        auto loads = [&](const std::vector<uint8_t> &disc) {
+            std::atomic<int> reads{0};
+            e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+                ++reads;
+                if (lsn != 700 || size_t(sectors) * 2048 > disc.size())
+                    return false;
+                std::memcpy(dst, disc.data(), size_t(sectors) * 2048);
+                return true;
+            });
+            const wotm::snd::Engine::GameWait wait{[&](uint32_t lsn, uint32_t sectors) { return lsn == 700 && size_t(sectors) * 2048 <= disc.size(); },
+                                                  [] { return false; }};
+            const auto t0 = std::chrono::steady_clock::now();
+            const uint32_t h = e.loadBank(700, 0, &wait);
+            CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50));   // no wait
+            CHECK(h == 0);
+            return reads.load();
+        };
+        std::vector<uint8_t> disc = testSoundBank();
+        disc.resize(2048);
+        CHECK(testSoundBank().size() <= 2048);
+        std::vector<uint8_t> cut = disc;
+        put32(cut, 12, 3 * 2048);   // the first part's size: past the one sector the file holds
+        CHECK(loads(cut) == 2);     // the header, then the whole bank once
+        std::vector<uint8_t> empty = disc;
+        uint32_t parts = 0;
+        std::memcpy(&parts, empty.data() + 4, 4);
+        for (uint32_t i = 0; i < parts; ++i)
+        {
+            put32(empty, 8 + 8 * i, 0);
+            put32(empty, 12 + 8 * i, 0);
+        }
+        CHECK(loads(empty) == 1);   // parts that end at 0: no second read
+        std::vector<uint8_t> huge = disc;
+        put32(huge, 8, 0xFFFFFFFFu);
+        put32(huge, 12, 0xFFFFFFFFu);
+        CHECK(loads(huge) == 1);    // a total past 32 bits: no second read
+        e.setReader(nullptr);
+    }
+
+    // The game waits for a read only where all the sectors it asks for are inside a file that is there (wotm_snd.inc sectorsReadable)
+    TEST(disc_sectors_in_a_file)
     {
         namespace fs = std::filesystem;
-        const fs::path dir = fs::temp_directory_path() / "wotm_test_whole_sector";
+        const fs::path dir = fs::temp_directory_path() / "wotm_test_sectors_in";
         fs::remove_all(dir);
         fs::create_directories(dir);
         const fs::path file = dir / "TWO.BIN";
         std::ofstream(file, std::ios::binary) << std::string(2 * 2048 + 100, 'x');   // two sectors and a piece of a third
-        CHECK(wotm::disc::wholeSectorIn(file, 0));
-        CHECK(wotm::disc::wholeSectorIn(file, 2048));
-        CHECK(!wotm::disc::wholeSectorIn(file, 2 * 2048));   // the piece at the end is not a whole sector
-        CHECK(!wotm::disc::wholeSectorIn(file, 3 * 2048));
-        CHECK(!wotm::disc::wholeSectorIn(dir / "MISSING.BIN", 0));
-        CHECK(!wotm::disc::wholeSectorIn(fs::path(), 0));
+        CHECK(wotm::disc::sectorsIn(file, 0, 1));
+        CHECK(wotm::disc::sectorsIn(file, 0, 2));
+        CHECK(wotm::disc::sectorsIn(file, 2048, 1));
+        CHECK(!wotm::disc::sectorsIn(file, 0, 3));          // the piece at the end is not a whole sector
+        CHECK(!wotm::disc::sectorsIn(file, 2048, 2));
+        CHECK(!wotm::disc::sectorsIn(file, 2 * 2048, 1));
+        CHECK(!wotm::disc::sectorsIn(file, 0, 0));
+        CHECK(!wotm::disc::sectorsIn(file, 0, 0xFFFFFFFFu));
+        CHECK(!wotm::disc::sectorsIn(dir / "MISSING.BIN", 0, 1));
+        CHECK(!wotm::disc::sectorsIn(fs::path(), 0, 1));
         fs::remove_all(dir);
     }
 
