@@ -78,6 +78,7 @@ namespace wotm_net
         uint64_t diagMaxTotalBytes = 64ull << 20;
         uint64_t diagMaxFileBytes = 2ull << 20;
         int diagEveryMs = 5000;                 // during a match, the server's view of each player is written this often (0: never)
+        std::function<void()> onDiagWrite;     // tests: runs inside each diag file write and counts as its time (a slow disk)
         int summaryMinSecs = 10;                // a match of two or more players that lasted this long gets lines in the day's summary file (the match's own file always has them)
         int kickBanMs = 60000;                  // a member the owner removed can't join that lobby again for this long
         // the global world: one server-owned lobby (code proto::kWorldCode) that exists from the start and never closes. It has no owner and
@@ -214,6 +215,20 @@ namespace wotm_net
         // both the frames moving and its own first frame
         bool serverClock = false;
         int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
+        // a world fight on the clock with one human seat and nobody watching (the server's copy is nobody) holds up nobody, so the clock
+        // waits for that member (Server::loneSeat): its first fight frame as its game's connection, while its page lives, up to loneLoadMs
+        // (below), then no frame is sealed before its proposal, so it never falls
+        // behind and the fight runs at its pace; a game that stops for good (nothing proposed for loneGoneMs) is taken out. A second
+        // human ends it: the frames keep the fight's pace from then, the formerly lone member is judged after its grace, the copy is
+        // asked for at once, and a member behind with no copy to stream it is taken out no sooner than copyChanceMs after the arrival
+        int loneGoneMs = 60000, copyChanceMs = 40000;
+        // the two waits of a world match's only human, each up to loneLoadMs from its own start (its phase's start, or the moment the member
+        // is alone again; a whole city's download on a slow line takes minutes): for its
+        // game's connection past joinTimeoutMs (a page still downloading the game), then for its first fight frame (the page loading the
+        // stage); both while the member's lobby link answers pings (silent for lobbySilenceMs, counted from the later of its last pong and
+        // the wait's start: a page that died without closing it). The world's time stands still meanwhile (no vote, no rotation). A second
+        // human ends either wait: the member still loading gets clockStartTimeoutMs from then (before the start, within loneLoadMs)
+        int loneLoadMs = 300000, lobbySilenceMs = 15000;
         // --private-clock: with serverClock, a private lobby's match runs on the clock too (its members all at proto::kWireClock), so one
         // friend's bad link lags only that friend; a member taken out for falling behind leaves its seat neutral (no bot takes it)
         bool privateClock = false;
@@ -509,6 +524,15 @@ namespace wotm_net
             std::map<uint32_t, std::vector<std::optional<SlotHash>>> hashes;
             Clock::time_point created{}, allJoined{}, lastPace{}, lastDiag{}, lastBehind{}, lastHoldback{};
             Clock::time_point startedAt{};   // when the match started (the frames began), for its summaries
+            // the last ping to a world match's only human while it loads (Server::lonePageSilent), when this wait began (the page's
+            // silence counts from then at the latest), and when a second human came to that world while its game connects
+            Clock::time_point lonePingAt{}, loneWaitSince{}, secondHumanAt{};
+            // the last poll that pushed the world's time back while its only human loads (Server::tickWorldRotation)
+            Clock::time_point loneWaitTick{};
+            // the wait for a world match's only human while it loads (Server::updateLoneWait, each poll): none applies, it is waited
+            // for (the world's time stands still, no vote, the clock holds), or it is over (its page went silent, or loneLoadMs passed)
+            enum class LoneWait : uint8_t { none, waited, over };
+            LoneWait loneWait = LoneWait::none;
             Holdback holdback;             // takes out a member who holds the started match back (away, or the one everyone waits on)
             PaceWatch paceWatch;           // who holds the match back right now, for a note on the pages (never changes the match)
             PaceWatch::Note held;          // what the pages were last told
@@ -610,6 +634,12 @@ namespace wotm_net
                 // when ({}: not yet)
                 uint32_t firstRan = 0;
                 std::vector<Clock::time_point> ranSince;
+                // the seat of the fight's one human while it is alone (Server::loneSeat; -1: not alone), since when its proposals have not
+                // moved past loneNext (ServerConfig::loneGoneMs), when the lone state last ended (a member still loading counts its start
+                // limit from then), and until when a member behind waits for the copy asked for at that end (ServerConfig::copyChanceMs)
+                int lone = -1;
+                uint32_t loneNext = 0;
+                Clock::time_point loneMovedAt{}, loneEndedAt{}, copyChanceUntil{};
 
                 // a seat's next holder starts with nothing of the previous one's: no proposals (so no ack of them), slack or delay; the
                 // seat stays the bot's until its takeover, which starts its grace (Server::onReady)
@@ -1086,8 +1116,33 @@ namespace wotm_net
         // the frames start once every member's game ran its first fight frame (its first two proposals came; or
         // ServerConfig::clockStartWaitMs after the start, without the late ones); then every frame past its deadline is sealed, a
         // member whose proposals trail the sealed frames by clockBehindMs is taken out (counted from its own first frame), and one
-        // whose game never ran its first frame is taken out clockStartTimeoutMs after the start
-        void tickClock(Match &m, const Lobby &l);
+        // whose game never ran its first frame is taken out clockStartTimeoutMs after the start. A world fight with one human waits for
+        // it instead (ServerConfig::loneLoadMs)
+        void tickClock(Match &m, Lobby &l);
+        // the seat of a world fight's one human, while no other human is seated in it, nobody watches it (the server's copy is nobody)
+        // and no member waits it out for the next fight (a 64 MB game during a big-map fight: a world standing still holds it
+        // back): -1 otherwise, and for a seat on the copy's stream (a thin player runs no game to wait for)
+        int loneSeat(const Match &m, const Lobby &l) const;
+        // whether a match still waiting for its games lets go of the ones not connected yet (ServerConfig::joinTimeoutMs, loneLoadMs)
+        bool joinTimedOut(Match &m, const Lobby &l, Clock::time_point now);
+        // whether the page of a world match's only human (in `seat`) died while it loads: its lobby link, pinged each second, answered
+        // nothing for lobbySilenceMs since the later of its last pong and this wait's start (Match::loneWaitSince); nullopt for a link
+        // without pings (a native game's TCP line says nothing of its life)
+        std::optional<bool> lonePageSilent(Match &m, const Lobby &l, int seat, Clock::time_point now);
+        // the lobby connection of the member in `seat` (by name, not a watcher's); null once it closed
+        const Conn *lobbyConn(const Match &m, const Lobby &l, int seat) const;
+        // Match::loneWait, each poll, for the one question every lone rule asks (joinTimedOut, tickClock, the vote and the rotation):
+        // is the world's only human, still loading, waited for? Before the start, while its game is not connected and nobody else is
+        // in the world, if its lobby link answers pings (a link without pings keeps joinTimeoutMs: no wait); after it, while its
+        // first fight frame has not run (loneSeat), on the clock. Waited for while its page lives (lonePageSilent; after the start a
+        // link without pings has its match connection as its sign of life) up to loneLoadMs from
+        // that wait's start (Match::loneWaitSince, which it sets)
+        void updateLoneWait(Match &m, const Lobby &l, Clock::time_point now);
+        // the seat of a match's only human seat while that seat's game has not connected yet (Slot::joined); -1 otherwise
+        int unconnectedLoneSeat(const Match &m) const;
+        // the humans in a world besides `name`: its other fighters (one waiting out a big-map fight included) and its watchers
+        size_t humansBesides(const Lobby &l, const std::string &name) const;
+        int humanSeats(const Match &m) const;   // the seats a connected human holds (a joiner's reserved one included)
         void sealFrame(Match &m);
         // a member's proposals (Input.own): kept for their frame's seal, each one's slack measured
         void onProposals(Match &m, int si, const proto::InputRun &own);
@@ -1156,6 +1211,7 @@ namespace wotm_net
         std::vector<Lobby> lobbies_;
         diag::Archive archive_;
         Clock::time_point lastPrune_{};
+        diag::PassTimer pass_;   // times each loop pass for the line that names a slow one
         VisitorCounter visitors_{[] {
             static std::random_device rd;   // made when the server is, so a failure shows at start and not at midnight
             return (static_cast<uint64_t>(rd()) << 32) | rd();

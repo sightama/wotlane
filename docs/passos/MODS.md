@@ -110,6 +110,9 @@ python tools/modkit.py revert my_mod MON/lizard0_t0004.png   # returns a work fo
   screen quads (bar portraits, font) scale the region by the ratio between the PNG and the original texture. Keep the
   original's aspect ratio (`check` warns).
 - It works in any folder of the mod (the file name is enough) and for every palette that uses the texture.
+- Such a PNG (outside `skins/`, `monsters/`, `stages/`, `levels/` and `props/`, which the game reads another way) never reaches the
+  simulation: it is left out of the mods digest and takes no fake disc sectors, so players with different texture mods can play online
+  together (`docs/ONLINE.md`).
 - Alpha: the PNG uses the same scale as the original texture, the way the export writes it. Most of the game's textures go from 0 to 0xFF
   (double the GS's opaque 0x80); in those the PNG's alpha is taken raw, 255 = 0xFF, and the log says "raw alpha, 255 = 0xFF". In the ones that
   stop at 0x80, 255 = 0x80 (the rest / 2). In practice: 255 is the opaque the game uses, and the export and `pack --inject` round-trip without losing anything.
@@ -408,6 +411,16 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   deleted object gives its slots back, so copies after it can take them. The log prints the table's use after the entries
   (`interactives: 348 of 1024 before the patch, 358 after (...)`) and, with props, the total that counts the destructible props too
   (`interactives: 926 of 1024 with the props (568 destructible props, one slot each)`).
+- Every pickup (car, tank, crate...) also takes one of the game's 1024 scene objects when the stage loads, the pool the monsters
+  (7.6 each), the HUD and what a fight makes (debris, thrown cars, weapons) share. The log counts them (`pickups: 115 before the
+  patch, 797 after (...)`). What each stock stage leaves free at a fight's first frame with 16 monsters, and the most a fight on it
+  takes after that, is measured in `native/wotm_scene_objects.hpp`; a stage's reserve is that peak rounded up to 50, never more than
+  the stock stage leaves free, so a stock stage never warns. At the fight's first frame the game checks what is left, and when a
+  fight would run short (less than the stage's reserve, or a monster with none: it is not drawn and nothing hits it, named first)
+  it logs one `[levels]` line naming the map, its monsters, what is left, what a fight on that stage takes and about how many
+  pickups to remove. It only warns: the fight goes on. `python tools/lvl.py patch` prints the same check as an `error:` line from
+  an estimate (the stock stage's room less each pickup added and 7.6 per monster past 16, for 30 monsters with `bigMap`, 16
+  without), which says how many monsters it counted for.
 - Objects that sit on a building (roof tanks, items on its sidewalk) are pickups of their own: move or delete them in the same patch.
 - Traffic and pedestrians follow their own paths, never the collision, so the patch cuts those paths around each collision box in its
   new place: a vehicle link whose lane crosses a box is removed both ways, and a pedestrian segment keeps its free parts. A box

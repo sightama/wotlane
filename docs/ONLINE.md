@@ -165,6 +165,9 @@ to the console) and starts once that many players are in; `--code <code> --name 
   refuses the join with "game configuration differs from the others: the mods (creations) differ", and the match does not start.
   A PC whose mods folder lacks the match's map or custom stage does not join at all: it shows "This match is on the map \"<id>\",
   which is not in your mods folder: you can't join it" (`[net] not joining:` in its log) and keeps no seat waiting.
+  PNG textures are the exception: a PNG named as a texture (`<file>_tNNNN.png`, `docs/passos/MODS.md`) outside `skins/`,
+  `monsters/`, `stages/`, `levels/` and `props/` only changes the picture, so it is not part of the mods digest. Players whose texture
+  mods differ meet in the same match, and each sees their own.
   In the browser the refused player's status line says their setup differs from the other players' (the first to join sets what
   the others are compared with), and the status line of each player already in names the first player who could not join for
   that reason (`web/log_status.js`).
@@ -498,7 +501,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   plays the big version only when every fighter seated in it can play that (a 128 MB game, and a 30 Hz device only on the copy's stream);
   otherwise it plays the city's stock version, with no `bigmap=1` for anyone and no `WOTM_BIGMAP` for the copy (`startMatch`,
   `Match::bigMap`). So no player is refused for a big map: one that comes while a fight runs on the big version joins the world without a seat
-  (its `WORLD` lines say `wait=bigmap`, and the page says it waits for the next fight), then joins the next one after the rotation; the rotation
+  (its `WORLD` lines say `wait=bigmap`, and the page says it waits for the next fight), then joins the next one after the rotation
+  (`node tools/browser_mp_test/bigmap_wait.mjs --mods <folder> --browser chromium|firefox` checks it in a browser); the rotation
   and the vote go to a big-map city like any other. A fight on the big version whose last fighter that can play it leaves rotates at once
   (a watcher's game does not keep it). The open-lobby list (`LIST`) adds `bigmap=1` to the world's `LOBBY` row while its city is a big map, for a client
   that said `ram=128` or more: only builds that know big maps say `ram=`, so the field needs no wire level, and the page warms its 128 MB
@@ -572,7 +576,17 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. A sound
      stream (the stage's music, a voice) travels as its place on the disc, never as its samples: the joiner's sound engine starts its
      own load of that place and plays the stream silent, in step with the fight, until its samples are in (they are only what the
-     fight sounds like; the room's hashes cover the game's RAM). A donor's own loads (how far they got, or a read that failed) never
+     fight sounds like; the room's hashes cover the game's RAM). A stream-first joiner holds the samples of its music (streams of 2 MiB
+     or more, `Engine::holdMusic`) from its start until, once promoted, it is level with the fight (3 sealed frames or fewer to run and
+     its round trip within max(1.5 x, + 30 ms) of the lowest it measured, both for 2 s: `wotm_net::MusicReleaseWatch`), 30 s after its
+     promotion at the latest, or until it stays on the stream or leaves, so that the copy's stream and then its catch-up have the line.
+     The music plays on silent meanwhile, its place in the game unchanged: a stream's voice reads no loop or end marks, so where it is,
+     when it ends and `snd_SoundIsStillPlaying` do not depend on its samples, and `snd_IsVAGStreamBuffered` always answers 1. Once
+     released the music loads paced: after each 1 MiB run that was a download the loader leaves the line as long again (other streams go
+     first meanwhile), and runs that come at once (cached) follow at once. It no longer waits for the stage on screen or the page
+     build's music delay: it already waited, and a page that stays on the stream never draws the stage. Held music that no sound plays any
+     more at the release (a round that ended meanwhile) is not read; it loads once a sound plays it again (the game, or a rollback into
+     that round). A later demotion does not hold it again. A donor's own loads (how far they got, or a read that failed) never
      change what it sends, and it does not wait for them. It
      travels packed with zstd (`wotm_net_statezip.hpp`, level 3, a quarter of its size or less): the donor's `MatchClient::sendSnapshot`
      packs it on the game's encoder thread, the receiver's network thread unpacks it a step at a time between its polls, never on the
@@ -751,12 +765,14 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   files, the only donor, the referee settling two members, the copy alone out, the score per holder, the configuration check, the
   spectate delay, a copy that falls behind, exits or never comes, the end with its fight) and `wotm_net_test child_process`. End to end:
   `sh tools/copy_selftest.sh` (native) and `node tools/browser_mp_test/server_copy.mjs` (browsers and a native member). On a live
-  site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full` (headless, muted
+  site: `node tools/browser_mp_test/stream_live.mjs --check join|demote|repair|repair-twice|bots-off|seats-full --url <site>` (headless, muted
   pages against the site's server and copy: a stream-first join, a slow member demoted and promoted back, a desync repaired, a second
   one taken out, a bots-off join restarting the fight, a fifth joiner refused; `--defaults` uses the site's switches, `--vm` reads
   the server's own logs back; `--shot <png>` with `join` saves the thin spectator's page once it has drawn 300 of the copy's frames,
-  to look at the monsters on the server's stream). Its `--url` defaults to the live site, whose public world it then plays in;
-  against any other server, `seats-full` needs `--lobby`. `dropin_live.mjs` checks the donor-state join.
+  to look at the monsters on the server's stream). `--url` is required: `https://playwotm.com/` plays in the live site's public
+  world, a local page names its server (`http://127.0.0.1:<port>/?server=ws://127.0.0.1:<ws port>`); without it, or with an
+  unknown option or a missing value, the run stops (exit 2) before any browser starts. Against any other server, `seats-full`
+  needs `--lobby`. `dropin_live.mjs --url <site>` checks the donor-state join, with the same rules for its options.
 
 ### The copy on another machine
 
@@ -870,6 +886,33 @@ their period). A member or watcher below level 16 keeps the match at 60, as befo
   first frame is taken out `clockStartTimeoutMs`, 20 s, after the start ("your game did not start the fight in time",
   `event=dropped reason=no_first_frame`). From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
+- **A world fight with one human** (`Server::loneSeat`: one seat a connected human holds, nobody watching, no member waiting out a
+  big-map fight; the server's copy is nobody) holds up nobody, so the clock waits for that member. Its first fight frame is waited for as its game's connection is (below):
+  while its page lives, up to `loneLoadMs`, 5 minutes, from the start or from the moment it is alone again (a phone on a slow line loads a whole city that long); a game
+  whose lobby link has no pings has its match connection as its sign of life. No frame is sealed before
+  the member's proposal for it: it never falls behind, the fight runs at its pace, and after a stall the frames go on at the fight's
+  pace from then (the deadlines move by the wait, so nothing comes in a burst). Nobody is taken out for being behind; a game that sends
+  nothing for `loneGoneMs`, 60 s (a hidden tab, a frozen page), is ("your game stopped", `event=dropped reason=lone_gone`). A second
+  human (a joiner's seat, a watcher, a 64 MB member waiting out a big-map fight: a world standing still holds its next fight back)
+  ends it: the frames keep the fight's pace from then, the formerly lone member gets its grace from
+  then and is judged as every member is, the copy VM is asked for at once (`copyWanted`), and a member behind with no copy to stream
+  it is taken out no sooner than `copyChanceMs`, 40 s, after the arrival (a wake takes 17 to 19 s). A member still loading then gets
+  `clockStartTimeoutMs` from the arrival. When the joiner leaves, the clock waits for the member again; both ways, as often as it
+  happens.
+  Before the start, the same member whose game has not connected yet (a first visit on a slow line downloads the game for minutes) is
+  waited for past `joinTimeoutMs` while its lobby link answers pings, up to `loneLoadMs`, 5 minutes (`Server::joinTimedOut`): the
+  server pings that link every second and lets the member go after `lobbySilenceMs`, 15 s, with no answer (`Server::lonePageSilent`, the
+  same check while the clock waits for its first fight frame) (the browser answers pings
+  by itself even while busy, so silence is a page that died without closing its link; the lobby pings nobody during a fight, so the
+  silence counts from the wait's beginning at the latest, as at a city change). A lobby link without pings (a native game's TCP line)
+  gets no such wait: it keeps `joinTimeoutMs`, and the world's time runs. The world's time stands still while its only human loads, before the start and until its game ran its
+  first fight frame, even when the frames moved for a second human who came and went meanwhile (one answer for all of these, each poll: `Server::updateLoneWait`): no vote
+  opens, no rotation comes, no frame is sealed ahead of it, and the fight then has its whole time. A second human ends that wait
+  too: the member still downloading gets `clockStartTimeoutMs` from the arrival, whenever it comes, within `loneLoadMs`. A member
+  whose lobby link closed is no lone member waited for: anyone else in the world (a fighter, a watcher) is a second human for it.
+  A second human who left leaves no countdown behind. Nothing wakes the copy VM meanwhile: nobody plays. A joiner
+  whose seat was reserved in a world fight that never started (its seats went at the join limit) stays in the world, which starts
+  the next fight for it.
 - **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its
   delay. At a frame's seal each seat gets: its proposal for that frame if it came in time; the proposals that came late (for frames
   already sealed) merged into this one (a button pressed in any is pressed, the mouse motion summed, the sticks of the newest); with
@@ -1240,9 +1283,12 @@ cause can be read afterwards without asking anyone to copy logs.
   stretch.
   With rollback on ("Rollback"): `rb_win` (the frames this PC runs past its newest confirmed input), `rb_n` and `rb_frames` (the
   window's rollbacks and frames redone), `rb_redo_ms` (a redone frame, with the state it keeps) and `rb_save_ms` (a state kept).
-  `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window over the network and from the
-  browser's disc cache (`web/diag.js` DiscWatch; Firefox's synchronous reads through the helper worker are not counted). A match
-  start whose first frames came late with a large `disc_net_mb` waited on its download.
+  `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window that the browser's disc cache
+  did not serve (the HTTP cache may have answered them) and that it served (`web/diag.js` DiscWatch, the game's worker threads'
+  synchronous reads included). A match start whose first frames came late with a large `disc_net_mb` waited on its download.
+  `disc_stored_mb` and `disc_refused_mb`: the megabytes the disc cache kept and left out in the window (the whole-game prefetch's
+  included); `disc_free_mb`: the room it saw under 90% of the quota at its last refusal for space (none after a failed put or a
+  worker's put of another file version).
 - **What the server adds.** Every 5 s of a started match, one line per player: `transport` (ws or enet), `hz`, `delay`, `rtt_ms`,
   `rtt_high_ms`, `rtt_level_ms` (the round trip the delay covers: what the ping stays at or under 4/5 of the last 8 s), `in_pkts`
   (input packets since the last line), `out_pkts` (the input packets the server sent the player since then), `in_gap_avg_ms` and `in_gap_max_ms` (how far apart the player's input packets arrived),
@@ -1257,6 +1303,11 @@ cause can be read afterwards without asking anyone to copy logs.
   while the folder is over `--diag-max-mb` (default 64); a file stops growing at 2 MB (a line says so), and players' reports only get
   three quarters of that, so the server's own lines always fit. Without `--diag-dir` (a server run on a PC to play with friends) no
   file is written.
+- **Slow loop passes.** The files are written on the server's loop, the thread that relays every match. A loop pass (everything after
+  its wait for a socket) that takes over 250 ms holds every match and lobby that long, and gets one journal line:
+  `[server] slow loop pass: <ms> ms; <part> <ms> ms, ...` with its three slowest parts (`tickMatches`, `serviceEnet`, ... as in
+  `Server::poll`). The diag file writes are timed on their own as `diag file writes` and taken out of the part that wrote them, so a
+  disk that blocks shows as itself. At most one line every 5 s; the next line says how many slow passes were left out since the one before.
 - **Privacy.** The lines hold the player's chosen name, the browser and device class above, and timings; no address, no user agent
   string, no language, and never chat text (the server's chat code is the only place that reads it, and it writes nothing). A DIAG line
   is checked by `native/net/wotm_net_diag.hpp`: keys are lower-case words, values are short tokens of letters, digits and `. _ : , / +

@@ -66,6 +66,8 @@ constexpr uint16_t kActAnimMonster = 0x1800;   // ACTANIM_PLAYER | ACTANIM_AI: t
 bool cbOp(uint32_t o) { return o <= 4 || o == 6 || o == 11 || o == 17 || o == 30 || o == 40 || o == 41; }
 constexpr uint32_t kPickupLo = 0x12C0, kPickupHi = 0x13EC, kExclLo = 0x7D0, kExclHi = 0x898, kKeepLo = 0x1A90, kKeepHi = 0x1B58;
 constexpr int64_t kInteractiveSpare = 32;   // Interactives::s_dbInteractive (kInteractives, unchecked): spare for monsters etc.
+// A guest pointer with its segment bits off, or 0 when `bytes` from it would not lie in RAM (never folded into RAM: csFree, csMonsters)
+uint32_t ramPointer(uint32_t p, uint32_t bytes, uint32_t ramMask) { p &= 0x1FFFFFFFu; return p <= ramMask + 1u - bytes ? p : 0u; }
 // Actions (ActionDispatch.cpp, lvl.py GLOBAL_ACTS/DOMINO_OFF): ANIM, RUNSCRIPT and GENERICEVENT act on a fixed part of the stage (a copy
 // drops them); DelayAction::doIt ignores type 6 (what a DOMINO whose target was deleted becomes)
 bool globalAct(uint32_t t) { return t == 2 || t == 12 || t == 14; }
@@ -379,6 +381,7 @@ struct Stage
     bool shallow = false;
     std::vector<uint32_t> wraps;           // the copies' GROUPs: child 0 is the original, the others its copies
     std::array<int64_t, 3> interBefore{};  // Interactives before the patch (load + 1, debris pickups, spare)
+    int64_t pickBefore = 0;                // pickups before the patch (pickups())
     int64_t interUsed = 0;
     uint32_t mgr = 0;                                    // the stage's ANIM_MGR root (animationSetGlobal reads its list after the hook)
     std::map<uint32_t, std::set<uint32_t>> id2Used;      // id1 -> id2 of the CHAR_INSTANCEs registered and cloned
@@ -1382,7 +1385,7 @@ struct Stage
     }
 
     // Interactives dbsTraverse registers below each node (once per descent path): at load and debris pickups at worst
-    struct Weight { int64_t load = 0, deb = 0; bool done = false; };
+    struct Weight { int64_t load = 0, deb = 0, pick = 0; bool done = false; };   // pick: pickups (one scene object each at load)
     std::vector<uint32_t> travKids(uint32_t n) const { return op(n) == ANIM_SCALE ? std::vector<uint32_t>{} : children(n); }
     struct Frame { uint32_t n; std::vector<uint32_t> ks; size_t i; uint32_t owner = 0; };   // owner: the nearest CHAR_INSTANCE above (spine)
     void weigh(uint32_t r, std::unordered_map<uint32_t, Weight> &memo) const
@@ -1406,10 +1409,11 @@ struct Stage
             }
             const uint32_t n = top.n, o = op(n);
             Weight w;
-            w.load = o == INTERACTIVE || (cbOp(o) && ident(n) >= kPickupLo && ident(n) < kPickupHi);
+            w.pick = cbOp(o) && ident(n) >= kPickupLo && ident(n) < kPickupHi;
+            w.load = o == INTERACTIVE || w.pick;
             w.deb = o == DESTRUCTIBLE ? debrisPickups(n) : 0;
             for (uint32_t c : top.ks)
-                if (const Weight &k = memo[c]; k.done) w.load += k.load, w.deb += k.deb;
+                if (const Weight &k = memo[c]; k.done) w.load += k.load, w.deb += k.deb, w.pick += k.pick;
             w.done = true;
             memo[n] = w;
             stack.pop_back();
@@ -1427,6 +1431,19 @@ struct Stage
                 load += memo[r].load, deb += memo[r].deb;
             }
         return {load, deb, kInteractiveSpare};
+    }
+    // The pickups the stage registers at load (LevelPickups::createPickup), each taking one of the game's scene objects (kCsPool)
+    int64_t pickups() const
+    {
+        std::unordered_map<uint32_t, Weight> memo;
+        int64_t pick = 0;
+        for (uint32_t r : roots)
+            if (op(r) != ANIM_MGR)
+            {
+                weigh(r, memo);
+                pick += memo[r].pick;
+            }
+        return pick;
     }
 
     // Below a SKEL_BONE (a skeleton: skin matrices by animMatrixPtr) the copy does not clone; a destructible in there is refused
@@ -2083,6 +2100,15 @@ struct Stage
                               (long long)(b[0] + b[1] + b[2]), (long long)b[0], (long long)b[1], (long long)b[2]));
             interUsed = b[0] + b[1] + b[2];   // the count by entry is an upper bound (a copy reached twice); the props start here
         }
+    }
+
+    // The patch's pickups line, logged once after every section (apply), so it counts whatever any of them added or removed
+    void logPickups(const json::Value &patch)
+    {
+        const json::Value *objs = patch.get("objects");
+        if (objs && objs->type == json::Value::Arr && !objs->arr.empty())
+            log.push_back(fmt("pickups: %lld before the patch, %lld after (each takes one of the game's %d scene objects at load)",
+                              (long long)pickBefore, (long long)pickups(), kCsPool));
     }
 
     // The disc's rules over the whole grid (lvl.py check_collision): each box by the rule, each path in its box's cells
@@ -3349,6 +3375,7 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     st.shallow = opt.shallow;
     st.interBefore = st.interactives();
     st.interUsed = st.interBefore[0] + st.interBefore[1] + st.interBefore[2];
+    st.pickBefore = st.pickups();
     try
     {
         st.apply(patch);
@@ -3379,12 +3406,14 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     if (patch.get("peds") || opt.pedReport)
         for (std::string &l : pedReport(st, ram, opt.nets, pedsMade))
             st.log.push_back(std::move(l));
+    st.logPickups(patch);
     r.after = st.check();
     r.stats = st.stats;
     r.log = std::move(st.log);
     r.pathLines = std::move(st.pathLines);
     r.wraps = st.wraps;
     r.hpNodes = st.hpNodes;
+    r.pickupsAdded = st.pickups() - st.pickBefore;
     r.arenaTop = st.arenaTop;
     // the rest of the top's 4 KB page: the rollback snapshot and the state hash take the arena by whole pages
     if (const uint32_t page = (r.arenaTop + 0xFFFu) & ~0xFFFu; r.arenaTop > st.ar.base && page > r.arenaTop)
@@ -3441,5 +3470,73 @@ bool stageInfo(const json::Value &patch, StageInfo &out, std::vector<std::string
             why.push_back("\"fogMaxVal\" is a whole number from 1 to 255");
     }
     return true;
+}
+
+int csFree(const uint8_t *ram, uint32_t ramMask, uint32_t head)
+{
+    auto node = [&](uint32_t p) { return ramPointer(p, 8u, ramMask); };   // cs@0 and next@4
+    auto rd = [&](uint32_t a) { uint32_t v; std::memcpy(&v, ram + a, 4); return v; };
+    const uint32_t h = node(head);
+    int n = 0;
+    for (uint32_t p = h ? node(rd(h + 4u)) : 0u; p && p != h && n < kCsPool; p = node(rd(p + 4u)))
+    {
+        if (!rd(p))   // a cs of 0: the head's
+            break;
+        ++n;
+    }
+    return n;
+}
+
+FightMonsters csMonsters(const uint8_t *ram, uint32_t ramMask, const std::vector<uint32_t> &entries)
+{
+    FightMonsters f;
+    for (const uint32_t e : entries)
+        if (const uint32_t m = ramPointer(e, 0x10u, ramMask))   // Monster::m_cs at +0xC
+        {
+            uint32_t cs;
+            std::memcpy(&cs, ram + m + 0xCu, 4);
+            ++f.monsters;
+            f.without += cs == 0;
+        }
+    return f;
+}
+
+const StageScene *stageScene(const std::string &stage)
+{
+    for (const StageScene &s : kStageScene)
+        if (stage == s.stage)
+            return &s;
+    return nullptr;
+}
+
+int csFightReserve(const StageScene &s)
+{
+    return std::min((s.peak + 49) / 50 * 50, s.free);
+}
+
+std::string csRoomWarning(const std::string &stage, const std::string &mod, int free, int monsters, int without, int64_t pickupsAdded)
+{
+    const StageScene *scene = stageScene(stage);
+    const int reserve = scene ? csFightReserve(*scene) : 0;
+    if ((!scene || free >= reserve) && without == 0)   // an unmeasured stage: only monsters with none are named
+        return {};
+    const int need = reserve - std::min(free, reserve) + int(std::ceil(kCsPerMonster * without - 1e-6));   // tools/lvl.py rounds the same
+    const std::string pool = "the game's " + std::to_string(kCsPool) + " scene objects";
+    const std::string fight = "a fight on " + stage + " takes up to " + std::to_string(reserve) + " for debris, thrown cars, weapons and pickups";
+    std::string text = stage + " (" + mod + "): ";
+    if (without > 0)
+    {
+        text += std::to_string(without) + " of its " + std::to_string(monsters) + " monsters got none of " + pool +
+                (without == 1 ? ", so it is not drawn and nothing hits it." : ", so they are not drawn and nothing hits them.");
+        if (scene)
+            text += " " + std::to_string(std::max(free, 0)) + " are left for the fight, and " + fight + ".";
+    }
+    else
+        text += "with its " + std::to_string(monsters) + " monsters this map leaves " + (free > 0 ? std::to_string(free) : "none") + " of " + pool +
+                " for the fight, and " + fight + ".";
+    if (pickupsAdded > 0)
+        return text + " The patch adds " + std::to_string(pickupsAdded) + " pickups (cars, tanks, crates...), one scene object each: remove about " +
+               std::to_string(need) + " of them.";
+    return text + " The patch adds no pickup: remove about " + std::to_string(need) + " objects that move or break.";
 }
 }

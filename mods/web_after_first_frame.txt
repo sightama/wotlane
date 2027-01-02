@@ -1,0 +1,5 @@
+# Built-in mod files an online match in the browser may start without: the page fetches them after the fight's first frame, for the
+# next start (tools/web_mods.py marks them in the dist's manifest, web/builtin_mods.js). Each must be a file the mods digest leaves
+# out (native/tests/wotm_native_test.cpp mod_files_after_first_frame_stay_out_of_the_digest); every other file comes before the match.
+recompiled_logo/SHELL/shell_t0140.png
+recompiled_logo/SHELL/shell_t0141.png

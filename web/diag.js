@@ -112,26 +112,35 @@ export class FrameWatch {
 }
 
 // The disc bytes the game and the boot's and the lobby's prefetches got (the whole-game prefetch's are {prefetch}, left out): each chunk
-// that came over the network is a number on the 'wotlane-disc' channel
-// (data_retry.js, disc_chunks.js), each read the disc cache served is {hit: bytes} (disc_cache.js). `channel`: that BroadcastChannel, or
-// null (no source)
+// the disc cache did not serve is a number on the 'wotlane-disc' channel, whether it crossed the network or the browser's HTTP cache
+// answered it (data_retry.js, disc_chunks.js); each read the disc cache served is {hit: bytes} (disc_cache.js). The disc cache also posts
+// each chunk it kept, {stored: bytes}, and the bytes it left out, {refused: bytes, free}, with `free` the room it saw when the quota was
+// the reason (the last one is kept). `channel`: that BroadcastChannel, or null (no source)
 export class DiscWatch {
   constructor(channel) {
     this.channel = channel;
-    this.net = 0;
-    this.hit = 0;
+    this.reset();
     if (channel) channel.onmessage = (e) => {
-      if (typeof e.data === 'number') this.net += e.data;
-      else if (typeof e.data?.hit === 'number') this.hit += e.data.hit;
+      const d = e.data;
+      if (typeof d === 'number') this.net += d;
+      else if (typeof d?.hit === 'number') this.hit += d.hit;
+      else if (typeof d?.stored === 'number') this.stored += d.stored;
+      else if (typeof d?.refused === 'number') {
+        this.refused += d.refused;
+        if (typeof d.free === 'number') this.free = d.free;
+      }
     };
+  }
+
+  reset() {
+    Object.assign(this, { net: 0, hit: 0, stored: 0, refused: 0, free: undefined });
   }
 
   take() {
     if (!this.channel) return null;
-    const out = { net: this.net, hit: this.hit };
-    this.net = 0;
-    this.hit = 0;
-    return out;
+    const { net, hit, stored, refused, free } = this;
+    this.reset();
+    return { net, hit, stored, refused, free };
   }
 }
 
@@ -446,6 +455,9 @@ export function windowFields(prev, cur) {
     ['rb_save_ms', saves > 0 ? fix(since('saveMs') / saves) : undefined],
     ['disc_net_mb', cur.disc?.net > 0 ? fix(cur.disc.net / MIB) : undefined],
     ['disc_hit_mb', cur.disc?.hit > 0 ? fix(cur.disc.hit / MIB) : undefined],
+    ['disc_stored_mb', cur.disc?.stored > 0 ? fix(cur.disc.stored / MIB) : undefined],
+    ['disc_refused_mb', cur.disc?.refused > 0 ? fix(cur.disc.refused / MIB) : undefined],
+    ['disc_free_mb', typeof cur.disc?.free === 'number' ? fix(cur.disc.free / MIB) : undefined],
   ]);
 }
 

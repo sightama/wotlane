@@ -279,6 +279,7 @@ def run_lvl(disc, name, patch, mod_dir=None, big=False):
         lp.log.extend(lvl.cut_nets(lp.footprints, nets))
     if patch.get("peds"):
         lp.log.extend(lp.ped_report(nets))
+    lp.log_pickups(patch)   # the hook logs it after every section
     d = bytes(lp.img.d)
     image = d[:len(before)]
     arena = d[arena_at - lvl.B:]

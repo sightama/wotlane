@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { cachingFetch, evictOld, prefetch, cachedChunks, syncReadHelper, syncReadClient, syncDiscXHR } = createRequire(import.meta.url)('./disc_cache.js');
+const { cachingFetch, evictOld, prefetch, cachedChunks, syncReadHelper, syncReadClient, syncDiscXHR, givePorts, helperPorts, takePort } = createRequire(import.meta.url)('./disc_cache.js');
 
 const CHUNK = 8;   // bytes per chunk in these tests
 const SIZE = 20;   // the fake file: bytes 0..19 (chunks 0, 1 and a short 2)
@@ -119,6 +119,33 @@ test('no Cache API, a full quota or a failing put: the bytes still come from the
   }
 });
 
+// what the diag reports (web/diag.js DiscWatch): bytes stored, bytes refused, and the room left when the quota was the reason
+test('onStored hears each chunk kept; onRefused hears what a full quota or a failing put left out, with the room left', async () => {
+  const heard = (extra) => {
+    const out = { stored: [], refused: [] };
+    const f = make(fakeNetwork(), fakeCaches(), { onStored: (n) => out.stored.push(n), onRefused: (n, free) => out.refused.push([n, free]), ...extra });
+    return { f, out };
+  };
+  const plenty = heard({});
+  await plenty.f('data/game.iso', { method: 'HEAD' });
+  await plenty.f('data/game.iso', range(0, 19));
+  await plenty.f('data/game.iso', range(0, 19));   // from the cache: nothing stored again
+  assert.deepEqual(plenty.out, { stored: [8, 8, 4], refused: [] });
+
+  const full = heard({ estimate: async () => ({ usage: 85, quota: 100 }) });
+  await full.f('data/game.iso', { method: 'HEAD' });
+  await full.f('data/game.iso', range(0, 15));
+  assert.deepEqual(full.out.stored, []);
+  assert.equal(full.out.refused.length, 1);
+  assert.equal(full.out.refused[0][0], 16);
+  assert.ok(Math.abs(full.out.refused[0][1] - 5) < 1e-9, 'free: 90% of the quota less the usage');
+
+  const failing = heard({ caches: fakeCaches({ putFails: true }) });
+  await failing.f('data/game.iso', { method: 'HEAD' });
+  await failing.f('data/game.iso', range(0, 15));
+  assert.deepEqual(failing.out, { stored: [], refused: [[16, undefined]] });
+});
+
 test('requests that are not disc ranges pass through untouched', async () => {
   const net = fakeNetwork();
   const f = make(net, fakeCaches());
@@ -159,6 +186,12 @@ test('prefetch asks for the listed chunks in runs of neighbours, a few requests 
   const net = fakeNetwork();
   await prefetch(net, 'data/game.iso', [0, 1, 4, 5, 6, 9], { chunkBytes: CHUNK, maxRun: 2, concurrency: 2 });
   assert.deepEqual(net.gets().map((c) => c.range).sort(), ['bytes=0-15', 'bytes=32-47', 'bytes=48-55', 'bytes=72-79'].sort());
+});
+
+test('prefetch asks for the chunks in the order given, joining only neighbours that follow each other in it', async () => {
+  const net = fakeNetwork();
+  await prefetch(net, 'data/game.iso', [5, 6, 1, 3, 2], { chunkBytes: CHUNK, maxRun: 2, concurrency: 1 });
+  assert.deepEqual(net.gets().map((c) => c.range), ['bytes=40-55', 'bytes=8-15', 'bytes=24-31', 'bytes=16-23']);
 });
 
 test('prefetch asks for nothing more once stop() says so', async () => {
@@ -436,4 +469,103 @@ test('bytes a worker fetched of another version than the helper\'s are not kept'
   assert.equal(await get(serve, 0, 16), null);
   await serve({ op: 'put', url, start: 0, bytes: FILE.slice(0, 16), etag: '"v1"' });
   assert.deepEqual(await get(serve, 0, 16), [...FILE.slice(0, 16)]);
+});
+
+test('the helper reports the bytes it kept, and a put of another version as refused', async () => {
+  const stored = [], refused = [];
+  const serve = syncReadHelper(fakeNetwork('"v1"'), { ...helperOpts(fakeCaches()), onStored: (n) => stored.push(n), onRefused: (n, free) => refused.push([n, free]) });
+  const url = 'http://x/data/game.iso';
+  await serve({ op: 'put', url, start: 0, bytes: FILE.slice(0, 16), etag: '"v2"' });
+  await serve({ op: 'put', url, start: 0, bytes: FILE.slice(0, 16), etag: '"v1"' });
+  assert.deepEqual(refused, [[16, undefined]]);
+  assert.deepEqual(stored, [8, 8]);
+});
+
+// the page's Worker for givePorts: records what it was made with and every message posted to it
+class FakeWorker {
+  constructor(url, opts) {
+    if (url === 'bad') throw new TypeError('bad worker script');
+    this.url = url;
+    this.opts = opts;
+    this.posted = [];
+  }
+  postMessage(m, transfer) { this.posted.push({ m, transfer }); }
+  terminate() { this.ended = true; }
+}
+class FakeChannel {
+  constructor() { this.port1 = { name: 'port1' }; this.port2 = { name: 'port2' }; }
+}
+const fakeHelper = () => ({ posted: [], postMessage(m, transfer) { this.posted.push({ m, transfer }); } });
+
+test('givePorts hands each game worker one port to the helper before anything else is posted to it, and leaves other workers alone', () => {
+  const helper = fakeHelper();
+  const W = givePorts(FakeWorker, helper, FakeChannel);
+  const game = new W('wotm.js', { name: 'em-pthread', workerData: 'em-pthread' });
+  assert.ok(game instanceof FakeWorker);
+  assert.ok(game instanceof W);
+  assert.equal(Object.getPrototypeOf(game), FakeWorker.prototype);
+  assert.deepEqual([game.url, game.opts], ['wotm.js', { name: 'em-pthread', workerData: 'em-pthread' }]);
+  assert.equal(game.posted.length, 1);
+  assert.equal(game.posted[0].m.wotmDiscPort.name, 'port2');
+  assert.deepEqual(game.posted[0].transfer, [game.posted[0].m.wotmDiscPort]);
+  assert.equal(helper.posted.length, 1);
+  assert.equal(helper.posted[0].m.port.name, 'port1');
+  assert.deepEqual(helper.posted[0].transfer, [helper.posted[0].m.port]);
+  const other = new W('other.js', { name: 'something' });
+  const bare = new W('plain.js');
+  assert.deepEqual([other.posted, bare.posted, helper.posted.length], [[], [], 1]);
+  assert.throws(() => new W('bad', { name: 'em-pthread' }), TypeError);
+  assert.equal(helper.posted.length, 1, 'a worker that failed to start gets no port');
+  assert.equal(W.prototype, FakeWorker.prototype);
+});
+
+test('givePorts tells the helper to drop a game worker\'s port when the worker is terminated', () => {
+  const helper = fakeHelper();
+  const W = givePorts(FakeWorker, helper, FakeChannel);
+  const a = new W('wotm.js', { name: 'em-pthread' });
+  new W('wotm.js', { name: 'em-pthread' });
+  a.terminate();
+  assert.equal(a.ended, true);
+  const [first, second, drop] = helper.posted.map((p) => p.m);
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(drop, { drop: first.id });
+  assert.equal(helper.posted.length, 3);
+});
+
+test('helperPorts serves each port it is given and closes and forgets one it is told to drop', async () => {
+  const served = [];
+  const onmessage = helperPorts((m) => { served.push(m); return Promise.resolve(); });
+  const port = { closed: false, close() { this.closed = true; } };
+  onmessage({ data: { port, id: 7 } });
+  assert.equal(onmessage.ports.size, 1);
+  await port.onmessage({ data: { op: 'ping' } });
+  assert.deepEqual(served, [{ op: 'ping' }]);
+  onmessage({ data: { drop: 7 } });
+  assert.equal(port.closed, true);
+  assert.equal(port.onmessage, null);
+  onmessage({ data: { drop: 7 } });   // twice, or for a worker it never had: nothing happens
+  onmessage({ data: 'other' });
+  assert.equal(onmessage.ports.size, 0);
+});
+
+test('takePort takes the port message before the worker\'s own onmessage sees it, and passes every other message on', () => {
+  const scope = new EventTarget();
+  const port = takePort(scope);
+  const seen = [];
+  scope.onmessage = null;
+  scope.addEventListener('message', (e) => seen.push(e.data));   // Emscripten's handler, added after
+  const p = { name: 'port2' };
+  scope.dispatchEvent(new MessageEvent('message', { data: { wotmDiscPort: p } }));
+  scope.dispatchEvent(new MessageEvent('message', { data: { cmd: 1 } }));
+  assert.equal(port(), p);
+  assert.deepEqual(seen, [{ cmd: 1 }]);
+});
+
+test('the client with no port to the helper misses at once: no ping, no wait', () => {
+  const posted = [];
+  let t = 0;
+  const client = syncReadClient((m) => posted.push(m.op), { ready: () => false, now: () => (t += 1) });
+  assert.equal(client.ask('http://x/data/game.iso', 0, 8), null);
+  client.remember('http://x/data/game.iso', 0, new Uint8Array(8));
+  assert.deepEqual(posted, []);
 });

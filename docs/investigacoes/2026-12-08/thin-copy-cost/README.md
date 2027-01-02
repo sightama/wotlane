@@ -80,3 +80,24 @@ every seat followed the game thread goes from about 27 ms a frame online to abou
 about 2.6 ms a frame on another core (or the other thread of the same core on a 2-vCPU shape, which is slower: section 9 of the
 server-sim README measured two copies on one core's two threads at 1.45 to 1.57 times each).
 
+
+## Sharing record()'s work between a frame's seats (measured 2026-12-29, dropped)
+
+The idea: what `record()` writes the same for every followed seat (palettes, particle RAM ranges) is encoded once a frame and copied to
+each seat. A bench (`WOTM_THIN_RECORDBENCH=5`, commit 827e100a on the local branch sightama/thin-record-shared, not pushed) timed
+`record()` alone in thread CPU time on recorded frames of a 30-seat offline fight on the dense CENTRAL (128 MB build, `WOTM_PAST16=1`,
+every seat followed), 5 repetitions a sample, part by part, and counted each part's bytes that are the same as an earlier seat's.
+
+| Seats | Savings on (area of interest 1500, quantized palettes): ms a seat, median (reps) | Savings off |
+|---|---|---|
+| 1 | 0.318 (0.242 to 0.393) | 0.267 (0.253 to 0.340) |
+| 8 | 0.232 (0.199 to 0.266) | 0.236 (0.232 to 0.279) |
+| 16 | 0.198 (0.189 to 0.227) | 0.232 (0.211 to 0.262) |
+| 30 | 0.229 (0.220 to 0.251) | 0.210 (0.197 to 0.262) |
+
+A seat costs about 0.2 to 0.23 ms, not the 0.4 ms estimated before. At 30 seats the part the same as an earlier seat's is 0.173 ms a seat
+with the savings on (palettes 0.132 ms, 90% of their bytes the same; items 0.047 ms, 60%; particles 0.029 ms, 90%) and 0.159 ms with them
+off: under the 0.2 ms a seat that would pay for the change. The cache keyed palettes by object, and no palette was ever the same object
+as an earlier seat's (0%: each chase seat's snapshot has its own palette objects), so only the particle ranges were shared: 0.229 to
+0.222 ms a seat with the savings on, 0.210 to 0.185 off. Every seat's bytes stayed identical to the unshared recording. Keying palettes
+by content would need a hash of each one, about the cost of encoding it. Dropped.

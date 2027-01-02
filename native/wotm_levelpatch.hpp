@@ -2,6 +2,7 @@
 // ABOUTME: image in guest RAM (objects, props, peds, grid, walls, clear, net cuts), as tools/lvl.py patch does.
 #pragma once
 #include "wotm_json.hpp"
+#include "wotm_scene_objects.hpp"
 
 #include <array>
 #include <cstdint>
@@ -36,6 +37,32 @@ constexpr Arena arenaFor(bool bigMap, uint32_t ramSize)
 {
     return bigMap && ramSize >= kBigArenaEnd ? Arena{kBigArena, kBigArenaEnd} : Arena{kArena, kArenaEnd};
 }
+
+// The game's scene objects (CsPool::m_csPool): 1024 _cs shared by the stage's pickups, the monsters, the HUD, and what a fight
+// makes (debris, thrown cars, weapons, power-ups). An empty pool hands out none: a monster then is not drawn and nothing hits it.
+// What each stock stage leaves free and uses in a fight is measured in wotm_scene_objects.hpp. tools/lvl.py reads that table and
+// has the same numbers (CS_POOL, CS_PER_MONSTER) and the same warning (cs_room_warning).
+constexpr int kCsPool = 1024;
+constexpr double kCsPerMonster = 7.6;   // measured: 16 monsters on CENTRAL leave 61 fewer free than 8 (689 against 750)
+// The free scene objects: CsPool::m_inactiveList at `head` (CsNode: cs@0, next@4) walked from the head's next to the head, whose
+// cs is 0. Reads `ram` (ramMask + 1 bytes) only: a pointer is taken with its segment bits off, and one whose node would not fit in
+// RAM ends the count; a loop that never comes back stops it at kCsPool.
+int csFree(const uint8_t *ram, uint32_t ramMask, uint32_t head);
+// The fight's monsters at its first frame: the entries of TheGame's monster table that hold one (0 is an empty seat; the runtime's
+// other readers of the table skip 0 too), and of those the ones whose Monster::m_cs is 0. A pointer whose monster would not fit in
+// RAM is none.
+struct FightMonsters
+{
+    int monsters = 0, without = 0;
+};
+FightMonsters csMonsters(const uint8_t *ram, uint32_t ramMask, const std::vector<uint32_t> &entries);
+// The stage's row of kStageScene, or nullptr for a stage that was not measured (a custom one)
+const StageScene *stageScene(const std::string &stage);
+// What a fight on the stage needs free at its first frame: its peak rounded up to 50, never more than the stock stage leaves free
+int csFightReserve(const StageScene &s);
+// The warning for a map that leaves a fight too few scene objects, or "" while `free` (left at the fight's first frame) keeps the
+// stage's csFightReserve and every monster got one. `without`: monsters that got none; `pickupsAdded`: Result::pickupsAdded.
+std::string csRoomWarning(const std::string &stage, const std::string &mod, int free, int monsters, int without, int64_t pickupsAdded);
 
 // The traffic and pedestrian path nets (PathNet::fodder and ::ped) in guest RAM, which the patch cuts around each moved, turned or
 // copied collision box; 0 = no net
@@ -85,6 +112,7 @@ struct Result
     std::string before, after;              // the collision check of the whole grid before and after the patch
     std::vector<uint32_t> wraps;            // the GROUPs the copies made: child 0 is the original, the others its copies
     std::vector<uint32_t> hpNodes;          // the DESTRUCTIBLEs "hp" set
+    int64_t pickupsAdded = 0;               // pickups after the patch less before (each one scene object at load, kCsPool)
     std::vector<OwnTex> ownTex;             // own textures placed by "props" (for wotmPropTexture)
     uint32_t arena = kArena;                // the arena this load used (arenaFor)
     uint32_t arenaTop = kArena;             // the arena's first free byte

@@ -4,7 +4,7 @@ import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable, helloRam, bigMapWording, phoneOwnGameOnBigMap } from './lobby.js';
 import { ServerPath, openLobby, openMatchSocket } from './server_path.js';
-import { bindWorldBots, bindWorldStartNow, worldOnBigMap, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, updateNote, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { bindWorldBots, bindWorldStartNow, worldOnBigMap, cityName, fellBehind, seatLetGo, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, updateNote, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -219,11 +219,12 @@ window.wotmCityName = cityName;
 window.wotmWorldRotated = (next, joiner = null) => leaveForNextCity({ rotating: true, next, stage: null, joiner });
 
 // the server took this member out of a world fight for falling behind its clock, or the drop-in could not catch up: the page rejoins the
-// running fight once a minute (it reloads, and the reloaded page joins by itself as after a rotation). The status line, or null when the
-// match stopped for another reason
+// running fight once a minute (it reloads, and the reloaded page joins by itself as after a rotation); or it let the seat go while the game
+// still loaded (seatLetGo): the page joins again the same way, a few times. The status line, or null when the match stopped for another
+// reason
 window.wotmWorldFellBehind = (text) => {
   if (!inWorld) return null;
-  const r = fellBehind(tabStorage(), text, Date.now());
+  const r = fellBehind(tabStorage(), text, Date.now()) ?? seatLetGo(tabStorage(), text, Date.now());
   if (r?.rejoin && !leavingForNextCity) {
     leavingForNextCity = true;
     storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster, watch: spectating }, Date.now());

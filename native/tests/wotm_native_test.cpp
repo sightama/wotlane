@@ -15,6 +15,7 @@
 #include "wotm_personalpause.hpp"
 #include "wotm_pauseview.hpp"
 #include "wotm_mods.hpp"
+#include "wotm_texindex.hpp"
 #include "wotm_custommoves.hpp"
 #include "wotm_firecolor.hpp"
 #include "wotm_mecha.hpp"
@@ -25,6 +26,7 @@
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "keyboard_layout4_cases.h"
+#include "web_after_first_frame.h"
 #include "wotm_hudedge.hpp"
 #include "wotm_chasecam.hpp"
 #include "wotm_orbitturn.hpp"
@@ -1680,6 +1682,9 @@ namespace
 
     constexpr uint32_t kDropInRam = PagedRam::kPages * rb::kPageBytes;   // the paged memory a joiner's restore may write
 
+    // the first-frame hash a joiner checks a state against: its own first frame's (wotm::dropin::Baseline::firstFrameHash)
+    uint64_t firstHash(const rb::State &st, const rb::Snapshot &firstFrame) { return wotm::dropin::baselineOf(st, firstFrame).firstFrameHash; }
+
     // One PC's state: paged RAM, a fixed piece, a piece whose size changes and a stream's samples (a blob). Two PCs that booted the same
     // fight start equal: a joiner's baseline (its own fight's first frame) is the donor's
     struct DropInPc
@@ -1729,7 +1734,7 @@ namespace
         const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, data.data(), data.size(), got, why));
         CHECK(why.empty() && got.frame == 900u);
         CHECK(!p.joiner.sameAs(p.donor));
         CHECK(p.joiner.st.load(got));
@@ -1775,7 +1780,7 @@ namespace
         CHECK(fromA.size() < 600u);   // the stream is held: its hash travels, not its 5000 bytes
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, fromA.data(), fromA.size(), got, why));
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, fromA.data(), fromA.size(), got, why));
         CHECK(joiner.st.load(got) && joiner.sameAs(a));
     }
 
@@ -1797,7 +1802,7 @@ namespace
         CHECK(data.size() < 600u);   // the stream is held: it does not travel
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, data.data(), data.size(), got, why));
         CHECK(why.empty() && joiner.st.load(got));
         CHECK(joiner.stream.get() == joinerBytes.get());   // its own buffer, still loading
         std::fill(joinerBytes->begin(), joinerBytes->end(), 9);   // the loader finishes
@@ -1840,7 +1845,7 @@ namespace
             joiner.a = joiner.b = joiner.c = {};
             rb::Snapshot got;
             std::string why;
-            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && joiner.st.load(got));
             CHECK(sent.back().size() < 600u);   // no samples travel
             CHECK(joiner.a && joiner.b && joiner.c && (*joiner.a)[0] == 9 && (*joiner.b)[0] == 9 && (*joiner.c)[0] == 4);   // each sound's own
@@ -1901,7 +1906,7 @@ namespace
             joiner.playing.clear();
             rb::Snapshot got;
             std::string why;
-            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && joiner.st.load(got) && joiner.playing.size() == 4u);
             if (joiner.playing.size() != 4u)
                 continue;
@@ -1952,7 +1957,7 @@ namespace
             CHECK(sent.back().size() < 600u);   // no samples travel, not even the new stream's
             rb::Snapshot got;
             std::string why;
-            CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, sent.back().data(), sent.back().size(), got, why));
+            CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, sent.back().data(), sent.back().size(), got, why));
             CHECK(why.empty() && got.blobs.size() == 2u && got.remade == std::vector<uint8_t>({1, 1}));
             CHECK(!got.blobs[0] && !got.blobs[1]);   // for the joiner's piece to make again
             CHECK(joiner.st.load(got) && joiner.place == 77u && !joiner.held && !joiner.started);
@@ -1977,47 +1982,137 @@ namespace
         CHECK(data.size() < 2u * rb::kPageBytes + 600u);   // page 6 (outside the first frame's ranges) and the one written
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, data.data(), data.size(), got, why));
         CHECK(got.pagedRanges == now.pagedRanges && got.paged == now.paged);
     }
 
+    // a donor that holds the first frame itself sends each changed chunk and page XORed with it: the joiner rebuilds the same snapshot
+    // as from the plain state, and a page with one byte written travels as almost all zeros
+    TEST(dropin_state_xored_with_the_first_frame_rebuilds_the_same_snapshot)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> plain = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        const std::vector<uint8_t> xored = wotm::dropin::encode(p.donor.st, p.now, p.baseline, &p.donorBase);
+        CHECK(xored.size() == plain.size() && xored != plain);
+        const auto zeros = [](const std::vector<uint8_t> &v) { return std::count(v.begin(), v.end(), uint8_t(0)); };
+        CHECK(zeros(xored) > zeros(plain) + 2 * rb::kPageBytes - 100);   // the 2 pages written, a byte each
+        rb::Snapshot fromPlain, fromXored;
+        std::string why;
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, plain.data(), plain.size(), fromPlain, why));
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, xored.data(), xored.size(), fromXored, why));
+        CHECK(why.empty() && fromXored.frame == 900u);
+        CHECK(fromXored.bytes == fromPlain.bytes && fromXored.ends == fromPlain.ends && fromXored.paged == fromPlain.paged &&
+              fromXored.pagedRanges == fromPlain.pagedRanges);
+        CHECK(p.joiner.st.load(fromXored) && p.joiner.sameAs(p.donor));
+    }
+
+    // a piece whose size changed since the first frame has no counterpart there: in a XORed state its chunks travel as they are
+    TEST(dropin_state_xored_carries_a_piece_whose_size_changed_as_it_is)
+    {
+        DropInPc donor, joiner;
+        rb::Snapshot donorBase, joinerBase, now;
+        donor.st.save(donorBase, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+        donor.items = {4, 5, 6, 7, 8};
+        donor.st.save(now, 900);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, baseline, &donorBase);
+        const std::vector<uint8_t> asItIs = {5, 0, 0, 0, 4, 5, 6, 7, 8};   // the piece's bytes: its count, then the list
+        CHECK(std::search(data.begin(), data.end(), asItIs.begin(), asItIs.end()) != data.end());
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && joiner.st.load(got) && joiner.sameAs(donor));
+    }
+
+    // a page outside the first frame's ranges (RAM in use that grew) has no counterpart there: it travels as it is, the pages beside it
+    // XORed, and the joiner rebuilds the donor's ranges and bytes
+    TEST(dropin_state_xored_carries_pages_outside_the_baseline_ranges)
+    {
+        DropInPc donor, joiner;
+        donor.ram.ranges = {{0u, 6u * rb::kPageBytes}, {7u * rb::kPageBytes, 8u * rb::kPageBytes}};
+        joiner.ram.ranges = donor.ram.ranges;
+        rb::Snapshot base, joinerBase, now;
+        donor.st.save(base, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline b = wotm::dropin::baselineOf(donor.st, base);
+        donor.ram.ranges = {{0u, 8u * rb::kPageBytes}};
+        donor.ram.write(6u * rb::kPageBytes + 1, 33);
+        donor.ram.write(5u * rb::kPageBytes + 9, 34);
+        donor.st.save(now, 950);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, b, &base);
+        const auto travels = [&data, &now](uint32_t page) {   // the page's bytes as they are, somewhere in the state
+            const auto at = now.paged.begin() + std::ptrdiff_t(page * rb::kPageBytes);
+            return std::search(data.begin(), data.end(), at, at + rb::kPageBytes) != data.end();
+        };
+        CHECK(travels(6));    // outside the first frame's ranges: as it is
+        CHECK(!travels(5));   // inside them: XORed
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, firstHash(joiner.st, joinerBase), kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && got.pagedRanges == now.pagedRanges && got.paged == now.paged);
+    }
+
+    // a joiner whose own first frame differs from the donor's would rebuild the wrong state (the chunks that did not travel, and with
+    // XOR the ones that did, come from its own first frame): the state names the donor's first frame and such a joiner refuses it
+    TEST(dropin_state_built_on_another_first_frame_is_refused)
+    {
+        DropInPair p;
+        DropInPc other;
+        other.ram.write(2 * rb::kPageBytes + 7, 99);
+        rb::Snapshot otherBase;
+        other.st.save(otherBase, 0);
+        for (const rb::Snapshot *first : {static_cast<const rb::Snapshot *>(nullptr), static_cast<const rb::Snapshot *>(&p.donorBase)})
+        {
+            const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline, first);
+            rb::Snapshot got;
+            std::string why;
+            CHECK(!wotm::dropin::decode(other.st, otherBase, firstHash(other.st, otherBase), kDropInRam, data.data(), data.size(), got, why));
+            CHECK(why == "the state was built on another first frame");
+        }
+    }
+
     // the state comes from another player's machine: a build with other pieces, any cut and any damaged byte is refused or yields a
-    // snapshot, never a crash or a read out of bounds
+    // snapshot, never a crash or a read out of bounds, whether it travels plain or XORed with the first frame
     TEST(dropin_state_from_another_build_or_damaged_is_refused)
     {
         DropInPair p;
-        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
-        rb::Snapshot got;
-        std::string why;
-        uint32_t extra = 0;
-        rb::State other;
-        p.joiner.ram.add(other);
-        other.add(rb::memoryPiece("something else", &extra, sizeof extra));
-        CHECK(!wotm::dropin::decode(other, p.joinerBase, kDropInRam, data.data(), data.size(), got, why) && !why.empty());
-        for (size_t n = 0; n < data.size(); n += 7)
-            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), n, got, why));
-        // a paged range whose end is not a page boundary (the snapshot's ranges always are)
-        std::vector<uint8_t> unaligned = data;
-        const size_t rangeEnd = 4 + 4 + 8 + 4 + 4 + 4;   // magic, frame, layout, piece count, range count, the first range's start
-        const uint32_t odd = 8u * rb::kPageBytes - 100u;
-        std::memcpy(unaligned.data() + rangeEnd, &odd, sizeof odd);
-        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
-        // a range past this PC's paged memory (its restore would write beyond the RAM), or a first range that doesn't start at 0
-        std::vector<uint8_t> past = data;
-        const uint32_t far = kDropInRam + rb::kPageBytes;
-        std::memcpy(past.data() + rangeEnd, &far, sizeof far);
-        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, past.data(), past.size(), got, why) && why == "bad paged ranges");
-        std::vector<uint8_t> offset = data;
-        const uint32_t page = rb::kPageBytes;
-        std::memcpy(offset.data() + rangeEnd - 4, &page, sizeof page);
-        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, offset.data(), offset.size(), got, why) && why == "bad paged ranges");
-        std::mt19937 rng(5);
-        for (int i = 0; i < 300; ++i)
+        for (const rb::Snapshot *first : {static_cast<const rb::Snapshot *>(nullptr), static_cast<const rb::Snapshot *>(&p.donorBase)})
         {
-            std::vector<uint8_t> bad = data;
-            for (int k = 0; k < 3; ++k)
-                bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
-            wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, bad.data(), bad.size(), got, why);
+            const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline, first);
+            rb::Snapshot got;
+            std::string why;
+            uint32_t extra = 0;
+            rb::State other;
+            p.joiner.ram.add(other);
+            other.add(rb::memoryPiece("something else", &extra, sizeof extra));
+            CHECK(!wotm::dropin::decode(other, p.joinerBase, firstHash(other, p.joinerBase), kDropInRam, data.data(), data.size(), got, why) && !why.empty());
+            for (size_t n = 0; n < data.size(); n += 7)
+                CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, data.data(), n, got, why));
+            // a paged range whose end is not a page boundary (the snapshot's ranges always are)
+            std::vector<uint8_t> unaligned = data;
+            // magic, frame, layout, first-frame hash, XORed flag, piece count, range count, the first range's start
+            const size_t rangeEnd = 4 + 4 + 8 + 8 + 1 + 4 + 4 + 4;
+            const uint32_t odd = 8u * rb::kPageBytes - 100u;
+            std::memcpy(unaligned.data() + rangeEnd, &odd, sizeof odd);
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
+            // a range past this PC's paged memory (its restore would write beyond the RAM), or a first range that doesn't start at 0
+            std::vector<uint8_t> past = data;
+            const uint32_t far = kDropInRam + rb::kPageBytes;
+            std::memcpy(past.data() + rangeEnd, &far, sizeof far);
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, past.data(), past.size(), got, why) && why == "bad paged ranges");
+            std::vector<uint8_t> offset = data;
+            const uint32_t page = rb::kPageBytes;
+            std::memcpy(offset.data() + rangeEnd - 4, &page, sizeof page);
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, offset.data(), offset.size(), got, why) && why == "bad paged ranges");
+            std::mt19937 rng(5);
+            for (int i = 0; i < 300; ++i)
+            {
+                std::vector<uint8_t> bad = data;
+                for (int k = 0; k < 3; ++k)
+                    bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+                wotm::dropin::decode(p.joiner.st, p.joinerBase, firstHash(p.joiner.st, p.joinerBase), kDropInRam, bad.data(), bad.size(), got, why);
+            }
         }
     }
 
@@ -2438,6 +2533,106 @@ namespace
     constexpr uint32_t kDefaultMusicFrames = 0, kDefaultMusicMs = 0;
 #endif
 
+    // Runs of a stream's samples as the loader read them: when each began and ended, and how many sectors it asked for
+    struct LoadRun
+    {
+        std::chrono::steady_clock::time_point from, to;
+        uint32_t sectors = 0;
+    };
+    struct RunLog
+    {
+        std::mutex m;
+        std::vector<LoadRun> runs;
+        std::vector<LoadRun> snapshot()
+        {
+            std::lock_guard<std::mutex> g(m);
+            return runs;
+        }
+    };
+    // A reader of `music` from LSN `at` (each run of more than one sector taking `runMs`, logged) and of short streams, one at each LSN from
+    // `at` + kVoiceAt on (logged in `voice`; each fits one run). The loader reads a stream's run k at its LSN plus the run's first sector
+    constexpr uint32_t kVoiceAt = 4000;
+    wotm::snd::Engine::Reader timedReader(uint32_t at, const std::vector<uint8_t> &music, const std::vector<uint8_t> &small, int runMs, RunLog &log, RunLog &voice)
+    {
+        return [at, &music, &small, runMs, &log, &voice](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const bool isMusic = lsn >= at && lsn < at + kVoiceAt;
+            const std::vector<uint8_t> &f = isMusic ? music : small;
+            const uint32_t from = isMusic ? lsn - at : 0;
+            if (lsn < at || (uint64_t(from) + sectors) * 2048u > f.size())
+                return false;
+            LoadRun r{std::chrono::steady_clock::now(), {}, sectors};
+            if (isMusic && sectors > 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(runMs));
+            std::memcpy(dst, f.data() + size_t(from) * 2048u, sectors * 2048u);
+            r.to = std::chrono::steady_clock::now();
+            if (sectors > 1)
+            {
+                RunLog &to = isMusic ? log : voice;
+                std::lock_guard<std::mutex> g(to.m);
+                to.runs.push_back(r);
+            }
+            return true;
+        };
+    }
+    // A stream on the test's disc: its file from LSN `lsn` on, and how long its header read takes (a download: the music's waits apply)
+    struct DiscFile
+    {
+        uint32_t lsn;
+        const std::vector<uint8_t> *file;
+        int headerMs = 0;
+    };
+    // A reader of whole streams: a stream's run k at its LSN plus the run's first sector, each run (every read but the header's, its first
+    // sector alone) logged under its stream's LSN in `log`. A read out of every stream fails, and a load that breaks off reads fewer
+    // sectors (sectorsOf)
+    struct DiscLog
+    {
+        std::mutex m;
+        std::vector<std::pair<uint32_t, uint32_t>> runs;   // stream LSN, sectors
+    };
+    wotm::snd::Engine::Reader discReader(std::vector<DiscFile> files, DiscLog &log)
+    {
+        return [files, &log](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            for (const DiscFile &d : files)
+            {
+                const uint32_t have = uint32_t(d.file->size() / 2048u);
+                if (lsn < d.lsn || lsn >= d.lsn + have)
+                    continue;
+                const uint32_t from = lsn - d.lsn;
+                if (from + sectors > have)
+                    return false;
+                if (from == 0 && sectors == 1 && d.headerMs)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(d.headerMs));
+                std::memcpy(dst, d.file->data() + size_t(from) * 2048u, sectors * 2048u);
+                if (from > 0 || sectors > 1)
+                {
+                    std::lock_guard<std::mutex> g(log.m);
+                    log.runs.emplace_back(d.lsn, sectors);
+                }
+                return true;
+            }
+            return false;
+        };
+    }
+    // The sectors read of the stream at `lsn` in its runs: all of them (testStream's count) once it loaded whole
+    uint32_t sectorsOf(DiscLog &log, uint32_t lsn)
+    {
+        std::lock_guard<std::mutex> g(log.m);
+        uint32_t n = 0;
+        for (const auto &r : log.runs)
+            if (r.first == lsn)
+                n += r.second;
+        return n;
+    }
+    double msBetween(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b)
+    {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    }
+    void settleStreams(wotm::snd::Engine &e, int ms)
+    {
+        for (int i = 0; i < ms / 5 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
     // Music is big: its samples are read only once the game has run frames (the stage is on screen), so the downloads of a first fight
     // are the fight's; a voice or any small stream loads at once, and a tool that waits for the streams does not wait for frames
     TEST(sound_engine_big_stream_loads_after_the_stage_is_on_screen)
@@ -2445,21 +2640,11 @@ namespace
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);   // 3 MB: music
         const std::vector<uint8_t> small = testStream();
-        std::atomic<int> sectorsRead{0};
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            const std::vector<uint8_t> &f = lsn == 700 ? big : small;
-            if ((lsn != 700 && lsn != 701) || sectors * 2048u > f.size())
-                return false;
-            if (lsn == 700 && sectors == 1)
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));   // a download: the header read of music that is not cached
-            if (sectors > 1)
-                sectorsRead += int(sectors);
-            std::memcpy(dst, f.data(), sectors * 2048u);
-            return true;
-        });
+        DiscLog log;
+        e.setReader(discReader({{700, &big, 200}, {2701, &small}}, log));   // 200 ms: a download, the header read of music that is not cached
         e.setFrameLocked(true);
         e.setMusicLoadDelay(30, 2500);
-        const uint32_t voice = e.playStream(701, 0x400, 0, 1);
+        const uint32_t voice = e.playStream(2701, 0x400, 0, 1);
         CHECK(voice != 0);
         auto settle = [&](auto done) {
             for (int i = 0; i < 400 && !done(); ++i)
@@ -2467,12 +2652,11 @@ namespace
         };
         settle([&] { return e.streamsLoaded(); });
         CHECK(e.streamsLoaded());   // a small stream: no wait
-        const int voiceSectors = sectorsRead;
         const uint32_t music = e.playStream(700, 0x400, 0, 1);
         CHECK(music != 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         CHECK(!e.streamsLoaded());
-        CHECK(sectorsRead == voiceSectors);   // nothing of the music read before the game runs frames
+        CHECK(sectorsOf(log, 700) == 0);   // nothing of the music read before the game runs frames
         for (int f = 0; f < 5; ++f)
         {
             e.advanceFrame(1);
@@ -2481,7 +2665,7 @@ namespace
         }
         CHECK(e.playing(music));   // silent, still playing: its position moves as if the samples were in
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        CHECK(sectorsRead == voiceSectors);   // too few frames
+        CHECK(sectorsOf(log, 700) == 0);   // too few frames
         for (int f = 0; f < 60; ++f)
         {
             e.advanceFrame(1);
@@ -2490,7 +2674,7 @@ namespace
         }
         settle([&] { return e.streamsLoaded(); });
         CHECK(e.streamsLoaded());
-        CHECK(sectorsRead > voiceSectors);
+        CHECK(sectorsOf(log, 700) == 1500);   // all of it: a load that broke off fails here
         e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.stopAll();
         e.setFrameLocked(false);
@@ -2502,12 +2686,8 @@ namespace
     {
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            if (lsn != 720 || sectors * 2048u > big.size())
-                return false;
-            std::memcpy(dst, big.data(), sectors * 2048u);
-            return true;
-        });
+        DiscLog log;
+        e.setReader(discReader({{720, &big}}, log));
         for (bool locked : {false, true})   // single player and online: no frame runs, no delay passes
         {
             e.setFrameLocked(locked);
@@ -2517,6 +2697,7 @@ namespace
             CHECK(e.streamsLoaded());
             e.stopAll();
         }
+        CHECK(sectorsOf(log, 720) == 1500);   // read whole, once: the second start shares the finished load
         e.setFrameLocked(false);
         e.setReader(nullptr);
     }
@@ -2527,12 +2708,8 @@ namespace
     {
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            if (lsn != 730 || sectors * 2048u > big.size())
-                return false;
-            std::memcpy(dst, big.data(), sectors * 2048u);
-            return true;
-        });
+        DiscLog log;
+        e.setReader(discReader({{730, &big}}, log));
         for (bool locked : {true, false})
         {
             e.setFrameLocked(locked);
@@ -2543,6 +2720,7 @@ namespace
             CHECK(e.streamsLoaded());   // no frame ran and 2.5 s did not pass
             e.stopAll();
         }
+        CHECK(sectorsOf(log, 730) == 1500);
         e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.setFrameLocked(false);
         e.setReader(nullptr);
@@ -2553,14 +2731,8 @@ namespace
     {
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            if ((lsn != 750 && lsn != 751) || sectors * 2048u > big.size())
-                return false;
-            if (sectors == 1)
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            std::memcpy(dst, big.data(), sectors * 2048u);
-            return true;
-        });
+        DiscLog log;
+        e.setReader(discReader({{750, &big, 200}, {2751, &big, 200}}, log));
         e.setFrameLocked(false);
         e.setMusicLoadDelay(30, 5000);
         CHECK(e.playStream(750, 0x400, 0, 1) != 0);
@@ -2569,17 +2741,272 @@ namespace
         e.stageOnScreen();
         for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        CHECK(e.streamsLoaded());   // long before the 5 s cap
+        CHECK(e.streamsLoaded() && sectorsOf(log, 750) == 1500);   // long before the 5 s cap
         // a stage that was on screen before this music started is not this music's stage: it waits for its own
-        CHECK(e.playStream(751, 0x400, 0, 1) != 0);
+        CHECK(e.playStream(2751, 0x400, 0, 1) != 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(!e.streamsLoaded());
         e.stageOnScreen();
         for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        CHECK(e.streamsLoaded());
+        CHECK(e.streamsLoaded() && sectorsOf(log, 2751) == 1500);
         e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.stopAll();
+        e.setReader(nullptr);
+    }
+
+    // A stream-first joiner's music waits for its release (holdMusic), whatever its frames, the stage on screen or a read that comes at
+    // once (a file, a cached download) say; a voice does not. Only the samples wait: the frames run while it is held leave the sound
+    // state the same frames leave with the music heard
+    TEST(sound_engine_held_music_loads_only_once_released_and_runs_as_heard_music_does)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);   // 3 MB: music
+        const std::vector<uint8_t> small = testStream();
+        RunLog log, voiceLog;
+        e.setReader(timedReader(760, big, small, 0, log, voiceLog));   // at once: no download to wait for
+        auto musicRuns = [&] { return log.snapshot().size(); };
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 2500);
+        auto frames = [&](int n, std::vector<int16_t> &out) {
+            for (int f = 0; f < n; ++f)
+            {
+                e.advanceFrame(1);
+                std::vector<int16_t> buf(2 * 800);
+                e.mix(buf.data(), 800);
+                out.insert(out.end(), buf.begin(), buf.end());
+            }
+        };
+        auto loud = [](const std::vector<int16_t> &v) { return std::any_of(v.begin(), v.end(), [](int16_t s) { return s != 0; }); };
+        auto settle = [&](auto done) {
+            for (int i = 0; i < 200 && !done(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        e.holdMusic(true);
+        const uint32_t music = e.playStream(760, 0x400, 0, 1);
+        CHECK(music != 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot start;
+        st.save(start, 0);
+        std::vector<int16_t> held;
+        frames(40, held);   // past its 30 frames
+        rb::Snapshot heldState;
+        st.save(heldState, 0);
+        e.stageOnScreen();
+        const uint32_t voice = e.playStream(760 + kVoiceAt, 0x400, 0, 1);
+        CHECK(voice != 0);
+        settle([&] { return false; });
+        CHECK(musicRuns() == 0 && !e.streamsLoaded());   // the voice loads, the music waits
+        CHECK(!loud(held) && e.playing(music));        // it plays on, silent
+        CHECK(e.holdMusic(false) == 1);
+        settle([&] { return e.streamsLoaded(); });
+        CHECK(musicRuns() == 3 && e.streamsLoaded());
+        // in step: the same 40 frames from the same start, the music heard now, leave the state the held ones left
+        CHECK(st.load(start));
+        std::vector<int16_t> heard;
+        frames(40, heard);
+        rb::Snapshot heardState;
+        st.save(heardState, 0);
+        CHECK(loud(heard));
+        CHECK(st.compare(heldState, heardState).equal);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Music that was held loads paced once released: after each run that was a download the loader leaves the line as long again, so the
+    // music takes at most about half of it, and a voice that comes meanwhile loads in the pause instead of after the whole music
+    TEST(sound_engine_released_music_loads_paced_and_lets_a_voice_through)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500), small = testStream(40);
+        RunLog log, voice;
+        e.setReader(timedReader(780, big, small, 150, log, voice));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        CHECK(e.playStream(780, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the first run takes 150 ms: this is its pause
+        CHECK(e.playStream(780 + kVoiceAt, 0x400, 0, 1) != 0);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded());
+        const auto runs = log.snapshot(), voiceRuns = voice.snapshot();
+        CHECK(runs.size() == 3);
+        for (size_t k = 1; k < runs.size(); ++k)
+        {
+            const double took = msBetween(runs[k - 1].from, runs[k - 1].to), gap = msBetween(runs[k - 1].to, runs[k].from);
+            CHECK(gap >= 0.9 * took);
+        }
+        CHECK(voiceRuns.size() == 1);
+        CHECK(!voiceRuns.empty() && !runs.empty() && voiceRuns[0].to < runs.back().from);   // the voice did not wait for the whole music
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Music that was never held loads as before, run after run, and so does held music whose runs come at once (the cache has it)
+    TEST(sound_engine_music_never_held_or_cached_loads_unpaced)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500), small = testStream(40);
+        auto gaps = [&](uint32_t at, bool hold, int runMs) {
+            RunLog log, voice;
+            e.setReader(timedReader(at, big, small, runMs, log, voice));
+            e.setFrameLocked(true);
+            e.setMusicLoadDelay(0, 0);
+            e.holdMusic(hold);
+            CHECK(e.playStream(at, 0x400, 0, 1) != 0);
+            e.stageOnScreen();
+            if (hold)
+                CHECK(e.holdMusic(false) == 1);
+            settleStreams(e, 3000);
+            CHECK(e.streamsLoaded());
+            const auto runs = log.snapshot();
+            CHECK(runs.size() == 3);
+            double most = 0;
+            for (size_t k = 1; k < runs.size(); ++k)
+                most = std::max(most, msBetween(runs[k - 1].to, runs[k].from));
+            e.stopAll();
+            return most;
+        };
+        CHECK(gaps(790, false, 150) < 40.0);   // a download, never held
+        CHECK(gaps(800, true, 0) < 40.0);      // held, but cached
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Rollbacks and restored states while the music is held neither queue it twice nor drop it: one load waits, and it reads its samples
+    // once when released
+    TEST(sound_engine_held_music_survives_rollbacks_and_loads_once)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500), small = testStream(40);
+        RunLog log, voice;
+        e.setReader(timedReader(810, big, small, 0, log, voice));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        CHECK(e.playStream(810, 0x400, 0, 1) != 0);
+        e.advanceFrame(5, false);   // unheard: nothing queued for the next tests to mix
+        rb::Snapshot playing;
+        st.save(playing, 0);
+        CHECK(st.load(before));    // a rollback to before it started: the game starts it again
+        CHECK(e.playStream(810, 0x400, 0, 1) != 0);
+        CHECK(st.load(playing));   // a restored state naming it
+        CHECK(st.load(playing));
+        e.advanceFrame(5, false);
+        CHECK(log.snapshot().empty());
+        CHECK(e.holdMusic(false) == 1);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded());
+        uint32_t sectors = 0;
+        for (const LoadRun &r : log.snapshot())
+            sectors += r.sectors;
+        CHECK(log.snapshot().size() == 3 && sectors == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Held music already waited: released, it loads with no stage on screen and no frames run, as on a page that stays on the copy's
+    // stream and never draws the stage (the page build's music otherwise waits for both, or for its delay)
+    TEST(sound_engine_released_music_waits_for_no_stage_or_frames)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500), small = testStream(40);
+        RunLog log, voice;
+        const auto read = timedReader(820, big, small, 0, log, voice);
+        e.setReader([&read](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn == 820 && sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));   // a header that was a download: the music's waits apply
+            return read(lsn, sectors, dst);
+        });
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 20000);
+        e.holdMusic(true);
+        CHECK(e.playStream(820, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && log.snapshot().size() == 3);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The held music of a round that is over: another track took its place before the release, so nothing plays it and its load leaves
+    // the queue unread; a rollback back into that round plays it again, and then it loads
+    TEST(sound_engine_released_music_nothing_plays_is_not_read_until_a_rollback_plays_it)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> oldTrack = testStream(1500), newTrack = testStream(1500);
+        DiscLog log;
+        e.setReader(discReader({{840, &oldTrack}, {2840, &newTrack}}, log));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        CHECK(e.playStream(840, 0x400, 0, 1) != 0);
+        e.advanceFrame(5, false);   // unheard: nothing queued for the next tests to mix
+        rb::Snapshot oldRound;
+        st.save(oldRound, 0);
+        e.stopAll();   // the round is over
+        CHECK(e.playStream(2840, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);   // only the new round's music loads
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 840) == 0 && sectorsOf(log, 2840) == 1500);
+        CHECK(st.load(oldRound));   // a rollback back into the old round
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 840) == 1500 && sectorsOf(log, 2840) == 1500);
+        e.stopAll();
+        // the game starting that track again after the release loads it too
+        e.setReader(discReader({{850, &oldTrack}, {2850, &newTrack}}, log));
+        e.holdMusic(true);
+        CHECK(e.playStream(850, 0x400, 0, 1) != 0);
+        e.stopAll();
+        CHECK(e.playStream(2850, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        e.stopAll();
+        CHECK(e.playStream(850, 0x400, 0, 1) != 0);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 850) == 1500 && sectorsOf(log, 2850) == 1500);
+        e.stopAll();
+        // a parked load whose samples nothing holds (no sound, no snapshot) makes room like a finished one: the loads after it are not
+        // all kept, so the first of five short streams is read again when it plays again
+        const std::vector<uint8_t> shortOne = testStream();
+        e.setReader(discReader({{860, &oldTrack}, {6000, &newTrack}, {2860, &shortOne}, {2865, &shortOne}, {2870, &shortOne},
+                                {2875, &shortOne}, {2880, &shortOne}}, log));
+        e.holdMusic(true);
+        CHECK(e.playStream(860, 0x400, 0, 1) != 0);
+        e.stopAll();
+        CHECK(e.playStream(6000, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        e.waitStreams();
+        e.stopAll();
+        for (uint32_t lsn = 2860; lsn <= 2880; lsn += 5)
+        {
+            CHECK(e.playStream(lsn, 0x400, 0, 1) != 0);
+            e.waitStreams();
+            e.stopAll();
+        }
+        CHECK(sectorsOf(log, 2860) == 3);
+        CHECK(e.playStream(2860, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        CHECK(sectorsOf(log, 2860) == 6 && sectorsOf(log, 860) == 0);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
         e.setReader(nullptr);
     }
 
@@ -2588,14 +3015,8 @@ namespace
     {
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            if (lsn != 740 || sectors * 2048u > big.size())
-                return false;
-            if (sectors == 1)
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            std::memcpy(dst, big.data(), sectors * 2048u);
-            return true;
-        });
+        DiscLog log;
+        e.setReader(discReader({{740, &big, 200}}, log));
         e.setFrameLocked(true);
         e.setMusicLoadDelay(30, 2500);
         CHECK(e.playStream(740, 0x400, 0, 1) != 0);
@@ -2617,7 +3038,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             frame();
         }
-        CHECK(e.streamsLoaded());
+        CHECK(e.streamsLoaded() && sectorsOf(log, 740) == 1500);
         for (int f = 0; f < 8; ++f)
             frame();
         size_t first = 0;
@@ -2643,30 +3064,24 @@ namespace
     {
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            if ((lsn != 710 && lsn != 711) || sectors * 2048u > big.size())
-                return false;
-            if (sectors == 1)
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            std::memcpy(dst, big.data(), sectors * 2048u);
-            return true;
-        });
+        DiscLog log;
+        e.setReader(discReader({{710, &big, 200}, {2711, &big, 200}}, log));
         e.setFrameLocked(true);
         e.setMusicLoadDelay(30, 2500);
         CHECK(e.playStream(710, 0x400, 0, 1) != 0);
         e.waitStreams();   // returns although no frame has run
-        CHECK(e.streamsLoaded());
+        CHECK(e.streamsLoaded() && sectorsOf(log, 710) == 1500);
         e.stopAll();
         e.setFrameLocked(false);
         // not frame locked (single player: no frames are counted): the music loads after a delay from its start (another stream: a finished load is shared)
         e.setMusicLoadDelay(30, 400);
         const auto t0 = std::chrono::steady_clock::now();
-        CHECK(e.playStream(711, 0x400, 0, 1) != 0);
+        CHECK(e.playStream(2711, 0x400, 0, 1) != 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         CHECK(!e.streamsLoaded());
         for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        CHECK(e.streamsLoaded());
+        CHECK(e.streamsLoaded() && sectorsOf(log, 2711) == 1500);
         CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(400));
         e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.stopAll();
@@ -3344,6 +3759,145 @@ namespace
         e.setReader(nullptr);
     }
 
+    // a joiner's restored state names music it has no load of yet: that new load waits for the release too, and nothing is read before
+    TEST(sound_engine_held_music_holds_a_named_load_from_a_restored_state)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        const std::vector<uint8_t> small = testStream();
+        RunLog log, voice;
+        e.setReader(timedReader(770, big, small, 0, log, voice));
+        auto runs = [&] { return log.snapshot().size(); };
+        e.setFrameLocked(true);
+        const uint32_t music = e.playStream(770, 0x400, 0, 1);
+        CHECK(music != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot donor;
+        st.save(donor, 0);
+        loadOtherStreams(e, 770 + kVoiceAt);   // this PC's loads of that place are gone: a restore makes a new one
+        const rb::Snapshot named = withoutRemadeBlobs(donor);
+        e.holdMusic(true);
+        const size_t before = runs();
+        CHECK(st.load(named) && e.playing(music));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(runs() == before && !e.streamsLoaded());
+        CHECK(e.holdMusic(false) == 1);
+        for (int i = 0; i < 200 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(runs() == before + 3 && e.streamsLoaded());
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A release with nothing held changes nothing: music that was never held keeps its waits (here, its 30 frames) and its queue place
+    TEST(sound_engine_release_with_nothing_held_leaves_music_waiting)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> track = testStream(1500);
+        DiscLog log;
+        e.setReader(discReader({{880, &track, 150}}, log));   // a download: the music's waits apply
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 20000);
+        CHECK(e.playStream(880, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!e.streamsLoaded() && sectorsOf(log, 880) == 0);
+        for (int f = 0; f < 31; ++f)   // its frames run (heard, and mixed so nothing is left for the next tests): it loads, whole and once
+        {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+        }
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 880) == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A parked load that a snapshot still holds (the fight's first frame, kept all fight) stays, but the finished loads after it still
+    // make room: the first of more than kStreamLoads short streams is read again when it plays again
+    TEST(sound_engine_parked_load_a_snapshot_holds_does_not_keep_later_loads)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> track = testStream(1500), shortOne = testStream();
+        DiscLog log;
+        e.setReader(discReader({{870, &track}, {6100, &track}, {2900, &shortOne}, {2905, &shortOne}, {2910, &shortOne},
+                                {2915, &shortOne}, {2920, &shortOne}, {2925, &shortOne}}, log));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        CHECK(e.playStream(870, 0x400, 0, 1) != 0);
+        rb::Snapshot firstFrame;   // holds the parked load's samples all along
+        st.save(firstFrame, 0);
+        e.stopAll();
+        CHECK(e.playStream(6100, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        e.waitStreams();
+        e.stopAll();
+        for (uint32_t lsn = 2900; lsn <= 2925; lsn += 5)
+        {
+            CHECK(e.playStream(lsn, 0x400, 0, 1) != 0);
+            e.waitStreams();
+            e.stopAll();
+        }
+        CHECK(sectorsOf(log, 2900) == 3);
+        CHECK(e.playStream(2900, 0x400, 0, 1) != 0);
+        e.waitStreams();
+        CHECK(sectorsOf(log, 2900) == 6 && sectorsOf(log, 870) == 0);
+        e.stopAll();
+        CHECK(st.load(firstFrame));   // the parked load is still there for it: read now, once
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 870) == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A state that names a parked load's stream without its samples (another player's) gets that load back, not a second one, and the
+    // game starting the stream after that shares it
+    TEST(sound_engine_named_stream_of_a_parked_load_takes_that_load)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> track = testStream(1500);
+        DiscLog log;
+        e.setReader(discReader({{890, &track}, {6200, &track}}, log));
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(0, 0);
+        e.holdMusic(true);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        const uint32_t music = e.playStream(890, 0x400, 0, 1);
+        CHECK(music != 0);
+        rb::Snapshot playing;
+        st.save(playing, 0);
+        const rb::Snapshot named = withoutRemadeBlobs(playing);
+        playing = rb::Snapshot{};
+        e.stopAll();
+        CHECK(e.playStream(6200, 0x400, 0, 1) != 0);
+        CHECK(e.holdMusic(false) == 1);
+        e.waitStreams();
+        CHECK(sectorsOf(log, 890) == 0);
+        CHECK(st.load(named) && e.playing(music));
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 890) == 1500);
+        e.stopAll();
+        CHECK(e.playStream(890, 0x400, 0, 1) != 0);
+        settleStreams(e, 3000);
+        CHECK(e.streamsLoaded() && sectorsOf(log, 890) == 1500);
+        e.stopAll();
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // a restored state's stream names come from another player's machine: one out of the range a header may give (a channel turn of
     // 0 or not of whole blocks, more than 64 MB) is refused, and so are new loads asking for more than 128 MB in all, before any is made
     TEST(sound_engine_refuses_named_streams_out_of_range_or_too_big_in_all)
@@ -3403,13 +3957,8 @@ namespace
         std::memcpy(stereo.data(), " KPV", 4);
         const uint32_t fields[5] = {perCh, start, pair, 24000, 2};
         std::memcpy(stereo.data() + 4, fields, sizeof fields);
-        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            const std::vector<uint8_t> &f = lsn == 550 ? mono : stereo;
-            if ((lsn != 550 && lsn != 551) || sectors * 2048u > f.size())
-                return false;
-            std::memcpy(dst, f.data(), sectors * 2048u);
-            return true;
-        });
+        DiscLog log;
+        e.setReader(discReader({{550, &mono}, {2551, &stereo}}, log));
         e.setFrameLocked(true);
         CHECK(e.playStream(550, 0x400, 0, 1) != 0);
         e.waitStreams();
@@ -3429,8 +3978,9 @@ namespace
         CHECK(!st.load(withField(2, 4000)));   // a size that is not its samples'
         CHECK(!st.load(withField(0, 0xFFFFFFFFu)));   // a place whose sectors run past 32 bits, its samples given (saved again for the next joiner)
         e.stopAll();
-        CHECK(e.playStream(551, 0x400, 0, 1) != 0);
+        CHECK(e.playStream(2551, 0x400, 0, 1) != 0);
         e.waitStreams();
+        CHECK(sectorsOf(log, 2551) == 1);   // its samples, the sector after its header: read whole
         rb::Snapshot two;
         st.save(two, 0);
         CHECK(two.blobs.size() == 2u && two.remade == std::vector<uint8_t>({1, 1}));
@@ -5092,6 +5642,106 @@ namespace
         fs::remove_all(root);
     }
 
+    // PNG textures only change pixels, so they stay out of the digest (a page may start a fight before they arrive); every other
+    // file, a .png that is not named as a texture or sits in a folder the registry reads another way included, still counts
+    TEST(mod_digest_leaves_out_png_textures_only)
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "wotm_modtexdigest", a = root / "mods";
+        auto put = [](const fs::path &p, const std::string &s) {
+            fs::create_directories(p.parent_path());
+            std::ofstream(p, std::ios::binary) << s;
+        };
+        fs::remove_all(root);
+        put(a / "logo" / "MON" / "LIZARD1.TEX", "tex");
+        const uint64_t base = wotm::mods::digest(a);
+        for (const char *texture : {"SHELL/shell_t0140.png", "SHELL/SHELL_RTX_T0012.PNG", "MON/lizard0_t0004_sempaleta.png", "top_t7.png"}) {
+            put(a / "logo" / texture, "pixels");
+            CHECK(wotm::mods::digest(a) == base);
+            put(a / "logo" / texture, "other pixels");   // its contents don't count either
+            CHECK(wotm::mods::digest(a) == base);
+            fs::remove(a / "logo" / texture);
+        }
+        for (const char *counts : {"goliathprime.png", "SHELL/shell_t0140.txt", "SHELL/shell_t.png", "monsters/goliath/x_t0001.png",
+                                   "skins/green/lizard1_t0004.png", "stages/park/x_t0001.png", "levels/x_t0001.png", "props/TREE/x_t0001.png"}) {
+            put(a / "logo" / counts, "bytes");
+            CHECK(wotm::mods::digest(a) != base);
+            fs::remove(a / "logo" / counts);
+            CHECK(wotm::mods::digest(a) == base);
+        }
+        fs::remove_all(root);
+    }
+
+    // The registry's fake sectors go to the files the game can ask for: a PNG texture gets none (the texture index finds it by
+    // name), so a texture that arrives late or changes size moves no other file's sectors
+    TEST(mod_registry_gives_png_textures_no_fake_sectors)
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "wotm_modtexlsn";
+        auto put = [](const fs::path &p, const std::string &s) {
+            fs::create_directories(p.parent_path());
+            std::ofstream(p, std::ios::binary) << s;
+        };
+        fs::remove_all(root);
+        put(root / "with" / "m" / "AAA" / "a_t0001.png", std::string(5000, 'p'));
+        put(root / "with" / "m" / "MON" / "LIZARD1.TEX", "tex");
+        put(root / "without" / "m" / "MON" / "LIZARD1.TEX", "tex");
+        wotm::mods::Registry with, without;
+        StderrCapture err;
+        with.scan(root / "with");
+        without.scan(root / "without");
+        const wotm::mods::File *f = with.find("MON/LIZARD1.TEX"), *g = without.find("MON/LIZARD1.TEX");
+        CHECK(f && g && f->lsn == g->lsn);
+        CHECK(!with.find("AAA/A_T0001.PNG"));   // not a disc file the game can ask for
+        CHECK(with.textures().size() == 1 && with.textures().count("AAA/A_T0001.PNG") == 1);
+        CHECK(without.textures().empty());
+        fs::remove_all(root);
+    }
+
+    // Every file in mods/web_after_first_frame.txt, which an online match in the browser may start without, is one the mods digest
+    // leaves out: adding it to a mods folder keeps the digest
+    TEST(mod_files_after_first_frame_stay_out_of_the_digest)
+    {
+        namespace fs = std::filesystem;
+        const fs::path mods = fs::temp_directory_path() / "wotm_modafter";
+        fs::remove_all(mods);
+        fs::create_directories(mods / "recompiled_logo");
+        { std::ofstream(mods / "recompiled_logo" / "x.json") << "x"; }
+        const uint64_t before = wotm::mods::digest(mods);
+        int listed = 0;
+        std::istringstream in(kWebAfterFirstFrame);
+        for (std::string line; std::getline(in, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            ++listed;
+            const fs::path f = mods / fs::path(line);
+            fs::create_directories(f.parent_path());
+            { std::ofstream(f) << "png"; }
+            if (wotm::mods::digest(mods) != before) std::printf("    in the digest: %s\n", line.c_str());
+            CHECK(wotm::mods::digest(mods) == before);
+        }
+        CHECK(listed > 0);
+        fs::remove_all(mods);
+    }
+
+    // A PNG texture in mods/ at the start is found through the index, though the registry keeps it apart from the disc files
+    TEST(mod_texture_at_start_is_found_by_the_index)
+    {
+        namespace fs = std::filesystem;
+        const fs::path mods = fs::temp_directory_path() / "wotm_modtexstart";
+        fs::remove_all(mods);
+        fs::create_directories(mods / "recompiled_logo" / "SHELL");
+        { std::ofstream(mods / "recompiled_logo" / "SHELL" / "shell_t0140.png") << "png"; }
+        wotm::mods::Registry reg;
+        StderrCapture err;
+        reg.scan(mods);
+        wotm::texmods::Index ix(reg);
+        const wotm::texmods::Png *p = ix.find("SHELL", false, 140);
+        CHECK(p && p->mod == "recompiled_logo" && p->rel == "SHELL/SHELL_T0140.PNG");
+        CHECK(!ix.find("SHELL", false, 141));
+        fs::remove_all(mods);
+    }
+
     // The browser's disc range reads (wotm_webdisc.cpp): which 1 MiB chunks a read needs, clamped to the file, and the copy out of them
     TEST(disc_chunks_cover_a_read_and_clamp_at_the_end)
     {
@@ -6603,7 +7253,7 @@ TEST(mods_scan_paths_by_name_and_skips_links)
     StderrCapture err;
     reg.scan(root);
     const std::string log = err.take();
-    CHECK(reg.find("SHELL/SHELL_T0140.PNG") && reg.count() == 1);
+    CHECK(reg.textures().count("SHELL/SHELL_T0140.PNG") && reg.textures().size() == 1 && reg.count() == 0);
     CHECK(log.find("[mods] A/SHELL/SHELL_T0141.PNG ignored: a link") != std::string::npos);
     CHECK(reg.customStageById("good1") && reg.stagePngs().size() == 1);
     if (reg.stagePngs().size() == 1)
@@ -8464,6 +9114,86 @@ TEST(levelpatch_copy_and_hp)
     CHECK((p.r32(s.d1 + 4) & 0xFFFF) == 0 && (p.r32(s.d1 + 4) >> 16) == 400);   // class 0, 400 hit points
     CHECK(r.hpNodes.size() >= 3);
     CHECK(lpLogHas(r, "interactives: "));
+    // the stage's one pickup (gP) stays one: copying a building adds none
+    CHECK(lpLogHas(r, "pickups: 1 before the patch, 1 after (each takes one of the game's 1024 scene objects at load)") && r.pickupsAdded == 0);
+}
+
+// CsPool's free scene objects: the inactive list's nodes (CsNode: cs@0, next@4, prev@8) from its head's next round to the head, whose
+// cs is 0. A pointer is read with its segment bits off and never folded into RAM: one whose node would not fit in RAM ends the count,
+// and a loop that never comes back stops it at kCsPool
+TEST(levelpatch_scene_objects_free)
+{
+    std::vector<uint8_t> ram(0x10000, 0);
+    const uint32_t head = 0x100, mask = 0xFFFF;
+    auto put = [&](uint32_t a, uint32_t v) { std::memcpy(ram.data() + a, &v, 4); };
+    put(head + 4, head);   // empty: the head points at itself
+    CHECK(lp::csFree(ram.data(), mask, head) == 0);
+    put(head + 4, 0x200), put(0x200, 0x9000), put(0x204, 0x210), put(0x210, 0x90B0), put(0x214, 0x220), put(0x220, 0x9160), put(0x224, head);
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    put(0x224, 0x20000000u | head);   // the uncached segment's address of the head is the head
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    put(0x224, 0x200);   // a loop that never reaches the head
+    CHECK(lp::csFree(ram.data(), mask, head) == lp::kCsPool);
+    put(0x5678, 0x9210), put(0x567C, 0x200);   // what a pointer past the RAM would fold onto: a node that looks whole
+    put(0x224, 0x12345678u);
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    put(0x224, mask - 6u);   // a node whose next would lie past the end
+    CHECK(lp::csFree(ram.data(), mask, head) == 3);
+    CHECK(lp::csFree(ram.data(), mask, 0x12340100u) == 0 && lp::csFree(ram.data(), mask, mask - 3u) == 0);   // a head out of RAM
+}
+
+// The fight's monsters at its first frame: an empty seat (0 in TheGame's monster table) is no monster,
+// and of those that exist, the ones whose Monster::m_cs (+0xC) is 0 got no scene object; a pointer past the RAM is no monster
+TEST(levelpatch_scene_object_monsters)
+{
+    std::vector<uint8_t> ram(0x10000, 0);
+    const uint32_t mask = 0xFFFF;
+    auto put = [&](uint32_t a, uint32_t v) { std::memcpy(ram.data() + a, &v, 4); };
+    put(0x100 + 0xC, 0x9000);   // a monster with its _cs
+    // 0x200: a monster without one
+    lp::FightMonsters f = lp::csMonsters(ram.data(), mask, {0x100, 0, 0x200, 0x20000100u, 0, 0x12345678u, mask - 0xE});
+    CHECK(f.monsters == 3 && f.without == 1);
+    f = lp::csMonsters(ram.data(), mask, {0, 0, 0});
+    CHECK(f.monsters == 0 && f.without == 0);
+}
+
+// The warning for a map that leaves a fight too few of the game's scene objects: the words tools/lvl.py cs_room_warning prints
+TEST(levelpatch_scene_object_warning)
+{
+    // a stage's reserve: its measured peak rounded up to 50, never past what the stock stage leaves free
+    CHECK(lp::csFightReserve({"X", 700, 587}) == 600 && lp::csFightReserve({"X", 581, 516}) == 550);
+    CHECK(lp::csFightReserve({"X", 837, 3}) == 50 && lp::csFightReserve({"X", 600, 590}) == 600 && lp::csFightReserve({"X", 600, 600}) == 600);
+    CHECK(lp::stageScene("CENTRAL") && lp::csFightReserve(*lp::stageScene("CENTRAL")) == 600 && !lp::stageScene("MYSTAGE"));
+    for (const lp::StageScene &s : lp::kStageScene)   // every stock stage, as measured, is silent
+        CHECK(lp::csRoomWarning(s.stage, "m", s.free, 16, 0, 0).empty());
+    CHECK(lp::csRoomWarning("CENTRAL", "m", 600, 30, 0, 89).empty());
+    CHECK(lp::csRoomWarning("CENTRAL", "m", 550, 16, 0, 40) ==
+          "CENTRAL (m): with its 16 monsters this map leaves 550 of the game's 1024 scene objects for the fight, and a fight on CENTRAL "
+          "takes up to 600 for debris, thrown cars, weapons and pickups. The patch adds 40 pickups (cars, tanks, crates...), one scene "
+          "object each: remove about 50 of them.");
+    CHECK(lp::csRoomWarning("VEGAS", "m", 490, 16, 0, 0) ==
+          "VEGAS (m): with its 16 monsters this map leaves 490 of the game's 1024 scene objects for the fight, and a fight on VEGAS "
+          "takes up to 500 for debris, thrown cars, weapons and pickups. The patch adds no pickup: remove about 10 objects that move or "
+          "break.");
+    // lvl.py's estimate can fall below 0: "none", and the shortfall is in what to remove
+    CHECK(lp::csRoomWarning("CENTRAL", "m", -100, 30, 0, 682) ==
+          "CENTRAL (m): with its 30 monsters this map leaves none of the game's 1024 scene objects for the fight, and a fight on CENTRAL "
+          "takes up to 600 for debris, thrown cars, weapons and pickups. The patch adds 682 pickups (cars, tanks, crates...), one scene "
+          "object each: remove about 700 of them.");
+    // monsters with none: the harder line first, each one counted at kCsPerMonster (7.6) rounded up
+    CHECK(lp::csRoomWarning("CENTRAL", "bigmap_dense", 0, 30, 2, 682) ==
+          "CENTRAL (bigmap_dense): 2 of its 30 monsters got none of the game's 1024 scene objects, so they are not drawn and nothing "
+          "hits them. 0 are left for the fight, and a fight on CENTRAL takes up to 600 for debris, thrown cars, weapons and pickups. The "
+          "patch adds 682 pickups (cars, tanks, crates...), one scene object each: remove about 616 of them.");
+    CHECK(lp::csRoomWarning("CENTRAL", "m", 0, 30, 1, 5) ==
+          "CENTRAL (m): 1 of its 30 monsters got none of the game's 1024 scene objects, so it is not drawn and nothing hits it. 0 are "
+          "left for the fight, and a fight on CENTRAL takes up to 600 for debris, thrown cars, weapons and pickups. The patch adds 5 "
+          "pickups (cars, tanks, crates...), one scene object each: remove about 608 of them.");
+    // a stage with no measurement (a custom one): only monsters with none are named
+    CHECK(lp::csRoomWarning("MYSTAGE", "m", 3, 30, 0, 900).empty() && lp::csRoomWarning("MYSTAGE", "m", -10, 30, 0, 100).empty());
+    CHECK(lp::csRoomWarning("MYSTAGE", "m", 0, 30, 1, 900) ==
+          "MYSTAGE (m): 1 of its 30 monsters got none of the game's 1024 scene objects, so it is not drawn and nothing hits it. The "
+          "patch adds 900 pickups (cars, tanks, crates...), one scene object each: remove about 8 of them.");
 }
 
 // "grid" grows the collision grid into the arena and lists every path again; a grid that does not hold the disc's is refused

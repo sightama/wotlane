@@ -87,7 +87,9 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   of other versions and fetches in parallel the chunks every boot reads (`web/boot_chunks.json`, written by
   `python3 tools/web_boot_chunks.py <boot log> <SCUS_971.97>` from a boot to the title); the game starts once they are in. For an online match
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
-  once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces; the
+  once the lobby's choices have held still for 1 s, four at a time in the order the fight's load reads them: the stage's and the
+  monsters' own files first, in the order of their first reads, then the sound banks, then the music (`kind` and `at` in
+  `match_chunks.json`), a new choice stopping the fetch of the one it replaces; the
   game's boot asks again at once for what is still missing. A fight of 3 fighters or more (a world fight) loads the low resolution
   sound banks (`SND/*_LS.BNK` whose names the game's ELF holds, `many` in `match_chunks.json`; the disc's `3MILE_LS` and `GENMN_LS` are
   loaded by nothing) in place of the 2-fighter `_S` ones, but for the first fighter of exactly 3 (`SoundManager::loadRTSoundBanks`), so its
@@ -106,7 +108,10 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   request while the main thread waits on one). `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
   in both seats on stage 1, one per stage) then `python3 tools/web_match_chunks.py <data>/game.iso runtime/match_logs`: a file read in
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
-  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name; `music` and `many` come from the disc alone, its directory and the bank names in its ELF (`--disc-lists` adds
+  (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name, and `at` gives each stage's and
+  monster's chunks their first read in ms after the match line in that stage's or monster's own log (a costume no log wore takes the
+  times of the one its log wore); `music`, `many` and `kind` (a chunk's earliest kind of file: own files, `SND/*.BNK` banks, music)
+  come from the disc alone, its directory and the bank names in its ELF (`--disc-lists` adds
   them to an existing file without logs). A map of the player's own (a map id as the stage) prefetches its monsters
   only. Once the boot's chunks and the wasm are in, `web/game_prefetch.js` fetches the rest of the game in the background: every chunk
   of `match_chunks.json` (every stage, every monster with all its costumes, the banks of fights of 3 or more) and the boot's, about 270 MiB, two 2 MiB runs at a time
@@ -114,7 +119,9 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   makes way for the game: from the game's start it holds until the runtime is up (the wasm download is no disc read), and any game
   read pauses it until the disc has been quiet for 5 s; a read says so as it starts and again as it ends (`{want}` on the
   `wotlane-disc` channel, from `cachingFetch`'s `onRead` and the Firefox XHR path: a slow read is no quiet disc), the first before the cache is asked, so a load the cache serves pauses it too (it wants
-  the page's thread); a download goes on the channel as it ends (a number) and a cache hit as `{hit}`; the prefetch's own downloads
+  the page's thread); a read the disc cache did not serve goes on the channel as it ends (a number: the HTTP cache may have answered it),
+  a cache hit as `{hit}`, a chunk the cache keeps as `{stored}`, and bytes it leaves out (90% of the quota reached, a failed put, a
+  worker's put of another file version) as `{refused, free}`, `free` being the room under 90% of the quota when that was the reason; the prefetch's own downloads
   go as `{prefetch: bytes}`, which the loading text, the streaming note and the diag leave out. It stops for good when an online
   match starts (the bandwidth is the match's), spares a phone's data plan where it can tell (`prefetchAllowed`: nothing with Save-Data on or on a
   cellular or wimax link, which `navigator.connection` gives on Chrome for Android; a touch-first device that does not say what link
@@ -125,12 +132,16 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   once the disc is quiet; its cost is the SHA-256 and the store of each chunk on the page's thread, which `prefetch_probe.mjs
   --flow fps` measures (frames of the seconds with background downloads against those without). It never calls `navigator.storage.persist()`: Chrome and Brave answer false to
   a new visitor and Firefox would ask with a prompt; the quota (2 GiB in Brave, 10 GiB in Chrome and Firefox on a desktop) holds the
-  set. `node tools/browser_mp_test/prefetch_probe.mjs` measures it. In Firefox
-  the game's own reads from worker threads are synchronous XHR (below), which the Cache API can't serve, so the page starts a helper
+  set. `node tools/browser_mp_test/prefetch_probe.mjs` measures it. The
+  game's own reads from worker threads are synchronous XHR (below), which the Cache API can't serve, so the page starts a helper
   worker (`disc_cache.js` itself, named `wotlane-disc-cache`) that owns the cache for them: a game worker (its `XMLHttpRequest` is wrapped
-  by `data_retry.js`'s `importScripts` of `disc_cache.js`) asks it over a BroadcastChannel, blocks on a SharedArrayBuffer until it
-  answers, and after a read that went to the network hands it the bytes to keep. A helper that doesn't answer within 300 ms is left
-  alone for 2 s and the read goes to the network, as it did before the helper. The page also fetches `wotm.wasm` from its load on, into the HTTP cache (served with an
+  by `data_retry.js`'s `importScripts` of `disc_cache.js`) asks it over a MessagePort of its own, blocks on a SharedArrayBuffer until it
+  answers, and after a read that went to the network hands it the bytes to keep. The page wraps its `Worker` constructor (`givePorts`)
+  so that each worker Emscripten starts (named `em-pthread`) gets its port as its first message, which `disc_cache.js` takes in the
+  worker ahead of Emscripten's handler (`takePort`); terminating the worker drops the helper's end. A BroadcastChannel can't carry the
+  SharedArrayBuffer: Chromium delivers such a message as `null`. A worker without a port (a page of another build) reads from the
+  network at once; a helper that doesn't answer within 300 ms is left alone for 2 s and the read goes to the network.
+  `node tools/browser_mp_test/disc_helper_check.mjs` checks in the bundled Chromium, Firefox and WebKit that a worker's read is a hit. The page also fetches `wotm.wasm` from its load on, into the HTTP cache (served with an
   ETag and `no-cache`), so `wotm.js`'s own request only revalidates it. `web/wasm_cache.js` also keeps the wasm in the Cache API under its content hash (`version.json` `wasm`, checked against the downloaded bytes before it is kept; one copy, other hashes dropped), so a visit to a new build whose wasm is unchanged downloads nothing: a build's files have their own address, which the HTTP cache cannot match across builds. The prefetch compiles the wasm as it comes (`warmCopy`, `WebAssembly.compileStreaming`), while the page downloads the rest, and the game's load instantiates that module (`Module.instantiateWasm`, `boot.js`), so the compile is off the path to the game's start; a module that will not instantiate falls back to the cached copy, and a copy the browser will not run to the build's own wasm. `node tools/browser_mp_test/load_probe.mjs` times first, repeat and after-deploy visits to the title or a fight on a local copy of the site (the deploy owner's Caddyfile, brotli copies) behind a throttled line, in Chrome or Firefox (`--help`).
 - **Disc chunks:** a split site serves the disc as 1 MiB files, so that a CDN caches all of it (Cloudflare Free caches no object over
   512 MB, and the ISO is 1.2 GiB): `/data/index.json` (`{chunkBytes, files: {name: {digest, size}}}`, the digest being the first 16 hex
@@ -161,7 +172,15 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   changed and removed files in the background (`native/wotm_websave.cpp`).
 - **Mods:** before the game starts, `web/builtin_mods.js` mirrors the dist's `mods/` into `<OPFS root>/mods/<mod>/`, as
   `tools/sync_mods.sh` does natively; other folders (the player's creations, `web/creations.js`) are left alone. With the same files the
-  mods digest equals a native install's.
+  mods digest equals a native install's. An online match starts without the files listed in `mods/web_after_first_frame.txt` (the
+  title logo's PNGs; `tools/web_mods.py` marks them `afterFirstFrame` in the manifest, and a native test checks the digest leaves each
+  out): once the fight is on screen the page fetches the ones missing from `mods/` at the lowest priority and stores them there for
+  the next start (`storeTextures`). Every other file comes before the match. A match that started without a texture shows the
+  original for that match. A game alone copies them at its start, as the title draws the logo. The marks count in the manifest's
+  hash. Every tab copies and stores under one lock (`navigator.locks`, `wotlane-builtin-mods`). A copy or a store downloads first,
+  outside the lock, so a failed download touches nothing and another tab's start never waits for it; it takes the lock only to look
+  at the record (`builtin_mods.json`) again and write. While a copy rewrites the folders the record has an empty hash and lists the
+  old and the new mods, so a copy cut off in the middle (a closed tab) is trusted by no build and redone whole at the next start.
 - **Frames:** each presented frame awaits one `requestAnimationFrame` through JSPI. The game itself runs on its own thread and does not
   wait for presentation, so it keeps its 60 frames per second in a hidden tab.
 - **Present phase:** each animation frame draws the newest captured game frame, so a capture that lands just before one is shown at once
@@ -480,6 +499,21 @@ again in the same profile (warm), to the title (the front panel's Single player)
 (`?WOTM_MATCH=3,1,1&WOTM_AIVSAI=1`), on the real network and throttled (Chrome's DevTools network emulation), counting the bytes of
 each kind of request (page, mods, wasm, disc). The `[boot] disc: LSN ...` lines give each disc read's time. A load's 512 KB reads are about 19 ms apart: the stage unzip runs in
 host code (`native/wotm_zip.hpp`), so the game does not decompress between reads, in the browser and natively alike.
+A direct fight on stage 9 reads 22.0 MiB from 40 disc chunks before its first frame; about 7.6 MiB of what those chunks bring over the
+line are sectors it never reads, which is what disc chunks smaller than 1 MiB would save.
+
+The page's first WebGL context is part of the start: `front.js` calls `readSoftwareGl` (`web/diag.js`) as it loads, which creates one or
+two WebGL2 contexts on the page's thread. On a software rasterizer (headless Chromium, SwiftShader) the first context of a new browser
+session blocks that thread about 3.3 s, so the wasm is asked for only after it; on a graphics card (Chromium on Metal) it takes 6 to 17 ms
+and the wasm is asked for at about 0.26 s. Firefox shows no block. `readSoftwareGl` runs first so that `pageenv.js` and `boot.js` have
+its answer before the game starts.
+
+A return visit reads its disc from the disc cache, the game workers' synchronous reads included (through the helper worker). A direct
+fight on stage 11 at 10 Mbit/s downloads about 27 MiB before the stage is on screen; a second visit in the same profile reads 62 MiB from
+the disc cache (`disc_hit_mb`) and 1 MiB past it (`disc_net_mb`), whether or not the browser restarted between the visits. A build
+whose workers skip the helper shows about 36 MiB of `disc_net_mb` beside 27 MiB of hits on the same visit, with under 1 MiB on the line:
+the browser's HTTP cache answers those reads, so `disc_net_mb` counts reads the disc cache did not serve, not downloads. A refusal to
+store (`disc_refused_mb`, with `disc_free_mb`) is what makes a later visit download again.
 
 ## The loading screen and the look of the front page
 While the disc streams in, `#loading` (over the canvas, under the boot movie and the streaming note) shows a card: the headline, a

@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 PRESENTATION = (
     # drawing: Scene (reads guest RAM through the read-only Ram) and what only it includes
     'native/wotm_native.hpp', 'native/wotm_fx.hpp', 'native/wotm_gs.hpp', 'native/wotm_glsl.hpp', 'native/wotm_interp.hpp',
-    'native/wotm_msaa.hpp', 'native/wotm_preview.hpp', 'native/wotm_flame.hpp', 'native/wotm_texmods.hpp', 'native/wotm_glad_web.cpp',
+    'native/wotm_msaa.hpp', 'native/wotm_preview.hpp', 'native/wotm_flame.hpp', 'native/wotm_texmods.hpp', 'native/wotm_texindex.hpp', 'native/wotm_glad_web.cpp',
     'native/wotm_silhouette.hpp', 'native/wotm_gpupass.hpp', 'native/wotm_dust.hpp', 'native/wotm_dust_gpu.hpp',
     'native/wotm_flare_gpu.hpp', 'native/wotm_part_gpu.hpp', 'native/wotm_chasecam.hpp', 'native/wotm_bsp.hpp', 'native/wotm_gpumesh.hpp', 'native/wotm_shadowkey.hpp', 'native/wotm_frameshots.hpp',
     'native/wotm_fileview.hpp',
@@ -129,7 +129,7 @@ SIMULATION = (
     'native/runtime/wotm_vu1check.inc', 'native/runtime/wotm_world.inc', 'native/wotm_arcade.h', 'native/wotm_cheats.h', 'native/wotm_creator.hpp',
     'native/wotm_bigfight.hpp', 'native/wotm_bigmap.hpp', 'native/wotm_custommoves.hpp', 'native/wotm_firecolor.hpp', 'native/wotm_mecha.hpp', 'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
     'native/wotm_fightbook.hpp', 'native/wotm_fmv.hpp', 'native/wotm_freecam.h', 'native/wotm_guestmem.hpp', 'native/wotm_hudedge.hpp',
-    'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_levelpatch.cpp', 'native/wotm_levelpatch.hpp', 'native/wotm_levelreload.hpp', 'native/wotm_levelsig.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
+    'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_levelpatch.cpp', 'native/wotm_levelpatch.hpp', 'native/wotm_scene_objects.hpp', 'native/wotm_levelreload.hpp', 'native/wotm_levelsig.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
     'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_matchstage.hpp', 'native/wotm_memhash.hpp', 'native/wotm_orbitturn.hpp',
     'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
     'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_padports.hpp', 'native/wotm_personalpause.hpp',
