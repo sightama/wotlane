@@ -105,7 +105,11 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   on a slow line a match waits at its first frames for the slowest player's download; the stage's two music tracks (11.5 MiB) start from
   their header sector and load on the sound engine's loader thread while the fight runs (`Engine::playStream`, silence until they are in;
   on the range-read disc the loader reads outside the file system's lock, `wotmWebRangeDiscRead`, because Firefox serves no worker's
-  request while the main thread waits on one). `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
+  request while the main thread waits on one). The header read itself, and a bank's reads, are on the game's thread and decide handles
+  and lengths the game reads back, so when one fails (a line down for longer than the fetch's own tries) it is tried again until it goes
+  through, and the fight waits on that player (`Engine::readForGame`, `gameWait` in `wotm_snd.inc`). The wait ends without the
+  read when the game stops or its match is over (rejected, desynced, connection lost); a read whose sectors are not all inside a file on this PC
+  fails at once, the same on every PC. `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
   in both seats on stage 1, one per stage) then `python3 tools/web_match_chunks.py <data>/game.iso runtime/match_logs`: a file read in
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
   (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`), its `few` from its `_S` bank's file name, and `at` gives each stage's and

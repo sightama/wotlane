@@ -144,8 +144,15 @@ bool wotmHoldGame(bool hold)
 }
 // wotm_overrides.cpp, on entry to timerWaitForMinUpdateRate: the frame that just ended had a stop (its time does not count)
 bool wotmPauseTookFrame() { return wotm_foto::tookFrame.exchange(false, std::memory_order_relaxed); }
-// Watchdog (ps2_runtime.cpp): g_frame stopped on purpose
-bool wotmPaused() { return wotm_foto::blocked.load(std::memory_order_relaxed) || wotm_netstatus::g_waiting.load(std::memory_order_relaxed); }
+// Watchdog (ps2_runtime.cpp): g_frame stopped on purpose (F7, photo mode, a net wait, a wait for a sound read: wotm_snd.inc)
+bool wotmPaused()
+{
+#ifdef WOTM_HAVE_SND
+    if (wotm_snd_hooks::g_gameReadWaiting.load(std::memory_order_relaxed))
+        return true;
+#endif
+    return wotm_foto::blocked.load(std::memory_order_relaxed) || wotm_netstatus::g_waiting.load(std::memory_order_relaxed);
+}
 
 // EE thread (wotm_vu1check.inc, entry to the hier(0, 0) after the captured frame): the snapshot is saved; stays paused here.
 static void wotmFotoDone(const uint8_t *rdram, uint32_t frame, const std::string &file)

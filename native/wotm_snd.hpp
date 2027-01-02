@@ -542,24 +542,61 @@ public:
 
     void setReader(Reader r) { std::lock_guard<std::mutex> g(m_); reader_ = std::move(r); }
 
+    // How the game waits for a read of its sound data that failed: whether the read can go through on this PC at all (the whole span of
+    // sectors is there: one that can't fails at once, the same on every PC), whether the game is stopping or its match is over, and
+    // `waiting`, told when a wait starts (true) and ends (false): the game is stopped on purpose meanwhile
+    struct GameWait {
+        std::function<bool(u32 lsn, u32 sectors)> readable;
+        std::function<bool()> stopping;
+        std::function<void(bool)> waiting;
+    };
+
+    // A read of the game's own sound data (a stream's header, a bank). Its result decides handles and lengths the game reads back, so
+    // with `wait` a read that fails, and that wait->readable says can go through here, is tried again, with a back-off, until it goes
+    // through (#642), as the game's own disc reads are: a fight waits on this PC rather than go on differently from the others'. The
+    // wait ends without the read when wait->stopping says so or the reader is taken away, checked through the back-off and once more
+    // before the next try; the reader is the one set at each try. Without `wait` (a spectator's Follower, tools): one try
+    bool readForGame(u32 lsn, u32 sectors, u8 *dst, const GameWait *wait, const char *what) {
+        auto current = [this] { std::lock_guard<std::mutex> g(m_); return reader_; };
+        struct Waiting {   // from the first failed try to the end, however it ends
+            const GameWait *w = nullptr;
+            void start(const GameWait *g) { if (!w && g->waiting) (w = g)->waiting(true); }
+            ~Waiting() { if (w) w->waiting(false); }
+        } waiting;
+        for (u32 tries = 1;; ++tries) {
+            const Reader rd = current();
+            if (!rd) return log("[snd] %s at LSN %u: no disc reader\n", what, lsn), false;
+            if (rd(lsn, sectors, dst)) return true;
+            if (!wait || (tries == 1 && !wait->readable(lsn, sectors))) return log("[snd] %s at LSN %u: read failed\n", what, lsn), false;
+            waiting.start(wait);
+            if (tries == 1 || tries % 10 == 0) log("[snd] %s at LSN %u: read failed (%u tries), trying again\n", what, lsn, tries);
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::min<u32>(100u * tries, kGameReadRetryMaxMs));
+            for (;;) {
+                if (wait->stopping() || !current()) return log("[snd] %s at LSN %u: the game stopped waiting for it\n", what, lsn), false;
+                if (std::chrono::steady_clock::now() >= until) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(kGameReadPollMs));
+            }
+        }
+    }
+
     // Bank by starting sector (snd_BankLoadByLoc). 0 on error. A bank the game unloaded a moment ago comes back from memory (the same
-    // handle again is what a rollback's redone frame asks for).
-    u32 loadBank(u32 lsn, u32 offset) {
-        Reader rd;
+    // handle again is what a rollback's redone frame asks for). `wait`: see readForGame
+    u32 loadBank(u32 lsn, u32 offset, const GameWait *wait = nullptr) {
         {
             std::lock_guard<std::mutex> g(m_);
-            rd = reader_;
             if (offset == 0)
                 if (auto kept = takeRetired(kGameBankBase + st_.nextBank, lsn)) return addGameBank(std::move(kept), lsn);
         }
+        if (offset != 0) return log("[snd] bank at LSN %u: offset %u is not read\n", lsn, offset), 0u;
         std::vector<u8> head(2048);
-        if (!rd || offset != 0 || !rd(lsn, 1, head.data())) return log("[snd] bank at LSN %u: read failed\n", lsn), 0u;
+        if (!readForGame(lsn, 1, head.data(), wait, "bank")) return 0u;
         const u32 n = rd32(head.data() + 4);
         if (n < 2 || n > 8) return log("[snd] LSN %u is not a bank\n", lsn), 0u;
-        u32 total = 0;
-        for (u32 i = 0; i < n; ++i) total = std::max(total, rd32(head.data() + 8 + 8 * i) + rd32(head.data() + 12 + 8 * i));
-        std::vector<u8> file((total + 2047) / 2048 * 2048);
-        if (!rd(lsn, u32(file.size() / 2048), file.data())) return log("[snd] bank at LSN %u: read failed\n", lsn), 0u;
+        uint64_t total = 0;   // the end of the bank's last part
+        for (u32 i = 0; i < n; ++i) total = std::max<uint64_t>(total, uint64_t(rd32(head.data() + 8 + 8 * i)) + rd32(head.data() + 12 + 8 * i));
+        if (total == 0 || total > kMaxBankBytes) return log("[snd] bank at LSN %u: %llu bytes is no bank\n", lsn, (unsigned long long)total), 0u;
+        std::vector<u8> file(size_t((total + 2047) / 2048 * 2048));
+        if (!readForGame(lsn, u32(file.size() / 2048), file.data(), wait, "bank")) return 0u;
         std::lock_guard<std::mutex> g(m_);
         return addGameBank(std::shared_ptr<Bank>(Bank::parse(file.data(), file.size())), lsn);
     }
@@ -635,18 +672,18 @@ public:
     }
     // snd_PlayVAGStreamByLoc: the stream starts from its header sector alone; its samples load on the engine's loader thread while it
     // plays (silence until they are in: on the browser they are still downloading), so a stage is on screen before its music arrived.
-    // The handle, the position and when the sound ends never depend on the load: they are the same on every player's PC
-    u32 playStream(u32 lsn, s32 vol, s32 pan, int group) {
-        Reader rd;
-        { std::lock_guard<std::mutex> g(m_); rd = reader_; }
+    // The handle, the position and when the sound ends never depend on the load: they are the same on every player's PC. The header
+    // read gives the stream's length and whether it starts at all (`wait`: see readForGame)
+    u32 playStream(u32 lsn, s32 vol, s32 pan, int group, const GameWait *wait = nullptr) {
         std::vector<u8> head(2048);
         const auto readStart = std::chrono::steady_clock::now();
-        if (!rd || !rd(lsn, 1, head.data())) return log("[snd] stream at LSN %u: read failed\n", lsn), 0u;
+        if (!readForGame(lsn, 1, head.data(), wait, "stream")) return 0u;
         // a header that came at once is in the page's cache (or on a disk): the rest of the stream is too, and nothing is gained by waiting
         const bool readAtOnce = std::chrono::steady_clock::now() - readStart < std::chrono::milliseconds(kAtOnceMs);
         StreamHeader hd;
         if (!parseStreamHeader(head.data(), hd)) return log("[snd] LSN %u is not .VPK/.VAG\n", lsn), 0u;
         std::lock_guard<std::mutex> g(m_);
+        if (!reader_) return log("[snd] stream at LSN %u: no disc reader\n", lsn), 0u;
         std::shared_ptr<StreamLoad> load;
         const StreamName place{lsn, hd.start, hd.perCh, hd.inter, hd.nch};
         for (const auto &l : loads_)   // a stream started again while it loads (a frame run again by a rollback) shares the samples being loaded
@@ -655,7 +692,7 @@ public:
         if (!load) {
             load = std::make_shared<StreamLoad>();
             load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
-            load->read = rd;
+            load->read = reader_;
             load->music = size_t(hd.perCh) * hd.nch >= kMusicBytes;
             if (!readAtOnce && load->music) {
                 load->stageSeq = stageSeq_.load() + 1;
@@ -949,6 +986,9 @@ private:
     static constexpr size_t kMusicBytes = 2u << 20;
     static constexpr size_t kMaxNamedLoadBytes = 128u << 20;   // the most the new loads of one restored state may read from the disc in all
     static constexpr int kAtOnceMs = 100;   // a stream's first read faster than this was not a download
+    static constexpr u32 kGameReadRetryMaxMs = 1000;   // the longest wait between two tries of a read for the game (readForGame)
+    static constexpr u32 kGameReadPollMs = 20;   // how often that wait checks whether the game stopped waiting
+    static constexpr uint64_t kMaxBankBytes = 64u << 20;   // more than any bank's parts end at (the sound RAM is 2 MB): a header past it is broken
     static constexpr u32 kFadeSamples = 2400;   // 50 ms: the fade-in of music whose samples came late
     static constexpr u32 kMusicLoadFrames = 30;
 
