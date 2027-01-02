@@ -6147,7 +6147,7 @@ namespace wotm_net
                 c.behindSince[i] = now;
             if (now - c.behindSince[i] < std::chrono::milliseconds(behindFor))
                 continue;
-            const double behindS = (c.sealed - next) * proto::frameMs(m.step) / 1000.0;
+            const double behindS = proto::spanMs(next, c.sealed, m.step, c.stepFrom, c.stepBefore, c.stepTo) / 1000.0;
             if (demote(m, i, behindS))
             {
                 c.behindSince[i] = {};

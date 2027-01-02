@@ -2092,6 +2092,17 @@ namespace
         CHECK(p::framesSpanning(5000, 1000, 2, 1000, 1, 2) == 300u && p::framesSpanning(5000, 1030, 2, 1000, 1, 2) == 270u);
     }
 
+    // how long frames [first, end) take, each by its own period: a member behind across the switch is behind by the sum
+    TEST(proto_span_of_frames_across_a_switch)
+    {
+        auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+        CHECK(near(p::spanMs(100, 160, 1), 1000.0) && near(p::spanMs(100, 130, 2), 1000.0));
+        CHECK(near(p::spanMs(100, 160, 2, 900, 1, 2), 1000.0));          // all before the switch: 60 Hz
+        CHECK(near(p::spanMs(1000, 1030, 2, 900, 1, 2), 1000.0));        // all from it: 30 Hz
+        CHECK(near(p::spanMs(840, 930, 2, 900, 1, 2), 2000.0));          // 60 frames at 60 Hz, then 30 at 30 Hz
+        CHECK(near(p::spanMs(160, 100, 1), 0.0));                        // nothing behind
+    }
+
     TEST(proto_score_roundtrip_and_bounds)
     {
         const p::Score s{123, {2, 0, 0, 0, 1, 0, 0, 65535}, {0, 1, 0, 0, 0, 0, 2, 0}};
