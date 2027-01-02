@@ -21,6 +21,13 @@ $makeMap = {
 # plus 50 copies of 0x2d85a0 without riders on a 10 x 5 lattice from (-1300, -1100), 260 and 440 apart, at its disc z 74.1.
 # make's --no-riders applies to a whole map, so the lattice is made as a second map and its copies are spliced into c1's edits
 # after c1's own copies (the loader's file order: piece edits, copies, power-up moves, power-up additions).
+# ENEMY BARS from one PC's settings.ini: its own save folder with only that key
+$barsSave = "$env:TEMP\wotm_bars_net"
+$makeBarsSave = {
+    if (Test-Path $barsSave) { Remove-Item -Recurse -Force $barsSave }
+    New-Item -ItemType Directory -Force $barsSave | Out-Null
+    [IO.File]::WriteAllText("$barsSave\settings.ini", "WOTM_ENEMYBARS=1`n", (New-Object Text.UTF8Encoding $false))
+}
 $copyDumps = "$env:TEMP\wotm_net_c1"
 $makeCopyMap = {
     Remove-Item "${copyDumps}_*.bin*" -ErrorAction SilentlyContinue   # no stale dumps from an earlier run
@@ -56,6 +63,11 @@ $checks = [ordered]@{
     # sensitivity and inversion; toggled lock-on): the camera options are each player's own and travel with their input, lock-on is the
     # fixed profile's on both
     'pc_options'    = @{ PlayerEnv = '1:WOTM_CAMERA=0;WOTM_CAMSENS=10;WOTM_CAMINVERT=1|||2:WOTM_CAMERA=1;WOTM_LOCKTOGGLE=1'; Secs = 50 }
+    # enemy bars on one PC only (its settings.ini, the FEATURES tab, also open in a network match's personal pause; no network profile
+    # forces them): they replace the game's health icon on that PC's screen, and the game's own icon quads still go into s_polyBuffer on
+    # both PCs (when that PC skipped them, the match desynced at block 0x780000)
+    'enemy_bars_one_pc' = @{ Setup = $makeBarsSave; PlayerEnv = "2:WOTM_SETTINGS=1;WOTM_SAVEDIR=$barsSave"; Secs = 40
+                             Expect = '2:health and energy bars over enemies' }
     # photo mode on one PC only (WOTM_PHOTO: turns itself on 25 s after the first scene): it paused that PC and freed the camera; on the
     # network it stays off
     'photo'         = @{ PlayerEnv = '2:WOTM_PHOTO=25'; Secs = 50
